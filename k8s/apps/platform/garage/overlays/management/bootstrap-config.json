@@ -1,0 +1,41 @@
+{
+  "buckets": ["loki-chunks", "loki-ruler", "tempo-blocks", "llm-payloads"],
+  "keys": [
+    {
+      "name": "loki",
+      "secretDir": "/secrets/garage-key-loki",
+      "buckets": {
+        "loki-chunks": ["read", "write"],
+        "loki-ruler": ["read", "write"]
+      }
+    },
+    {
+      "name": "tempo",
+      "secretDir": "/secrets/garage-key-tempo",
+      "buckets": {
+        "tempo-blocks": ["read", "write"]
+      }
+    },
+    {
+      "name": "llm-payloads",
+      "secretDir": "/secrets/garage-key-payloads",
+      "buckets": {
+        "llm-payloads": ["read", "write"]
+      }
+    },
+    {
+      "name": "llm-payloads-reader",
+      "secretDir": "/secrets/garage-key-payloads-reader",
+      "buckets": {
+        "llm-payloads": ["read"]
+      }
+    }
+  ],
+  "lifecycle": {
+    "bucket": "llm-payloads",
+    "keyName": "llm-payloads",
+    "ruleId": "payload-expiry",
+    "expirationDays": 7,
+    "abortIncompleteMultipartUploadDays": 1
+  }
+}
