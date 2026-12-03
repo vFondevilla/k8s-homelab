@@ -7,6 +7,7 @@ metadata:
     app.kubernetes.io/name: telemetry-proxy
   annotations:
     secret.reloader.stakater.com/reload: telemetry-proxy-auth
+    configmap.reloader.stakater.com/reload: telemetry-proxy-config
 spec:
   replicas: 1
   selector:

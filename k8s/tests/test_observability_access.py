@@ -170,7 +170,10 @@ class WriteProxyContract(unittest.TestCase):
 
     def test_auth_logs_do_not_include_query_or_payload(self):
         self.assertIn("$remote_user", self.conf)
-        self.assertIn("path=$uri", self.conf)
+        self.assertIn("route=$telemetry_route", self.conf)
+        self.assertIn("default rejected;", self.conf)
+        self.assertIn("error_log /dev/null;", self.conf)
+        self.assertIn('proxy_set_header Authorization "";', self.conf)
         for unsafe in ("$request ", "$request_uri", "$args", "$request_body"):
             self.assertNotIn(unsafe, self.conf)
 
@@ -231,6 +234,7 @@ class RuntimeSecurityAndMatrix(unittest.TestCase):
             ("write proxy -> Prometheus remote-write", prom, "ingress", "observability-ingress", {"app.kubernetes.io/name": "telemetry-proxy"}, 9090),
             ("Grafana -> Prometheus query", prom, "ingress", "prom", {"app.kubernetes.io/name": "grafana"}, 9090),
             ("Prometheus -> Loki scrape", loki, "ingress", "prom", {"app.kubernetes.io/name": "prometheus"}, 3100),
+            ("Promtail -> Loki during VFO-69 transition", loki, "ingress", "promtail", {"app.kubernetes.io/name": "promtail", "app.kubernetes.io/component": "log-collector"}, 3100),
             ("Alloy -> Loki push/query", loki, "ingress", "alloy", {}, 3100),
             ("Grafana -> Loki query", loki, "ingress", "prom", {"app.kubernetes.io/name": "grafana"}, 3100),
             ("write proxy -> Loki push", loki, "ingress", "observability-ingress", {"app.kubernetes.io/name": "telemetry-proxy"}, 3100),
@@ -243,11 +247,12 @@ class RuntimeSecurityAndMatrix(unittest.TestCase):
             with self.subTest(flow=label):
                 self.assertTrue(policy_peer(policy, direction, namespace, labels, port))
 
-    def test_gateway_role_and_prometheus_receivers_are_explicit(self):
+    def test_gateway_role_is_explicit_and_receivers_wait_for_private_access(self):
         values = load_docs(PROM_VALUES)[0]
         spec = values["prometheus"]["prometheusSpec"]
-        self.assertTrue(spec["enableRemoteWriteReceiver"])
-        self.assertIn({"name": "web.enable-otlp-receiver", "value": "true"}, spec["additionalArgs"])
+        self.assertFalse(spec.get("enableRemoteWriteReceiver", False))
+        self.assertFalse(any(arg["name"] == "web.enable-otlp-receiver"
+                             for arg in spec.get("additionalArgs", [])))
         alloy = self.named(self.backend_policies, "alloy-otlp-ingress")
         self.assertEqual(alloy["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/instance"], "alloy-otlp-gateway")
         self.assertIn("alloy-otlp-gateway.alloy.svc.cluster.local", (COMPONENT / "base/configmap-proxy.yaml").read_text())

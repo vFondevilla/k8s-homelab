@@ -3,8 +3,10 @@
   // a complete policy. Merge into the current policy; do not replace it.
   // Tailnet name, node attributes and existing rules are deployment
   // inputs verified against the live policy (VFO-62 gate). Apply through
-  // the Tailscale admin console or `tailscale set-policy`, never by
-  // committing the live policy file to Git.
+  // the Tailscale admin console or supported policy API, never by
+  // committing the live policy file to Git. Existing ACLs/grants are
+  // additive: narrow any conflicting broad accepts before claiming
+  // isolation; these rules cannot override an existing allow-all rule.
   "tagOwners": {
     // Existing (must already exist in the live policy):
     "tag:k8s-operator": ["group:admins"],
@@ -14,7 +16,8 @@
     "tag:grafana": ["tag:k8s-operator"],
     "tag:prometheus-admin": ["tag:k8s-operator"],
     "tag:garage-s3": ["tag:k8s-operator"],
-    // Identity groups. Membership (users, hosts, service users) is a
+    // Tags identify machines. Human users retain their user identity and
+    // use the reader/admin groups in ACL sources below. Membership is a
     // deployment input; fill from the live tailnet.
     "tag:telemetry-writer": ["group:TODO-writers"],
     "tag:telemetry-reader": ["group:TODO-readers"],
@@ -33,14 +36,14 @@
     // login on top of this.
     {
       "action": "accept",
-      "src": ["tag:telemetry-reader"],
+      "src": ["group:TODO-readers", "tag:telemetry-reader"],
       "dst": ["tag:grafana:443"]
     },
     // Operators reach Grafana/Prometheus administration and, when needed,
     // the S3 HTTPS endpoint (SigV4 credentials are still required).
     {
       "action": "accept",
-      "src": ["tag:operator"],
+      "src": ["group:admins", "tag:operator"],
       "dst": [
         "tag:grafana:443",
         "tag:prometheus-admin:443",

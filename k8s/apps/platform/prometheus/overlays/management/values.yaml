@@ -37,10 +37,9 @@ prometheus:
           - prometheus.prod.fondevilla.io
         secretName: prometheus-tls
   prometheusSpec:
-    enableRemoteWriteReceiver: true
-    additionalArgs:
-      - name: web.enable-otlp-receiver
-        value: "true"
+    # VFO-65 stages OTLP/remote-write activation after the private access
+    # controls are verified. This secret cutover must not enable writes
+    # through the existing Cilium ingress before those controls are ready.
     ruleSelectorNilUsesHelmValues: false
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false

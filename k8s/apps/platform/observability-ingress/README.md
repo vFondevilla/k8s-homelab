@@ -28,7 +28,7 @@ deploy this ingress component.
 | --- | --- | --- | --- |
 | Telemetry writes (OTLP/HTTP, remote-write, Loki push) | not required | `telemetry-write` Ingress (`tag:telemetry-ingress`) | per-source credentials (htpasswd) + tailnet ACL |
 | Grafana | existing cilium ingress `grafana.prod.fondevilla.io` is retained | `grafana-tailscale` Ingress (`tag:grafana`) | normal Grafana login; no anonymous access |
-| Prometheus admin | existing cilium ingress retained | `prometheus-tailscale` Ingress (`tag:prometheus-admin`) | tailnet ACL (operators only) |
+| Prometheus admin | existing cilium ingress retained until private admin cutover | `prometheus-tailscale` Ingress (`tag:prometheus-admin`) | tailnet ACL (operators only) |
 | Garage S3 | — | staged `garage-s3` Ingress (`tag:garage-s3`) | SigV4 per-bucket keys |
 | Garage admin/RPC | — | not exposed by the S3 Ingress | VFO-64 must define the operator-only in-cluster path |
 
@@ -57,13 +57,24 @@ Backends' query/admin/UI paths are never exposed through the proxy.
 Internal OTLP gRPC 4317 / HTTP 4318 on the distinct VFO-68 central Alloy
 gateway stay reachable only by explicitly labeled in-cluster OTLP clients
 and the write proxy. The existing node Alloy Service is not the gateway.
-Remote senders use the HTTPS proxy only. Prometheus has the pinned chart's
-remote-write receiver enabled and `--web.enable-otlp-receiver` configured;
-its current service/readiness still requires the live VFO-62 check.
+Remote senders use the HTTPS proxy only. VFO-65 owns staged Prometheus receiver
+activation after the private access controls pass verification. The pinned
+chart supports `prometheusSpec.enableRemoteWriteReceiver: true` and
+`additionalArgs: [{name: web.enable-otlp-receiver, value: "true"}]`; this PR
+does not enable them in the active management values. Existing Cilium routing
+must not expose newly enabled write APIs outside the authenticated proxy.
+The current service/readiness still requires the live VFO-62 check.
 VFO-68 must provide `alloy-otlp-gateway.alloy.svc` on ports 4317/4318
 with pod labels `app.kubernetes.io/name=alloy` and
 `app.kubernetes.io/instance=alloy-otlp-gateway`, or coordinate a reviewed
 contract update before this component is activated.
+
+The proxy strips its Basic Authorization header before forwarding. Access
+logs contain source username, method, fixed route name, status and byte count.
+Built-in nginx request error logs are discarded because they include raw
+request URIs; use the safe status log and disposable fixtures for diagnostics.
+ConfigMap and credential updates trigger reloader so the mounted configuration
+and authentication changes take effect.
 
 ## Secrets (1Password via External Secrets)
 
@@ -88,7 +99,10 @@ Rotation and verification steps are in [RUNBOOK.md](RUNBOOK.md).
 2. **Tailnet specifics**: tailnet name, real `tagOwners` for the new tags
    (`tag:telemetry-ingress`, `tag:grafana`, `tag:prometheus-admin`,
    `tag:garage-s3`), and the writer/reader/operator group membership.
-   The assigned hostnames are `<ingress>.<tailnet>.ts.net`.
+   Human access uses user groups; device tags identify machine roles. Audit
+   existing ACLs and grants for broad accepts: adding narrow rules does not
+   restrict a pre-existing allow-all rule. Use the namespace-derived hostnames
+   documented in RUNBOOK.
 3. **Alertmanager staged cutover**: first apply only
    `k8s/apps/platform/prometheus/staged/alertmanager-secret-bootstrap`
    after prerequisites; wait for ExternalSecret Ready and the generated
@@ -98,10 +112,15 @@ Rotation and verification steps are in [RUNBOOK.md](RUNBOOK.md).
 4. **1Password items** above must exist before their components sync.
 5. **Garage coordinates** (VFO-64): service name/namespace/port and admin
    ports for the gated ingress and ACL fragment.
-6. **WAN reachability probe** of the retained LAN hostnames from outside
-   the LAN; results decide whether/when any old ingress is genuinely
-   public and can be retired. Retention of old paths until then is
-   mandatory.
+6. **WAN reachability probe** of the retained LAN hostnames from outside the
+   LAN and tailnet, including direct ingress IPs with the expected hostname.
+   A WAN response fails acceptance: restrict WAN routing/firewall access while
+   preserving Grafana's LAN path. Grafana LAN access is a permanent requirement.
+7. **Backend policy cutover**: prove private Prometheus administration before
+   applying its staged policy. That policy does not allow the old Cilium
+   Prometheus path; retire that route deliberately during the cutover. It does
+   not select Grafana. The transitional Promtail-to-Loki allowance stays until
+   VFO-69 verifies Alloy ownership and retires Promtail.
 
 ## Render
 
@@ -119,3 +138,8 @@ Static validation (no cluster needed):
 ```sh
 python3 -m unittest discover -s k8s/tests -v
 ```
+
+The optional proxy behavior test also runs when `NGINX_BINARY` names a local
+nginx binary. It binds only loopback, uses fake credentials and a disposable
+upstream, and checks forwarding, denials and log redaction. Record the binary
+version; it does not establish pinned-container or live-network behavior.

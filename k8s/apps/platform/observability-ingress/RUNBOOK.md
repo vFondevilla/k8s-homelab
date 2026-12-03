@@ -28,9 +28,13 @@ The webhook previously committed in Git is compromised until revoked.
    Confirm it contains `alertmanager.yaml` without printing Secret data.
    Validate the live config without displaying or persisting it:
    ```sh
+   set -o pipefail
    kubectl -n prom get secret alertmanager-slack-config \
-     -o 'go-template={{index .data "alertmanager.yaml"}}' | base64 -d | amtool check-config /dev/stdin
+     -o 'go-template={{index .data "alertmanager.yaml"}}' | base64 -d | amtool check-config /dev/stdin >/dev/null 2>&1
    ```
+   Check the exit status. Parser diagnostics can include configuration values;
+   investigate failures only in a protected operator session without publishing
+   the raw diagnostic or configuration.
    Only after that succeeds may this change be merged and the chart
    values referencing this Secret be synced. The bootstrap is separate so
    a missing replacement Secret cannot be raced by the chart cutover.
@@ -92,9 +96,11 @@ verify with `cert-manager` Certificate status, not by printing keys.
 
 Run each row and record the result. Check Prometheus directly through its
 in-cluster Service: the current external Prometheus hostname returns Envoy
-404, which does not establish backend health. Do not retire any ingress
-until rows 1–4 pass and row 5 shows the old path is not WAN-reachable
-(or is intentionally retained).
+404, which does not establish backend health. Grafana's LAN ingress remains
+in place. Prove the private Prometheus admin path before deliberately retiring
+its old Cilium route and applying the staged Prometheus policy; that policy
+does not allow Cilium ingress traffic to Prometheus. Backend receiver activation
+is staged in VFO-65 until the authenticated writer path is ready.
 
 | # | Test | Expected |
 | --- | --- | --- |
@@ -102,13 +108,19 @@ until rows 1–4 pass and row 5 shows the old path is not WAN-reachable
 | 2 | Grafana from an authorized Tailscale client via `prom-grafana-tailscale-ingress.<tailnet>.ts.net` | same login page over HTTPS |
 | 3 | Authorized collector write: `curl -u <user> -X POST -H 'Content-Type: application/json' -d '{"streams":[]}' https://<write-proxy-host>/loki/api/v1/push` | 204/200 |
 | 4 | Same write path with a bad credential | 401 |
-| 5 | Public internet probe (from a VPS) to the LAN hostnames | connection refused/timeout; if it answers, the path is genuinely public and stays until replacement is verified |
+| 5 | Public internet probe from a source outside both LAN and tailnet, against hostnames and ingress IPs with correct Host/SNI | connection refused/timeout; a response fails acceptance and requires WAN routing/firewall restriction while preserving Grafana LAN access |
 | 6 | Unauthorized tailnet identity → write proxy / Grafana tailscale host | TCP connect fails (ACL deny) |
 | 7 | `GET /api/v1/write` or `GET /graph` via the write proxy | 403/405 |
 | 8 | Prometheus admin via `prom-prometheus-tailscale-ingress.<tailnet>.ts.net` as operator | reachable; as non-operator, ACL deny |
 | 9 | Secret reload: rotate per §1/§2 and confirm reload without pod loss | config-reloader/reloader logs clean |
 | 10 | TLS renewal: trigger or inspect cert expiry on both paths | renewed, no manual action |
 | 11 | From an authorized in-cluster diagnostic pod, query `kube-prometheus-stack-prometheus.prom.svc:9090/-/ready` and `/api/v1/status/runtimeinfo` | ready response and expected v3.1.0 runtime; record the actual Service/endpoints first |
+| 12 | After backend policy activation, existing Promtail still pushes to Loki | success until VFO-69 retires Promtail and removes its transitional allowance |
+
+Tailnet ACLs and grants are additive. Audit broad existing rules before using
+these results as evidence of isolation; a narrow new rule cannot override an
+existing broad accept. The VPS watchdog may itself be on Tailscale, so explicitly
+use its public internet route for row 5.
 
 ## 5. Rollback during cutover
 

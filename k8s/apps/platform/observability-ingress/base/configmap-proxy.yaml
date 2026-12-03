@@ -9,7 +9,10 @@ data:
   nginx.conf: |
     worker_processes 1;
     pid /tmp/nginx.pid;
-    error_log /dev/stderr warn;
+    # nginx's built-in request error messages include the original request
+    # URI (including query strings). They cannot use our safe log format.
+    # Keep request diagnostics in the status-only access log below.
+    error_log /dev/null;
 
     events {
       worker_connections 1024;
@@ -22,12 +25,26 @@ data:
       uwsgi_temp_path /tmp/uwsgi_temp;
       scgi_temp_path /tmp/scgi_temp;
 
-      # Source identity: the authenticated credential user is logged per write.
-      # Do not log query strings: clients must never put credentials in
-      # URLs, but omitting args also limits accidental credential leakage.
+      # Log only fixed route names, including for rejected unknown paths.
+      map $uri $telemetry_route {
+        default rejected;
+        /-/healthy health;
+        /v1/traces otlp_traces;
+        /v1/metrics otlp_metrics;
+        /v1/logs otlp_logs;
+        /api/v1/write remote_write;
+        /loki/api/v1/push loki_push;
+      }
+
+      # Source identity is the authenticated credential user. Do not log
+      # arbitrary paths, query strings, headers or request/response bodies.
       log_format source '$time_iso8601 user=$remote_user method=$request_method '
-                        'path=$uri status=$status bytes=$body_bytes_sent';
+                        'route=$telemetry_route status=$status bytes=$body_bytes_sent';
       access_log /dev/stdout source;
+
+      # Basic auth is verified here; backend services must not receive the
+      # collector's ingress password in their request metadata.
+      proxy_set_header Authorization "";
 
       server {
         listen 8080;
