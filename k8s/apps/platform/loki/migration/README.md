@@ -1,0 +1,110 @@
+# Loki to Garage migration and recovery gates
+
+This is a source-side plan. The Garage overlay at `../overlays/management-garage/`
+is intentionally outside the management ApplicationSet's explicit directory
+list. Merging this change does not change the running Loki or its storage.
+
+## Runtime contract
+
+- Keep the Application `in-cluster-loki`, namespace `loki`, Helm release
+  `loki`, StatefulSet `loki`, and service `loki.loki.svc:3100`.
+- Keep the current single-binary Loki chart `6.55.0` / Loki `3.6.7`, one
+  replica, schema v13/TSDB, RF1, and persistent `storage-loki-0` local WAL/cache
+  claim. The staged claim requests 10Gi on `truenas-iscsi` (ext4, Retain), a
+  provisional size pending the VFO-62 capacity and performance gates.
+- Garage S3 is `http://garage.garage.svc:3900`, region `us-east-1`, path-style.
+  Loki writes chunks/index objects to `loki-chunks`; ruler rules and compactor
+  delete-request state use `loki-ruler`. Neither bucket may have a lifecycle
+  expiry rule. Loki's compactor owns the 336h retention policy.
+- The Garage-created runtime key is supplied through the `loki` namespace
+  ExternalSecret `garage-key-loki`: 1Password item fields `username` and
+  `password` map to Kubernetes keys `accessKeyId` and `secretAccessKey`. The
+  runtime key is not the Garage owner/bootstrap key. Never copy credentials
+  between namespaces or commit credential values.
+- Keep the native push endpoint and service contract. OTLP/HTTP logs use
+  `/otlp/v1/logs` (Alloy's future gateway contract:
+  `alloy-otlp-gateway.alloy.svc:4318`). The resource index-label allowlist is
+  `service.name`, `deployment.environment.name`, `k8s.cluster.name`, and
+  `k8s.namespace.name`. Other resource attributes, including instance, trace,
+  request, and payload identifiers, remain structured metadata or are omitted
+  by Loki's OTLP defaults; they are not index labels. Do not send LLM content
+  bodies to Loki as a second archive. Promtail remains in place until VFO-69.
+
+## Before any activation or cutover
+
+1. Complete VFO-62 live inventory. Verify the actual Argo Application,
+   StatefulSet/pod, PVC/PV, storage class, reclaim policy, current Loki schema,
+   MinIO object inventory, and runtime metrics. Confirm the Garage VFO-64
+   service, buckets, key, S3 signing/path-style behavior, and no bucket lifecycle
+   expiration. Confirm VFO-63 access controls. Verify the 1Password item and
+   ESO target in-cluster without printing credential values.
+2. Measure current log bytes/rate, Loki CPU/memory, WAL/cache pressure, iSCSI
+   latency/fsync behavior and fencing, node resources, and volume capacity.
+   The proposed 10Gi local volume and resource/ingestion limits are provisional;
+   approve or revise them from measured data. Confirm the PV is `Retain` and
+   that the existing `storage-loki-0` claim remains bound.
+3. Inventory the current MinIO chunks, TSDB indexes, ruler state, and WAL before
+   touching any endpoint or PVC. MinIO is reported stopped and its old files
+   remain on `SSD/minio_data` and `flash/minio_data` with snapshots. Those raw
+   files are not portable S3 objects; an endpoint swap does not make old
+   queries work against Garage. Keep both data sets and snapshots unchanged.
+4. Choose and rehearse a historical-access path before migration. Preferred
+   safe options are to restore a copy of the old MinIO service and its logical
+   buckets in an isolated legacy Loki, or to run a separately verified S3
+   object-level copy that preserves exact object keys and metadata. Do not
+   mount raw MinIO directories as Garage data or point the new Loki at an empty
+   Garage bucket and claim historical access. Validate exact-time queries and
+   trace-ID search against the old store. If no tested path is available, record
+   the historical-query gap and do not cut over.
+5. Record a rollback plan with the actual Argo revision, old endpoint and
+   credentials source, schema, Garage bucket/key identities, PV/PVC/PV reclaim
+   data, and a tested way to restore the prior workload. Keep the old WAL/PVC/PV
+   and MinIO datasets/snapshots intact through acceptance. Require an explicit
+   operator gate before registering the new overlay in
+   `k8s/argocd/applicationsets/management/apps-control-plane.yaml`.
+
+## Retention and monitoring acceptance
+
+The staged limit is 336h. Loki's minimum valid retention period is 24h; the
+compactor must also complete its scan/deletion cycle and propagation delay.
+Therefore a genuine deletion test takes at least one full configured retention
+period plus compactor interval/propagation time. A short test can check config,
+metrics, and deletion plumbing, but cannot prove 14-day deletion. Do not shorten
+the production policy or claim a 14-day proof from a brief fixture run.
+
+After activation, confirm Prometheus scrapes Loki `/metrics` and review actual
+series for request/ingestion failures, rejected or too-old samples, discarded
+lines, WAL size/replay/failures, compactor runs/failures/retention-marked
+objects, and S3 request/error/latency metrics. Metric names can change by Loki
+version; identify them from the running `3.6.7` endpoint and add alerts through
+VFO-76 rather than copying unverified names. A passing ServiceMonitor render is
+not proof that Prometheus is scraping it.
+
+## Source validation performed
+
+Run the reproducible chart render and contract check from the repository root:
+
+```sh
+KUSTOMIZE=/tmp/kustomize k8s/apps/platform/loki/tests/render-management-garage.sh
+```
+
+`tests/integration-loki-garage.py` consumes the rendered ConfigMap and adapts
+only service DNS, local filesystem paths, ports, and single-process ring
+advertising for a loopback disposable Garage/Loki run. It leaves storage type,
+bucket names, named delete store, schema, retention, labels, and OTLP policy
+unchanged. With Python `boto3` and `PyYAML` installed, run:
+
+```sh
+PATH=/tmp/linux-amd64:$PATH /tmp/kustomize build --enable-helm \
+  k8s/apps/platform/loki/overlays/management-garage > /tmp/loki-garage-render.yaml
+LOKI_BINARY=/path/to/loki GARAGE_BINARY=/path/to/garage \
+  RENDERED_MANIFEST=/tmp/loki-garage-render.yaml \
+  python3 k8s/apps/platform/loki/tests/integration-loki-garage.py
+```
+
+The test verifies native push, OTLP resource metadata, allowed index labels,
+structured-metadata trace lookup, rejection of a too-old sample and its
+discarded-samples metric, a Loki restart, Garage object writes, and selected
+request/WAL/compactor/S3 metric families. It does not wait a full 24h retention
+window and does not prove 14-day deletion, live Prometheus scraping, production
+iSCSI behavior, or historical data availability.
