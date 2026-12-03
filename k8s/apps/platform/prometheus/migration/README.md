@@ -44,38 +44,47 @@ Unresolved compatibility notes:
 - Alloy `prometheus.remote_write` is the correct component name for the
   remote-write path used by remote clusters (VFO-68/VFO-70).
 
-## 2. What this PR activates (safe, additive)
+## 2. What this PR activates vs. stages
 
-In `../overlays/management/values.yaml` (release `kube-prometheus-stack`,
-namespace `prom`, Application `in-cluster-prometheus` unchanged):
+Active in `../overlays/management/values.yaml` (release
+`kube-prometheus-stack`, namespace `prom`, Application
+`in-cluster-prometheus` unchanged):
 
 - `retention: 30d` (chart default was 10d; the observed ~9–10 days of blocks
   matches the old default).
-- `enableRemoteWriteReceiver: true`.
-- `tsdb.outOfOrderTimeWindow: 1h`.
-- OTLP receiver enabled with deliberate resource-attribute promotion
-  (`service.name`, `service.namespace`, `service.instance.id`,
-  `service.version`, `deployment.environment.name`, `k8s.cluster.name`,
-  `host.name`) and underscore-escaping translation.
 - `prometheusrule-storage.yaml`: capacity/retention guardrails (section 8).
 
 Storage is **unchanged** (`nfs-csi` volumeClaimTemplate). The Alertmanager
-configuration is untouched (VFO-63 owns it; the committed webhook value is
-not reproduced anywhere in this PR).
+configuration is untouched (VFO-63 owns it via PR39's
+`alertmanagerSpec.configSecret: alertmanager-slack-config` /
+`useExistingSecret: true` with its own ESO bootstrap and pre-merge Secret
+readiness gate; the committed webhook value is not reproduced anywhere in
+this PR).
 
-Enabling the receivers opens no new exposure by itself: the OTLP and
-remote-write endpoints share Prometheus's existing web listener on port 9090,
-which is already only reachable in-cluster plus through the existing
-ingress. Private access hardening (NetworkPolicies, reverse proxy write-path
-allowlist, Tailscale ACLs) is VFO-63's deliverable.
+**Deliberately staged, not active:** receiver activation. Per coordination
+with PR39 (which removed receiver fields from its active values), VFO-65
+owns enabling the OTLP and remote-write receivers only after the VFO-63
+private access layer is verified. The activation fragment is
+`stage-c-receiver-activation.yaml` (OTLP receiver with deliberate
+resource-attribute promotion — `service.name`, `service.namespace`,
+`service.instance.id`, `service.version`, `deployment.environment.name`,
+`k8s.cluster.name`, `host.name` — plus remote-write receiver and the 1h
+out-of-order window). Do not move those fields into active values before the
+gate passes; `tests/verify.sh` guards against it.
 
 ## 3. Endpoint and ownership contracts
 
 | Path | Endpoint | Owner / notes |
 | --- | --- | --- |
-| OTLP/HTTP metrics (in-cluster) | `http://prometheus-operated.prom.svc.cluster.local:9090/api/v1/otlp/v1/metrics` | Central Alloy gateway (VFO-68) is the only in-cluster sender. |
-| Remote-write (remote clusters) | `POST /api/v1/write` on the private reverse proxy (VFO-63), backed by the same Prometheus | Tenant/VPS Alloy collectors (VFO-70) only. |
+| OTLP to the gateway | `alloy-otlp-gateway.alloy.svc` :4317 (gRPC) / :4318 (HTTP), selector `app.kubernetes.io/name=alloy`, `instance=alloy-otlp-gateway` | PR39 gateway contract; senders (VFO-68/VFO-70) target the gateway, never Prometheus directly. |
+| OTLP/HTTP metrics gateway→Prometheus (after Stage C) | `http://prometheus-operated.prom.svc.cluster.local:9090/api/v1/otlp/v1/metrics` | The central Alloy gateway is the only sender. |
+| Remote-write (remote clusters, after Stage C) | `POST /api/v1/write` on the private reverse proxy (VFO-63), backed by the same Prometheus | Tenant/VPS Alloy collectors (VFO-70) only. |
 | Prometheus query/UI | in-cluster `prometheus-operated:9090`; LAN/Tailscale route per VFO-63 | Query/admin never on the public proxy. |
+
+Receiver endpoints do not exist until Stage C runs. Private access hardening
+(NetworkPolicies, reverse proxy write-path allowlist, Tailscale ACLs) is
+VFO-63's deliverable (PR39); Grafana keeps authenticated HTTPS on LAN and
+Tailscale per that coordination.
 
 Rules:
 
@@ -197,6 +206,16 @@ written after the writer stopped. Rehearse this on the copy before the real
 cutover: boot a throwaway Prometheus (or the same one after rollback)
 against a snapshot copy and confirm queries.
 
+### Stage C — receiver activation (independent of the storage stages)
+
+Gate: VFO-63 private access layer verified (PR39: gateway
+`alloy-otlp-gateway.alloy.svc:4317/4318`, write-path allowlist,
+NetworkPolicies, Grafana LAN+Tailscale HTTPS confirmed). Then merge the
+values fragment in `stage-c-receiver-activation.yaml` into
+`../overlays/management/values.yaml`, sync `in-cluster-prometheus`, and run
+the section 7 fixtures. Rollback: revert the fragment commit (the receivers
+simply stop listening; no data migration is involved).
+
 ## 7. Functional fixtures (acceptance)
 
 1. Counter/histogram fixture: send a known OTLP counter (e.g. 100 events)
@@ -239,10 +258,11 @@ Defined in `../overlays/management/prometheusrule-storage.yaml`:
 2. Preflight measurements of section 4 (logical bytes, meta.json bounds,
    ingestion rate, growth samples).
 3. iSCSI `fio`/fsync/fencing benchmark from a cluster node (VFO-62 gate 5).
-4. VFO-63 private access layer in place before remote senders are enabled;
-   Grafana must keep authenticated HTTPS on **both** LAN (existing Cilium
-   ingress `grafana.prod.fondevilla.io`) and Tailscale (VFO-63 route). No
-   public telemetry endpoints; validate denial from unauthorized sources.
+4. VFO-63 private access layer in place (PR39) before Stage C receiver
+   activation; Grafana must keep authenticated HTTPS on **both** LAN
+   (existing Cilium ingress `grafana.prod.fondevilla.io`) and Tailscale
+   (VFO-63 route). No public telemetry endpoints; validate denial from
+   unauthorized sources.
 5. VFO-64 Garage health is **not** a prerequisite for this task (Prometheus
    uses a block volume, not object storage); cross-check only the shared
    `truenas-iscsi` SC behavior.

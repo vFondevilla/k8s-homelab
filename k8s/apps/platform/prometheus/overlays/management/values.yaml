@@ -47,39 +47,11 @@ prometheus:
     # not spec.retentionSize, so a full volume never silently shortens
     # history. See migration/README.md alerting contract.
     retention: 30d
-    # VFO-65: remote-write receiver for remote clusters (VFO-70) behind the
-    # VFO-63 private access layer. In-cluster path:
-    # http://prometheus-operated.prom.svc.cluster.local:9090/api/v1/write
-    enableRemoteWriteReceiver: true
-    tsdb:
-      # Bounded out-of-order window for collector WAL replay. Keep collector
-      # replay/WAL retention at or below this window or older replayed samples
-      # are rejected (documented in migration/README.md).
-      outOfOrderTimeWindow: 1h
-    # Chart 68.4.5 does not render these CR fields natively; additionalConfig
-    # is the chart-supported pass-through. Operator 0.79.2 maps
-    # enableOTLPReceiver to --web.enable-otlp-receiver (verified against the
-    # operator v0.79.2 source) and spec.otlp to the Prometheus 3.1 otlp
-    # receiver settings. In-cluster OTLP/HTTP endpoint:
-    # http://prometheus-operated.prom.svc.cluster.local:9090/api/v1/otlp/v1/metrics
-    additionalConfig:
-      enableOTLPReceiver: true
-      otlp:
-        # Underscore escaping keeps label names compatible with existing
-        # scrape-based dashboards (service_name, ...). Prometheus 3.1 defaults
-        # to UTF-8 name validation, so this strategy is supported; the legacy
-        # name validation scheme would be rejected by the operator.
-        translationStrategy: UnderscoreEscapingWithSuffixes
-        # Deliberate low-cardinality promotion per the VFO-12 contract.
-        # Trace IDs, request/session IDs and payload content are never here.
-        promoteResourceAttributes:
-          - service.name
-          - service.namespace
-          - service.instance.id
-          - service.version
-          - deployment.environment.name
-          - k8s.cluster.name
-          - host.name
+    # VFO-65: OTLP and remote-write receiver activation is deliberately NOT
+    # enabled here. Receivers are activated only after the VFO-63 private
+    # access layer is verified (PR39 coordination), using the staged fragment
+    # migration/stage-c-receiver-activation.yaml. Do not move these fields
+    # into active values before that gate passes.
     storageSpec:
       volumeClaimTemplate:
         spec:

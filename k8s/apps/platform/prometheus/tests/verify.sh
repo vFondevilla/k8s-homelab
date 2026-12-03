@@ -50,7 +50,7 @@ fi
 "$PROMTOOL" --version >/dev/null
 
 echo "== validate rendered resources =="
-PROMTOOL="$PROMTOOL" WORK="$WORK" CHART_VERSION="$CHART_VERSION" python3 - "$WORK" <<'PYEOF'
+PROMTOOL="$PROMTOOL" WORK="$WORK" CHART_VERSION="$CHART_VERSION" COMP="$COMP" python3 - "$WORK" <<'PYEOF'
 import os, re, subprocess, sys, urllib.request
 import yaml
 
@@ -69,13 +69,23 @@ check(meta["namespace"] == "prom", "Prometheus CR is in namespace prom")
 check(proms[0]["metadata"]["labels"]["app.kubernetes.io/instance"] == "kube-prometheus-stack",
       "release identity kube-prometheus-stack preserved")
 check(spec["retention"] == "30d", "retention is 30d")
-check(spec["enableRemoteWriteReceiver"] is True, "remote-write receiver enabled")
-check(spec["tsdb"]["outOfOrderTimeWindow"] == "1h", "out-of-order window 1h")
-check(spec["enableOTLPReceiver"] is True, "OTLP receiver enabled (additionalConfig pass-through)")
-otlp = spec["otlp"]
-check(otlp["translationStrategy"] == "UnderscoreEscapingWithSuffixes", "OTLP translation strategy set")
-promote = set(otlp["promoteResourceAttributes"])
-check({"service.name", "k8s.cluster.name", "host.name"} <= promote, "deliberate resource attributes promoted")
+# Receivers must NOT be active: VFO-65 activates them only after VFO-63
+# verification (PR39 coordination). Guard against accidental activation.
+for forbidden in ("enableRemoteWriteReceiver", "enableOTLPReceiver", "otlp", "additionalConfig"):
+    check(forbidden not in spec, f"receiver field {forbidden} not active")
+check(spec.get("tsdb", {}).get("outOfOrderTimeWindow", "0s") == "0s",
+      "out-of-order window not active (chart default 0s)")
+
+# Staged activation fragment exists and carries the deliberate config.
+frag_path = os.environ["COMP"] + "/migration/stage-c-receiver-activation.yaml"
+frag = open(frag_path).read()
+check("enableOTLPReceiver: true" in frag and "enableRemoteWriteReceiver: true" in frag,
+      "stage C fragment carries receiver activation")
+check("outOfOrderTimeWindow: 1h" in frag, "stage C fragment carries the 1h replay window")
+check("alloy-otlp-gateway.alloy.svc" in frag and "4317" in frag and "4318" in frag,
+      "stage C fragment records the PR39 gateway contract")
+promote = set(re.findall(r"^\s*#\s+- (\S+)$", frag, re.M))
+check({"service.name", "k8s.cluster.name", "host.name"} <= promote, "deliberate resource attributes promoted (staged)")
 check(not any("." in x and x.count(".") > 2 for x in promote), "promotion list stays low-cardinality")
 vct = spec["storage"]["volumeClaimTemplate"]["spec"]
 check(vct["storageClassName"] == "nfs-csi",

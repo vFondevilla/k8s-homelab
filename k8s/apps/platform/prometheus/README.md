@@ -23,17 +23,18 @@ ClusterIssuer.
 
 - Retention target: 30 days, time-based only. Size protection is alerting,
   never silent deletion (`prometheusrule-storage.yaml`).
-- Native OTLP/HTTP metrics endpoint (in-cluster):
-  `http://prometheus-operated.prom.svc.cluster.local:9090/api/v1/otlp/v1/metrics`.
-  The central Alloy gateway (VFO-68) is the only OTLP sender.
-- Remote-write receiver (`/api/v1/write`) serves remote clusters (VFO-70)
-  only through the private access layer (VFO-63). No public telemetry
+- OTLP and remote-write receivers are **not active**. They are activated
+  deliberately via `migration/stage-c-receiver-activation.yaml` only after
+  the VFO-63 private access layer is verified (PR39 coordination: gateway
+  `alloy-otlp-gateway.alloy.svc:4317/4318`, selector
+  `app.kubernetes.io/name=alloy`, `instance=alloy-otlp-gateway`). Senders
+  target the gateway, never Prometheus directly. No public telemetry
   endpoints.
 - One owner per source: management-cluster metrics stay on ServiceMonitors/
   ScrapeConfigs; a source must never arrive via both scrape and OTLP or
   remote-write.
 - OTLP requires cumulative temporality and promotes only the approved
-  low-cardinality resource attributes configured in `values.yaml`.
+  low-cardinality resource attributes listed in the staged fragment.
 
 ## Persistent resources
 

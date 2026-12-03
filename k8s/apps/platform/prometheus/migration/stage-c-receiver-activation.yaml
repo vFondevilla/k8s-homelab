@@ -1,0 +1,54 @@
+# Stage C: deliberate OTLP / remote-write receiver activation (VFO-65).
+#
+# NOT ACTIVE. This is a values fragment. Apply it only after the VFO-63
+# private access layer is verified (PR39 coordination dependency):
+#   - gateway contract: alloy-otlp-gateway.alloy.svc on :4317 (OTLP/gRPC)
+#     and :4318 (OTLP/HTTP), selector labels
+#     app.kubernetes.io/name=alloy, instance=alloy-otlp-gateway
+#   - private reverse proxy write-path allowlist and NetworkPolicies in place
+#   - Grafana authenticated HTTPS confirmed on LAN and Tailscale
+# Activation = merge the fragment below into
+# ../overlays/management/values.yaml under prometheus.prometheusSpec
+# (replacing the placeholder comment), commit, and sync in-cluster-prometheus.
+#
+# Mechanism notes (verified against pinned artifacts):
+# - Chart 68.4.5 renders enableRemoteWriteReceiver and
+#   tsdb.outOfOrderTimeWindow natively.
+# - enableOTLPReceiver and spec.otlp are injected via the chart-supported
+#   prometheusSpec.additionalConfig pass-through; operator 0.79.2 maps
+#   enableOTLPReceiver to --web.enable-otlp-receiver. (PR39's
+#   additionalArgs [{name: web.enable-otlp-receiver, value: "true"}] is an
+#   equivalent flag path but cannot carry spec.otlp promotion config; the CR
+#   field is preferred and is what VFO-65 activates.)
+# - translationStrategy UnderscoreEscapingWithSuffixes requires the default
+#   UTF-8 name validation scheme (Prometheus 3.1 default); the legacy scheme
+#   is rejected by the operator.
+#
+# ---- fragment to merge into overlays/management/values.yaml ----
+#   prometheusSpec:
+#     enableRemoteWriteReceiver: true
+#     tsdb:
+#       # Bounded out-of-order window for collector WAL replay. Keep
+#       # collector replay/WAL retention at or below this window or older
+#       # replayed samples are rejected (README.md section 3).
+#       outOfOrderTimeWindow: 1h
+#     additionalConfig:
+#       enableOTLPReceiver: true
+#       otlp:
+#         translationStrategy: UnderscoreEscapingWithSuffixes
+#         # Deliberate low-cardinality promotion per the VFO-12 contract.
+#         # Trace IDs, request/session IDs and payload content are never here.
+#         promoteResourceAttributes:
+#           - service.name
+#           - service.namespace
+#           - service.instance.id
+#           - service.version
+#           - deployment.environment.name
+#           - k8s.cluster.name
+#           - host.name
+# ---- end fragment ----
+#
+# Post-activation validation (README.md section 7 fixtures): counter and
+# histogram sent through the alloy-otlp-gateway arrive exactly once with
+# promoted labels; remote-write samples arrive once via the private proxy;
+# replay within 1h is accepted; no scrape/OTLP duplicate series.
