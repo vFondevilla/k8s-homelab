@@ -3,9 +3,10 @@ kind: Job
 metadata:
   name: garage-bootstrap
   annotations:
-    # ConfigMap generator hashes are included in the pod template; Replace
-    # recreates this immutable Job when code or plan changes.
-    argocd.argoproj.io/sync-options: Replace=true
+    # ConfigMap hashes change the immutable pod template. Force + Replace
+    # deletes/recreates this Job on sync; Replace alone cannot change it.
+    # Bootstrap is convergent and may rerun on an explicit application sync.
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
 spec:
   backoffLimit: 6
   ttlSecondsAfterFinished: 604800

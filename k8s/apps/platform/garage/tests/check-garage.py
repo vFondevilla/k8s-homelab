@@ -88,6 +88,7 @@ def test_overlay_values():
     check("single-node mode", garage["singleNode"] is True and garage["replicationFactor"] == "1")
     check("region us-east-1 (matches Loki/Tempo clients)", garage["s3"]["api"]["region"] == "us-east-1")
     check("rpc secret from External Secrets", garage["existingRpcSecret"] == "garage-rpc-secret")
+    check("no automatic snapshots of inline payload copies", not garage.get("metadataAutoSnapshotInterval"))
     check("root admin token injected from Secret env", any(
         item.get("name") == "GARAGE_ADMIN_TOKEN"
         and item.get("valueFrom", {}).get("secretKeyRef", {}).get("name") == "garage-root-admin-token"
@@ -204,7 +205,8 @@ def test_job_hygiene():
           all("secret" not in v.lower() for v in env_values.values()))
     check("Job root filesystem read-only", container["securityContext"]["readOnlyRootFilesystem"] is True)
     check("Job replaces immutable template on change",
-          job["metadata"]["annotations"]["argocd.argoproj.io/sync-options"] == "Replace=true")
+          set(job["metadata"]["annotations"]["argocd.argoproj.io/sync-options"].split(","))
+          == {"Force=true", "Replace=true"})
 
 
 def test_permission_reconciliation_deny_semantics():

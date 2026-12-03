@@ -13,9 +13,10 @@ garage:
   dbEngine: "sqlite"
   consistencyMode: "consistent"
 
-  # Periodic metadata snapshots inside the meta volume, used by the documented
-  # recovery procedure.
-  metadataAutoSnapshotInterval: "1h"
+  # Small objects can be stored inline in the metadata database. Avoid
+  # snapshot copies of expiring payloads in the initial disposable-data
+  # rollout; both PVCs remain durable through ordinary pod restarts.
+  metadataAutoSnapshotInterval: ""
 
   # RPC secret comes from External Secrets (base/external-secrets.yaml).
   existingRpcSecret: garage-rpc-secret

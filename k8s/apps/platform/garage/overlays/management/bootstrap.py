@@ -12,8 +12,8 @@ Inputs (mounted files / env):
   S3_ENDPOINT     e.g. http://garage.garage.svc:3900
   S3_REGION       must match garage.s3.api.region
 
-Idempotency: every step reads current state first and only applies the delta.
-Re-running against an already-bootstrapped cluster is a no-op.
+Idempotency: grants converge; the lifecycle rule is reapplied and read back.
+Re-running against an already-bootstrapped cluster preserves the desired state.
 
 Never log secret access keys or admin tokens.
 """
@@ -72,8 +72,8 @@ def admin_call(op, body=None, params=None):
     if status == 404:
         return None
     if status < 200 or status >= 300:
-        # Admin API error bodies do not contain secrets, but keep them short.
-        raise RuntimeError(f"admin call {op} failed: HTTP {status}: {raw[:300]!r}")
+        # Do not publish backend response bodies in bootstrap logs.
+        raise RuntimeError(f"admin call {op} failed: HTTP {status}")
     if not raw:
         return {}
     return json.loads(raw)
@@ -185,7 +185,7 @@ def ensure_lifecycle(config):
     )
     status, raw = http_call(f"{url}?lifecycle", method="PUT", headers=headers, body=body)
     if status != 200:
-        raise RuntimeError(f"put-bucket-lifecycle failed: HTTP {status}: {raw[:300]!r}")
+        raise RuntimeError(f"put-bucket-lifecycle failed: HTTP {status}")
     status, raw = http_call(
         f"{url}?lifecycle",
         headers=sigv4_headers("GET", url, S3_REGION, access_key, secret_key, query_params=[("lifecycle", "")]),

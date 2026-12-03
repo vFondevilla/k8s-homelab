@@ -40,7 +40,9 @@ kustomize build --enable-helm k8s/apps/platform/garage/overlays/management
 - `dbEngine: sqlite` — durability-first metadata engine; on one iSCSI zvol behind a
   shared NAS, surviving unclean detach beats lmdb throughput.
 - `consistency_mode: consistent` — read-after-write, required by Loki/Tempo.
-- `metadata_auto_snapshot_interval: 1h` — in-volume metadata snapshots for recovery.
+- Automatic metadata snapshots are disabled for the initial rollout: small object
+  bodies can be stored inline in the metadata database. Both PVCs still persist
+  ordinary pod restarts; corruption or volume loss may require an empty rebuild.
 - S3 region `us-east-1` to match the existing pinned Loki values and the default of the
   minio-go/AWS SDK clients used by Loki, Tempo and aws-cli.
 - Path-style S3 (`s3ForcePathStyle: true` in clients). vhost-style is not used; the
@@ -135,7 +137,9 @@ current state first and applies only deltas:
 
 Repeated runs converge and do not touch unrelated keys. ConfigMap content is hashed
 into mounted names, so script/plan changes alter the immutable Job template and
-`Replace=true` safely recreates it. Secret data changes do not alter a Job template:
+`Force=true,Replace=true` explicitly deletes/recreates this Job on sync;
+`Replace=true` alone cannot update an immutable Job template. An explicit application
+sync may therefore rerun the convergent bootstrap. Secret data changes do not alter a Job template:
 after rotating any key/token, wait for ESO `Ready`, then explicitly delete
 `garage-bootstrap` and let Argo recreate it (or use the documented one-shot manual
 Job sync). For root-token rotation, also restart StatefulSet `garage` so its environment
@@ -180,11 +184,17 @@ No claim of AWS-style encryption is made.
 
 SSE-C is implemented by Garage but the pinned Loki and Tempo object-store clients do
    not send SSE-C headers, so it is not applicable to the backend buckets.
-Because all buckets share one data PVC, snapshots/backups cannot exclude only the
-payload bucket. Gate activation on either excluding the Garage data PV from longer-lived
-snapshots/backups or limiting those copies to seven days; metadata-only backups may use
-the longer recovery policy. The VFO-73 reader must enforce the seven-day access cutoff
-regardless of asynchronous physical deletion.
+Both the metadata and data PVCs can contain payload bytes: Garage stores small objects
+inline in its metadata database ([v2.6.0 object representation][inline-objects]).
+Snapshots/backups cannot exclude only the payload bucket. For this initial rollout,
+exclude **both Garage PVCs** from automatic NAS snapshots, replication and backup
+jobs, and keep Garage's automatic metadata snapshots disabled. A seven-day snapshot
+TTL is not a seven-day payload TTL: a snapshot taken just before object expiry can
+retain the bytes for almost another seven days. Any future backup scheme needs a
+content-aware expiry and restore policy before it is enabled. Recheck recursive
+TrueNAS snapshot tasks at the actual CSI zvol paths; do not change unrelated datasets.
+The VFO-73 reader must enforce the seven-day access cutoff regardless of asynchronous
+physical object deletion, including after any approved restore.
 
 ## Monitoring
 
@@ -206,8 +216,11 @@ regardless of asynchronous physical deletion.
   buffer or drop per their own contracts. Accepted in VFO-12.
 - Pod restart/reschedule: kubelet detaches/attaches the iSCSI zvol; node ID, layout,
   keys, buckets and objects survive. Verify with the live checklist below.
-- Meta volume corruption: stop Garage (scale StatefulSet to 0), restore the newest
-  `metadata_auto_snapshot` file over the meta DB inside the meta volume, start again.
+- Metadata corruption: stop Garage and isolate the damaged volume. This rollout
+  creates no automatic metadata backup because it can contain inline payloads.
+  Rebuild an empty store using the full-rebuild procedure below unless a separately
+  approved, consistent and retention-compliant recovery copy exists. Do not copy a
+  database snapshot blindly over a running instance.
 - Data volume loss at RF1: objects are unrecoverable (no second copy). Restore is
   "recreate empty store; telemetry regrows; payloads are disposable per VFO-12".
 - Full rebuild after total loss: fresh PVCs, Garage re-initializes with the same
@@ -242,18 +255,19 @@ regardless of asynchronous physical deletion.
 
 - G1 (VFO-62): measured capacity recorded; placeholder PVC sizes replaced; TrueNAS free
   space and iSCSI latency verified. A PVC request reserves nothing on the NAS.
-- G2: confirm no historical MinIO/Loki object data needs preserving before any volume
-  is created or reused (VFO-12 warning).
+- G2: preserve the historical MinIO/Loki datasets and snapshots already found by
+  VFO-62; verify new volume identities and never reuse those datasets blindly.
 - G3 (VFO-63): all eight 1Password items exist; ESO `ClusterSecretStore 1password` healthy
   in the management cluster; ExternalSecrets report `Ready`.
 - G4: admin token created and stored (procedure in "Secret contracts").
-- G5: plaintext-at-rest acceptance recorded; Garage data-PV snapshot/backup retention
-  is at most seven days (or disabled) so stored payload copies do not outlive policy.
+- G5: plaintext-at-rest acceptance recorded; both Garage PVCs excluded from automatic
+  snapshots/replication/backups and metadata auto-snapshots disabled. Verify the actual
+  zvols do not inherit recursive TrueNAS jobs that retain expired payload copies.
 - G6: live validation checklist below executed and recorded on VFO-64.
 - G7: VFO-63 private HTTPS endpoint live and used by off-cluster clients before any
   payload reader is exposed.
 
-Baseline to preserve while sizing: MinIO is stopped, but `ssd/minio_data` (~4.59 GiB
+Baseline to preserve while sizing: MinIO is stopped, but `SSD/minio_data` (~4.59 GiB
 including snapshots), `flash/minio_data` (~5.01 GiB including snapshots), the old
 Prometheus copy and unattached candidate iSCSI zvols remain untouched. The initial
 23.15 GiB Prometheus figure includes 18.12 GiB of snapshots and is not an ingestion
@@ -285,6 +299,17 @@ Review the rendered diff and keep pruning scoped to the `garage` namespace.
 ```sh
 python3 k8s/apps/platform/garage/tests/check-garage.py
 ```
+
+For reproducible disposable integration checks, obtain and verify the pinned
+Garage v2.6.0 binary, then run:
+
+```sh
+GARAGE_BINARY=/absolute/path/to/garage python3 k8s/apps/platform/garage/tests/integration-garage.py
+```
+
+The harness binds only loopback, creates temporary native keys and buckets,
+checks fresh/repeated bootstrap and actual reader denials, then removes its
+temporary files and process. It never uses the lab's Garage or storage.
 
 Validates: manifest parsing, ExternalSecret hygiene (no literal values), pinned chart
 and image, single-node/RF1/region/storage-class settings, bucket+key plan (reader is
@@ -333,3 +358,5 @@ Use disposable objects only; prefix everything with `garage-vfo64-`.
 
 Prometheus/Loki/Tempo component changes, private ingress/proxy code, secret rotation
 runbooks, and any live provisioning are owned by VFO-62/63/65/66/67/73.
+
+[inline-objects]: https://git.deuxfleurs.fr/Deuxfleurs/garage/src/tag/v2.6.0/src/model/s3/object_table.rs
