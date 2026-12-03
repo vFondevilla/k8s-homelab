@@ -23,8 +23,10 @@ Live evidence was gathered read-only from this environment:
 
 Consequence: Argo Applications, running pod/image state, Grafana data-source UIDs,
 Prometheus targets/series counts and Loki runtime state could not be verified live
-and remain rollout gates (section 8). Everything marked **measured** below was read
-from live systems; everything marked **Git** comes from the inspected baseline.
+and remain rollout gates (section 8). Sections marked **measured** report the
+read-only probe results; inferences and planning assumptions are identified
+separately. **Git** describes desired configuration, not running state. The missing
+local render tools can be installed; that is separate from missing cluster access.
 
 ## 2. Lab inventory and collector ownership
 
@@ -36,7 +38,7 @@ the VFO-12 design.
 | Source | Address / endpoint | Notes | Current collector | Target collector |
 | --- | --- | --- | --- | --- |
 | Management cluster (Talos) | `k8s.fondevilla.io:6443` (VIP 10.1.0.90) | Argo root `in-cluster-*` apps; namespace `prom` authoritative | Prometheus Operator + ServiceMonitors/ScrapeConfigs; Alloy DaemonSet **and** Promtail DaemonSet (duplicate log ownership) | Same Prometheus; Alloy node-scoped log pipeline; Promtail retired (VFO-69) |
-| Tenant clusters (CAPI/Kamaji) | not registered live; fleet claims directory holds README only | tenant ApplicationSets staged, not in active root | none | one Alloy cluster collector + node collectors (VFO-70) |
+| Tenant clusters (CAPI/Kamaji) | live registration unverified; fleet claims directory holds README only | tenant ApplicationSets staged, not in active root | none in inspected Git | one Alloy cluster collector + node collectors (VFO-70) |
 | VPS cluster | `vps` host `100.108.125.31` (Tailscale) | state unverified here | none | Alloy cluster collector (VFO-70) |
 
 ### Non-Kubernetes Linux hosts
@@ -72,13 +74,18 @@ the VFO-12 design.
 
 - VM allocation: **8 vCPU, 32 GiB ECC RAM**, load avg ~0.94, uptime ~46 days.
   TrueNAS itself is a VM, so the NAS failure domain includes its hypervisor.
-- Pools:
+- Pool figures reported by the initial probe (provisionable capacity unverified):
 
-| Pool | Topology | Size | Allocated | Free |
-| --- | --- | --- | --- | --- |
-| `flash` | RAIDZ2 | 3.63 TiB | 12% | **3.48 TiB** |
-| `SSD` | single disk | 498 GiB | 34% | **328 GiB** |
-| `main_pool` | RAIDZ1 | 54 TiB | 41% | 31.6 TiB |
+| Pool | Topology | Reported free |
+| --- | --- | --- |
+| `flash` | RAIDZ2 | 3.48 TiB |
+| `SSD` | single disk | 328 GiB |
+| `main_pool` | RAIDZ1 | 31.6 TiB |
+
+  The original `flash` figures (3.63 TiB total, 12% allocated, 3.48 TiB free)
+  do not reconcile on one basis. Re-read raw byte values and distinguish pool
+  physical free space from dataset available space, quotas, reservations and
+  provisioned zvol capacity. These figures do not yet establish a PVC budget.
 
 - iSCSI: portal listens on **10.254.0.3:3260** (storage VLAN, "Kubernetes
   democratic-csi"). Enabled extents are the three control-plane zvols on `flash`
@@ -86,22 +93,26 @@ the VFO-12 design.
   (no dedicated SLOG observed). `truenas-iscsi` StorageClass (Git): democratic-csi
   `v1.9.5`, `freenas-api-iscsi`, `fsType: ext4`, `reclaimPolicy: Retain`,
   expansion enabled.
-- **Orphaned iSCSI volumes**: workload zvols `pvc-a5debbf9…`, `pvc-68d291c5…`,
+- **Candidate unattached iSCSI volumes**: workload zvols `pvc-a5debbf9…`, `pvc-68d291c5…`,
   `pvc-a366eab5…` exist on **both** `SSD` and `flash` with no matching iSCSI
-  extent or target. Leftovers from an earlier workload CSI configuration.
+  extent or target in the probe. Their ownership is unverified without the live
+  Kubernetes PV inventory; they may be leftovers from an earlier CSI configuration.
   Preserve until a deliberate cleanup review; do not delete blindly.
 - Old telemetry data on disk (preserve per VFO-12):
   - `SSD/minio_data` 4.59 GiB and `flash/minio_data` 5.01 GiB — old MinIO root
     with buckets `loki-chunks`, `loki`, `loki-ruler`, `loki-admin`,
     `thanos-metrics`, `velero`, `terraform`. This is the old Loki/thanos data.
   - `SSD/k8s_static_volumes/prometheus` 18.36 GiB — an older `prometheus-db`
-    copy (the live PV path is on `flash`).
+    copy (the Git-referenced PV path is on `flash`).
   - `SSD|flash/monitoring/{tempo,mimir,grafana,loki}` — empty leftover dirs.
-- Live Prometheus data (NFS static PV `flash/k8s_static_volumes/prometheus`,
-  23.15 GiB used): `wal`, `chunks_head` and `queries.active` present → the DB is
-  in active use. 18 compacted blocks span **2026-11-24 → 2026-12-03 (~9–10 days)**,
-  so effective retention today is well below the 30-day target (or the DB was
-  restored/migrated around 2026-11-24; confirm during VFO-65).
+- The directory referenced by the Git Prometheus NFS PV
+  (`flash/k8s_static_volumes/prometheus`) uses **23.15 GiB**. `wal`, `chunks_head`
+  and `queries.active` are present; their presence alone does not establish an
+  active writer or the current mounted PVC. The probe reported 18 block
+  directories with dates **2026-11-24 → 2026-12-03 (~9–10 days)**. Verify the
+  blocks' `meta.json` sample-time bounds (directory/ULID dates can reflect block
+  creation), runtime retention and restore history before inferring retained
+  history or daily growth. These checks belong to VFO-65.
 
 ### MinIO — measured
 
@@ -120,7 +131,7 @@ the VFO-12 design.
 | `argo.cp.fondevilla.io/healthz` | 200 |
 | `litellm.apps.fondevilla.io/health/liveliness` | 200 |
 | `zot.apps.fondevilla.io/v2/_catalog` | 200 (`litellm-database`, `cloudnative-pg`, `hwpo-flex`) |
-| `prometheus.prod.fondevilla.io` | 302 → `/query`, then **404 on every standard Prometheus API/UI path** (Envoy). The public Prometheus route is misrouted or the UI is disabled. Verify during VFO-65; do not assume Prometheus is down — the NFS DB is live. |
+| `prometheus.prod.fondevilla.io` | 302 → `/query`, then **404 on tested standard Prometheus API/UI paths** (Envoy). Investigate ingress/backend routing in VFO-65; this does not establish Prometheus process health or WAN exposure. |
 | `loki.apps.fondevilla.io` | no connection (not exposed / not running) |
 
 ### Git-baseline findings confirmed (live where noted)
@@ -132,13 +143,16 @@ the VFO-12 design.
 - **Committed Slack webhook** in
   `k8s/apps/platform/prometheus/overlays/management/values.yaml`
   (`alertmanager.config.global.slack_api_url`). Value intentionally not
-  reproduced here. Replace via External Secrets in VFO-63; scrub from history.
+  reproduced here. Revoke/rotate it and replace active plaintext via External
+  Secrets in VFO-63. Git history rewriting is outside this rollout's scope.
 - **Stale VictoriaMetrics reference**: the management ApplicationSet lists
   `k8s/apps/platform/victoria-metrics/overlays/management`, which does not exist
   in Git. No VictoriaMetrics remote-write is configured anywhere. Do not remove
-  the generator entry until the live Application list is inspected: if a live
-  `in-cluster-victoria-metrics` Application exists, removing the path would
-  delete it (prune). Cleanup is a rollout gate.
+  the generator entry until the live Application list is inspected. Git sets
+  `applicationsSync: create-update` and `preserveResourcesOnDeletion: true`;
+  removing a generator entry does not itself imply Application or workload
+  deletion under that policy. Verify effective controller policy, Application
+  finalizers and ownership before explicit cleanup. Cleanup is a rollout gate.
 - **Duplicate log ownership**: both Alloy (chart 0.12.0, cluster-wide pod
   discovery, not node-scoped) and Promtail are in the active ApplicationSet and
   both push to `loki.loki.svc.cluster.local:3100`.
@@ -154,29 +168,35 @@ the VFO-12 design.
 
 ## 4. Capacity calculation (30/14/7/7 + headroom)
 
-Measured anchor: Prometheus TSDB grows ≈ **2.3 GiB/day compressed** (23.15 GiB /
-~10 days) at the current management-only scrape set.
+Measured anchor: the Git-referenced Prometheus directory occupies **23.15 GiB**
+at one point in time. Dividing by an assumed ten days gives **2.3 GiB/day**, but
+this is an illustrative extrapolation, not a measured ingestion or growth rate.
+The directory includes WAL/head data, and the sample-time span and active scrape
+set remain unverified. Measure block bytes/time bounds and repeated size samples
+alongside runtime series/ingestion metrics before accepting a PVC size.
 
-| Signal | Retention | Basis | Estimate | With compaction + ≥30% headroom |
+| Signal | Retention | Basis | Illustrative estimate | Provisional budget, not capacity acceptance |
 | --- | --- | --- | --- | --- |
-| Metrics | 30 d | 2.3 GiB/d measured | ~69 GiB + ~5 GiB WAL/head | **~100–110 GiB** → existing 200 Gi volume is sufficient for today's scrape set |
-| Metrics after onboarding | 30 d | tenant/VPS/host/network growth unmeasured | assume 2–3× series | **200–330 GiB** → plan expansion to 400 Gi; re-measure after canary (gate) |
+| Metrics | 30 d | assume 2.3 GiB/d, not measured | ~69 GiB plus WAL/head/compaction | **~100–110 GiB** illustrative allowance; 200 GiB remains a starting proposal pending measurement |
+| Metrics after onboarding | 30 d | tenant/VPS/host/network growth unmeasured | assume 2–3× storage growth | **200–330 GiB** illustrative allowance; expansion toward 400 GiB requires measurement and a pool budget |
 | Logs | 14 d | no live data; old MinIO held ~9.6 GiB total (period unknown) | planning placeholder 1 GiB/d ingested | **~25–40 GiB** stored; re-measure after VFO-66 |
-| Traces | 7 d | no data | placeholder 100k spans/d × ~500 B, ~4× Parquet compression | **~2–5 GiB** at homelab volume |
-| LLM payloads | 7 d | no data | placeholder 100 req/d × 20 KB redacted | **~2–5 GiB**; measure real payload sizes in VFO-73 |
+| Traces | 7 d | no data | 100k spans/d × 500 B × 7 / assumed 4× compression ≈ 84 MiB | **2–5 GiB** provisional reserve, not predicted usage; measure actual traces in VFO-67 |
+| LLM payloads | 7 d | no data | 100 req/d × 20,000 B × 7 ≈ 13 MiB | **2–5 GiB** provisional reserve; full prompts/tool payloads may be much larger, measure in VFO-73 |
 
 Object-store sizing (Garage on `flash` via `truenas-iscsi`):
 Loki ~40 Gi + Tempo ~10 Gi + payloads ~20 Gi + metadata/WAL + 30% ⇒
-**provision ~150–200 GiB thin-provisioned data volume + ~20 Gi metadata**.
-`flash` has 3.48 TiB free (12% allocated) — capacity is not the constraint;
-`SSD` (328 Gi free, 34% allocated) is the tighter pool and should not host the
-new object data. A PVC request does not reserve physical space; ZFS thin zvols
-must be monitored against pool growth.
+**candidate 150–200 GiB data volume + ~20 Gi metadata**, subject to measurement
+and at least 30% headroom including WAL/compaction and lifecycle deletion lag.
+`flash` is the proposed pool; its reported 3.48 TiB free is not yet a reconciled
+provisionable budget (section 3). Confirm dataset quotas/reservations and CSI
+zvol reservation settings: a thin-provisioned PVC need not reserve physical
+space. Monitor aggregate provisioned capacity and physical pool growth.
 
 Planning envelope (4 vCPU / 8–12 Gi central + 100–250m/128–256 Mi per agent):
 cannot be validated against the management cluster from this environment
-(no kubectl/Argo access) — **gate**. TrueNAS VM headroom (8 vCPU/32 Gi, load
-~0.94) is adequate for a single Garage instance plus current apps.
+(no kubectl/Argo access) — **gate**. Garage will run in Kubernetes; the TrueNAS
+VM's 8 vCPU/32 Gi allocation and a single load sample do not establish Garage
+compute capacity or sustained storage performance.
 
 iSCSI latency, fsync behavior under ext4 on 16K zvols with `sync=STANDARD`, and
 multipath/fencing behavior are **not measured** — benchmark from a cluster node
@@ -188,40 +208,57 @@ Current Git pins: kube-prometheus-stack `68.4.5`, prometheus-snmp-exporter
 `6.0.0`, Loki chart `6.55.0`, Alloy chart `0.12.0`, democratic-csi `v1.9.5`,
 LiteLLM `v1.96.2` (non_root). Live Grafana: 11.4.1.
 
-Proposed pins (latest stable as of 2026-12-03, from the live Helm indexes and
-GitHub tags):
+Candidate versions observed in Helm indexes/GitHub on 2026-12-03. Metadata and
+documented features are not an integration-validated compatible version set;
+do not adopt the latest versions solely to perform the storage migration.
 
-| Component | Pin | App version | Compatibility evidence |
+| Component | Candidate pin | App version | Documented capability; integration validation pending |
 | --- | --- | --- | --- |
-| kube-prometheus-stack | `94.4.1` | Prometheus v3.16.0 / operator v0.95.2 | native OTLP/HTTP receiver via `--enable-feature=otlp-write-receiver` (Prometheus 3.x docs) |
+| kube-prometheus-stack | `94.4.1` | Prometheus v3.16.0-distroless / operator v0.95.2 | native OTLP/HTTP receiver via `--web.enable-otlp-receiver`; chart exposes `prometheus.prometheusSpec.enableOTLPReceiver` |
 | Loki chart | `7.7.0` | Loki 3.6.20 | TSDB + schema v13, native OTLP endpoint, structured metadata, compactor retention (Loki 3.x docs) |
-| Alloy chart | `1.16.0` | Alloy v1.22.0 | OTLP receivers/exporters, `prometheus.write`/remote-write, `loki.write` (Alloy docs) |
+| Alloy chart | `1.16.0` | Alloy v1.22.0 | OTLP receivers/exporters, `prometheus.remote_write`, `loki.write` (Alloy docs) |
 | Tempo chart | `1.24.4` | Tempo 2.9.0 | monolithic `-target=all` default, **no Kafka required** (verified in current Tempo configuration docs); S3 block backend + local WAL |
 | Garage | `v2.6.0` (stable; v3.0.0-beta1 not adopted) | 2.6.0 | S3 compatibility incl. path-style, multipart, ListObjectsV2, async lifecycle expiration (Garage s3-compatibility reference) |
 | LiteLLM | `v1.112.1` | 1.112.1 | native OTel + S3 logging/cold-storage callbacks (LiteLLM docs) |
 
 Notes:
 
-- The kube-prometheus-stack jump 68→94 is major (Prometheus 2.x→3.x, Grafana
-  subchart → 12.x). Treat the upgrade as its own change with dashboard and
-  data-source regression review, separate from the storage cutover (VFO-65).
-- Grafana 11.4.1 → 12.x migration must preserve data-source UIDs and dashboards.
-- Loki chart 6.55→7.7 upgrade in place; keep schema v13/TSDB unchanged.
+- kube-prometheus-stack `68.4.5` already defaults to Prometheus **v3.1.0** and
+  operator **v0.79.2**. Prometheus v3.1.0 already implements
+  `--web.enable-otlp-receiver`; check the pinned chart/operator's supported
+  configuration path and rendered resources before choosing any upgrade.
+- The 68→94 chart jump includes substantial changes: `94.4.1` selects Grafana
+  chart `14.7.1` / application **13.3.2**, compared with observed live 11.4.1.
+  Any necessary upgrade requires a separate compatibility/CRD review and
+  migration plan preserving Grafana's database, encryption key, data-source UIDs
+  and dashboards. Do not bundle this jump with storage cutover (VFO-65).
+- A Loki chart 6.55→7.7 upgrade needs its own values/render/migration checks;
+  preserve schema v13/TSDB and existing data if that upgrade is selected.
 - Validate Garage against the pinned Loki 3.6.20 and Tempo 2.9.0 S3 clients
   (path-style, signed requests, range reads, multipart, list, delete) before
   any data cutover — VFO-64 acceptance.
 
+Version-specific cross-checks: [kps 68.4.5 chart][kps68-chart] and
+[defaults][kps68-values], [kps 94.4.1 chart][kps94-chart] and
+[defaults][kps94-values], [Grafana chart 14.7.1][grafana147-chart],
+[Prometheus v3.1.0 receiver flag][prom310-main],
+[Prometheus v3.16.0 receiver flag][prom316-main], and the
+[Grafana Helm index][grafana-index] (Loki/Alloy/Tempo version mappings).
+
 ## 6. Backups and rollback references
 
-- Old MinIO roots (`SSD|min flash/minio_data`), old Prometheus copy
-  (`SSD/k8s_static_volumes/prometheus`), orphaned workload zvols and all
-  `Retain` PVs are the pre-cutover rollback corpus. Preserve until VFO-78.
-- Grafana DB state lives on `grafana-pv` (static, `Retain`).
+- Old MinIO roots (`SSD/minio_data`, `flash/minio_data`), old Prometheus copy
+  (`SSD/k8s_static_volumes/prometheus`), candidate unattached workload zvols and
+  all `Retain` PVs must be preserved through VFO-78. Their consistency and
+  restorability have not been tested; they are preservation targets, not proof
+  of a usable backup. Obtain a consistent backup and rehearse rollback first.
+- Git places Grafana DB state on `grafana-pv` (static, `Retain`); confirm live.
 - Velero is staged only; no evidence of current volume backups.
 
 ## 7. Tenant bootstrap prerequisites
 
-- Fleet claims/profiles directories contain README only; no tenant registered.
+- Fleet claims/profiles directories contain README only in Git; live tenant
+  registration remains unverified.
 - Tenant ApplicationSets and AppProject are staged and must stay inactive until
   VFO-70 reachability gates pass; apply only approved telemetry add-ons.
 - VPS cluster state unverified from this environment; watchdog (VFO-77) must not
@@ -235,7 +272,7 @@ Notes:
    before removing the stale ApplicationSet path.
 2. Grafana data-source UIDs/dashboards export (needs admin credential; not in
    the accessible vault).
-3. Prometheus runtime metrics (targets, series, ingestion rate) — public route
+3. Prometheus runtime metrics (targets, series, ingestion rate) — tested route
    returns 404; query in-cluster during VFO-65 and re-measure growth.
 4. Loki runtime state and WAL contents (object endpoints dead).
 5. TrueNAS iSCSI latency/fsync/fencing benchmark from a cluster node.
@@ -244,6 +281,16 @@ Notes:
 8. gx10 DNS correction (10.1.0.112 → 10.1.1.230) and removal of the
    `PLACEHOLDER_HOST2_IP` scrape target.
 9. Slack webhook replacement (VFO-63) before alerting work.
+10. Reconciled TrueNAS pool/dataset capacity, quotas and zvol reservations before
+    approving PVC budgets; original pool figures mix inconsistent bases.
 
 [VFO-62]: https://linear.app/vfondevilla/issue/VFO-62/observability-verify-the-live-lab-inventory-capacity-and-version
 [VFO-12]: https://linear.app/vfondevilla/issue/VFO-12/monitoring-stack-deployment
+[kps68-chart]: https://github.com/prometheus-community/helm-charts/blob/kube-prometheus-stack-68.4.5/charts/kube-prometheus-stack/Chart.yaml
+[kps68-values]: https://github.com/prometheus-community/helm-charts/blob/kube-prometheus-stack-68.4.5/charts/kube-prometheus-stack/values.yaml
+[kps94-chart]: https://github.com/prometheus-community/helm-charts/blob/kube-prometheus-stack-94.4.1/charts/kube-prometheus-stack/Chart.yaml
+[kps94-values]: https://github.com/prometheus-community/helm-charts/blob/kube-prometheus-stack-94.4.1/charts/kube-prometheus-stack/values.yaml
+[grafana147-chart]: https://github.com/grafana-community/helm-charts/blob/grafana-14.7.1/charts/grafana/Chart.yaml
+[prom310-main]: https://github.com/prometheus/prometheus/blob/v3.1.0/cmd/prometheus/main.go
+[prom316-main]: https://github.com/prometheus/prometheus/blob/v3.16.0/cmd/prometheus/main.go
+[grafana-index]: https://grafana.github.io/helm-charts/index.yaml
