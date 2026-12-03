@@ -9,8 +9,8 @@ list. Merging this change does not change the running Loki or its storage.
 - Keep the Application `in-cluster-loki`, namespace `loki`, Helm release
   `loki`, StatefulSet `loki`, and service `loki.loki.svc:3100`.
 - Keep the current single-binary Loki chart `6.55.0` / Loki `3.6.7`, one
-  replica, schema v13/TSDB, RF1, and persistent `storage-loki-0` local WAL/cache
-  claim. The staged claim requests 10Gi on `truenas-iscsi` (ext4, Retain), a
+  replica, schema v13/TSDB, RF1, and a persistent local WAL/cache claim (the chart renders `storage-loki-0`;
+  verify the actual live name before cutover). The staged claim requests 10Gi on `truenas-iscsi` (ext4, Retain), a
   provisional size pending the VFO-62 capacity and performance gates.
 - Garage S3 is `http://garage.garage.svc:3900`, region `us-east-1`, path-style.
   Loki writes chunks/index objects to `loki-chunks`; ruler rules and compactor
@@ -67,9 +67,11 @@ list. Merging this change does not change the running Loki or its storage.
 
 The staged limit is 336h. Loki's minimum valid retention period is 24h; the
 compactor must also complete its scan/deletion cycle and propagation delay.
-Therefore a genuine deletion test takes at least one full configured retention
-period plus compactor interval/propagation time. A short test can check config,
-metrics, and deletion plumbing, but cannot prove 14-day deletion. Do not shorten
+Backdated synthetic records in an isolated bucket can test deletion mechanics
+without waiting a full day, once the corresponding index/chunk objects have
+been shipped and the compactor has processed them. That mechanism test is not
+a 14-day elapsed-retention proof; production acceptance still needs an observed
+full retention window plus compactor propagation. Do not shorten
 the production policy or claim a 14-day proof from a brief fixture run.
 
 After activation, confirm Prometheus scrapes Loki `/metrics` and review actual
@@ -85,8 +87,15 @@ not proof that Prometheus is scraping it.
 Run the reproducible chart render and contract check from the repository root:
 
 ```sh
-KUSTOMIZE=/tmp/kustomize k8s/apps/platform/loki/tests/render-management-garage.sh
+KUSTOMIZE=/path/to/kustomize HELM=/path/to/helm \
+  k8s/apps/platform/loki/tests/render-management-garage.sh
 ```
+
+The render helper uses a temporary copy and removes its chart cache afterward.
+Set `CHART_TGZ` to a local `loki-6.55.0.tgz` for an offline render; otherwise Helm
+downloads the pinned chart into that temporary copy. It honors the supplied
+`HELM` executable and does not change repository files. `RENDER_OUTPUT` optionally
+copies the checked manifest to a chosen path for the integration fixture.
 
 `tests/integration-loki-garage.py` consumes the rendered ConfigMap and adapts
 only service DNS, local filesystem paths, ports, and single-process ring
@@ -95,16 +104,34 @@ bucket names, named delete store, schema, retention, labels, and OTLP policy
 unchanged. With Python `boto3` and `PyYAML` installed, run:
 
 ```sh
-PATH=/tmp/linux-amd64:$PATH /tmp/kustomize build --enable-helm \
-  k8s/apps/platform/loki/overlays/management-garage > /tmp/loki-garage-render.yaml
+KUSTOMIZE=/path/to/kustomize HELM=/path/to/helm \
+  RENDER_OUTPUT=/tmp/loki-garage-render.yaml \
+  k8s/apps/platform/loki/tests/render-management-garage.sh
+CHECK_WAL=1 CHECK_RETENTION=1 \
 LOKI_BINARY=/path/to/loki GARAGE_BINARY=/path/to/garage \
   RENDERED_MANIFEST=/tmp/loki-garage-render.yaml \
   python3 k8s/apps/platform/loki/tests/integration-loki-garage.py
 ```
 
-The test verifies native push, OTLP resource metadata, allowed index labels,
-structured-metadata trace lookup, rejection of a too-old sample and its
-discarded-samples metric, a Loki restart, Garage object writes, and selected
-request/WAL/compactor/S3 metric families. It does not wait a full 24h retention
-window and does not prove 14-day deletion, live Prometheus scraping, production
-iSCSI behavior, or historical data availability.
+The test verifies native push, original timestamps/content, OTLP resource
+metadata, allowed index labels, structured-metadata trace lookup, rejection of
+a too-old sample and an increase in its specific discard counter, a Loki
+restart, Garage object writes, and selected request/WAL/compactor/S3 metric
+families. It requires the pinned Loki 3.6.7 and Garage 2.6.0 binaries.
+
+`CHECK_WAL=1` additionally uses a separate empty bucket and local WAL. It requires
+observed WAL growth and an empty bucket before SIGKILL, then checks the exact
+accepted record after restart. A graceful restart alone does not establish this.
+
+`CHECK_RETENTION=1` adds a 15-day-old synthetic record in the disposable store.
+Only the fixture's allowed ingestion age and compactor timing change; the
+rendered 336h retention period remains intact. Retention is disabled during
+staging so the test can first prove Garage retrieval from a fresh process with
+an empty WAL/cache. It then enables retention, requires the expired chunk object
+to disappear from S3, and uses another fresh reader to confirm the expired
+record is gone while the unexpired control remains queryable. S3 deletion does
+not establish disk-sector erasure or Garage garbage-collection completion.
+
+These fixtures do not prove a full 14-day elapsed production retention window,
+live Prometheus scraping, production iSCSI behavior, or historical MinIO data
+availability. All of those remain live acceptance gates.

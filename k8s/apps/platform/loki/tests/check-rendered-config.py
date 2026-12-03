@@ -44,10 +44,22 @@ if indexed != expected or not any(item.get("action") == "structured_metadata" fo
 statefulsets = [doc for doc in documents if doc.get("kind") == "StatefulSet"]
 if len(statefulsets) != 1 or statefulsets[0]["spec"]["replicas"] != 1:
     fail("expected exactly one single-binary Loki StatefulSet replica")
+sts = statefulsets[0]
+if sts['metadata']['name'] != 'loki' or sts['metadata'].get('namespace') != 'loki':
+    fail('Loki workload identity changed')
+if any(value == 'Delete' for value in sts['spec'].get('persistentVolumeClaimRetentionPolicy', {}).values()):
+    fail('Loki PVCs must not be automatically deleted')
 claim_templates = [claim for sts in statefulsets
                    for claim in sts["spec"].get("volumeClaimTemplates", [])]
 if not any(claim["metadata"]["name"] == "storage" for claim in claim_templates):
     fail("storage-loki-0 PVC identity is missing")
+claim = next(c for c in claim_templates if c['metadata']['name'] == 'storage')['spec']
+if (claim.get('storageClassName') != 'truenas-iscsi'
+        or claim['resources']['requests']['storage'] != '10Gi'):
+    fail('staged WAL class/size differs from the provisional contract')
+service = next((d for d in documents if d.get('kind') == 'Service' and d['metadata']['name'] == 'loki'), None)
+if not service or service['metadata'].get('namespace') != 'loki' or not any(p['port'] == 3100 for p in service['spec']['ports']):
+    fail('Loki Service contract changed')
 if any("argocd" in doc.get("apiVersion", "").lower() for doc in documents):
     fail("render unexpectedly contains Argo registration")
 print("PASS: endpoint, buckets, schema, retention, allowlist, StatefulSet and PVC")

@@ -1,9 +1,13 @@
 """Disposable integration check for the rendered Loki/Garage contract.
 
-Run with LOKI_BINARY, GARAGE_BINARY, and RENDERED_MANIFEST set. It uses only
+Run with LOKI_BINARY, GARAGE_BINARY, and RENDERED_MANIFEST set. Set
+CHECK_RETENTION=1 to also check deletion of a 15-day-old synthetic record
+under the rendered 14-day policy, and CHECK_WAL=1 for isolated crash recovery.
+It uses only
 loopback sockets and a temporary directory. Generated Garage keys are local to
 this run and are never printed or written into the repository.
 """
+import copy
 import json
 import os
 import pathlib
@@ -86,6 +90,10 @@ def main():
     loki_binary = os.environ["LOKI_BINARY"]
     garage_binary = os.environ["GARAGE_BINARY"]
     config_path = os.environ["RENDERED_MANIFEST"]
+    loki_version = subprocess.check_output([loki_binary, '-version'], stderr=subprocess.STDOUT, text=True)
+    garage_version = subprocess.check_output([garage_binary, '--version'], text=True)
+    if 'version 3.6.7' not in loki_version or not garage_version.startswith('garage v2.6.0'):
+        raise RuntimeError('fixture requires pinned Loki 3.6.7 and Garage 2.6.0')
     with tempfile.TemporaryDirectory(prefix="loki-garage-vfo66-") as temp:
         root = pathlib.Path(temp)
         garage_rpc, garage_s3, garage_admin = free_port(), free_port(), free_port()
@@ -188,6 +196,11 @@ metrics_token = "{metrics_token}"
             status, response = http(base_url + "/loki/api/v1/push", "POST", native_body, {"Content-Type": "application/json"})
             if status != 204:
                 raise RuntimeError(f"native push returned HTTP {status}: {response[:500].decode(errors='replace')}")
+            def old_discards(metrics):
+                return sum(float(line.rsplit(' ', 1)[1]) for line in metrics.decode().splitlines()
+                           if line.startswith('loki_discarded_samples_total{')
+                           and 'reason="greater_than_max_sample_age"' in line)
+            before_old_discards = old_discards(http(base_url + '/metrics')[1])
             old_body = {"streams": [{
                 "stream": {"service_name": "rejected-fixture"},
                 "values": [[str(now_ns - 169 * 60 * 60 * 1_000_000_000), "old sample must be rejected"]],
@@ -212,8 +225,9 @@ metrics_token = "{metrics_token}"
             if status != 204:
                 raise RuntimeError(f"OTLP/HTTP push returned HTTP {status}")
 
-            def query(expr):
-                params = urllib.parse.urlencode({"query": expr, "start": str(now_ns - 1_000_000_000), "end": str(now_ns + 60_000_000_000), "limit": "100"})
+            def query(expr, timestamp_ns=None):
+                timestamp_ns = now_ns if timestamp_ns is None else timestamp_ns
+                params = urllib.parse.urlencode({"query": expr, "start": str(timestamp_ns - 1_000_000_000), "end": str(timestamp_ns + 60_000_000_000), "limit": "100"})
                 try:
                     status, raw = http(base_url + "/loki/api/v1/query_range?" + params)
                 except Exception as error:
@@ -233,6 +247,9 @@ metrics_token = "{metrics_token}"
                 time.sleep(0.5)
             if not results:
                 raise RuntimeError("OTLP fixture was not queryable")
+            if not any(row[0] == str(now_ns + 1) and row[1] == 'otlp garage fixture unique-vfo66'
+                       for stream in results for row in stream['values']):
+                raise RuntimeError('OTLP original timestamp/content was not preserved')
             series_params = urllib.parse.urlencode({
                 "match[]": '{service_name="otlp-fixture"}',
                 "start": str(now_ns - 1_000_000_000),
@@ -253,11 +270,15 @@ metrics_token = "{metrics_token}"
             # identifiers remain queryable without becoming stream labels.
             if not query('{service_name="otlp-fixture"} | trace_id="trace-otlp-fixture"'):
                 raise RuntimeError("OTLP trace ID was not queryable as structured metadata")
-            if not query('{service_name="native-fixture"} | trace_id="trace-native-fixture"'):
+            native_results = query('{service_name="native-fixture"} | trace_id="trace-native-fixture"')
+            if not native_results:
                 raise RuntimeError("native structured metadata fixture was not queryable")
+            if not any(row[0] == str(now_ns) and row[1] == 'native garage fixture unique-vfo66'
+                       for stream in native_results for row in stream['values']):
+                raise RuntimeError('native original timestamp/content was not preserved')
             rejection_metrics_status, rejection_metrics = http(base_url + "/metrics")
-            if rejection_metrics_status != 200 or b"loki_discarded_samples_total" not in rejection_metrics:
-                raise RuntimeError("rejected old sample did not expose a discarded-samples metric")
+            if rejection_metrics_status != 200 or old_discards(rejection_metrics) <= before_old_discards:
+                raise RuntimeError("old sample did not increment its specific discard counter")
 
             flush_status, _ = http(base_url + "/flush", "POST")
             if flush_status != 204:
@@ -305,7 +326,135 @@ metrics_token = "{metrics_token}"
             observed = sorted(required_types)
             print("PASS: rendered storage config started Loki; native push, OTLP metadata/allowlist, Garage writes, restart/query, and /metrics")
             print("Observed Loki metric family types: " + ", ".join(f"{name}={metric_types[name]}" for name in observed))
-            print("LIMIT: retention was configured at 336h; this run does not wait a 24h minimum or prove 14-day deletion")
+
+            def stop_loki():
+                loki.terminate()
+                loki.wait(timeout=60)
+                loki_log.close()
+
+            if os.environ.get('CHECK_WAL') == '1':
+                print('Checking isolated WAL crash/replay with an empty Garage bucket', flush=True)
+                stop_loki()
+                original_config = copy.deepcopy(config)
+                bucket = 'loki-wal-fixture'
+                info = admin_call(admin_url, bootstrap, 'CreateBucket', {'globalAlias': bucket})
+                admin_call(admin_url, bootstrap, 'AllowBucketKey', {
+                    'bucketId': info['id'], 'accessKeyId': access_key,
+                    'permissions': {'read': True, 'write': True, 'owner': False},
+                })
+                config['common']['storage']['s3']['bucketnames'] = bucket
+                config['common']['path_prefix'] = str(root / 'isolated-wal-data')
+                config['compactor']['retention_enabled'] = False
+                wal_dir = root / 'isolated-wal'
+                config.setdefault('ingester', {}).setdefault('wal', {})['dir'] = str(wal_dir)
+                local_config.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+                loki, loki_log = start_loki()
+                wait_ready(loki, base_url + '/ready', 'Loki WAL fixture', root / 'loki.log')
+
+                def wal_bytes():
+                    return sum(p.stat().st_size for p in wal_dir.rglob('*') if p.is_file())
+
+                before_wal = wal_bytes()
+                wal_ns = time.time_ns()
+                wal_body = {'streams': [{'stream': {'service_name': 'isolated-wal-fixture'},
+                                        'values': [[str(wal_ns), 'unflushed unique-vfo66-wal']]}]}
+                status, _ = http(base_url + '/loki/api/v1/push', 'POST', wal_body, {'Content-Type': 'application/json'})
+                if status != 204:
+                    raise RuntimeError(f'WAL fixture push failed: HTTP {status}')
+                deadline = time.monotonic() + 10
+                while wal_bytes() <= before_wal and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                if wal_bytes() <= before_wal:
+                    raise RuntimeError('WAL did not grow after the accepted record')
+                if s3.list_objects_v2(Bucket=bucket).get('KeyCount'):
+                    raise RuntimeError('WAL proof invalid: Garage already held objects before the crash')
+                loki.kill()
+                loki.wait(timeout=10)
+                loki_log.close()
+                loki, loki_log = start_loki()
+                wait_ready(loki, base_url + '/ready', 'Loki WAL replay', root / 'loki.log')
+                recovered = query('{service_name="isolated-wal-fixture"}', wal_ns)
+                if not any(row[:2] == [str(wal_ns), 'unflushed unique-vfo66-wal']
+                           for stream in recovered for row in stream['values']):
+                    raise RuntimeError('WAL replay did not recover the exact timestamp/content')
+                stop_loki()
+                config = original_config
+                print('PASS: isolated WAL-only record recovered after SIGKILL')
+
+            if os.environ.get("CHECK_RETENTION") == "1":
+                print("Checking backdated retention fixture (336h policy, accelerated compactor only)", flush=True)
+
+                def object_keys():
+                    return {obj['Key'] for page in s3.get_paginator('list_objects_v2').paginate(Bucket='loki-chunks')
+                            for obj in page.get('Contents', [])}
+
+                stop_loki()
+                # Disable retention while staging the expired record so its
+                # chunk and index must first be observed in object storage.
+                # The production 336h policy is NEVER shortened. Only this
+                # disposable fixture admits older input and speeds compaction.
+                config['limits_config']['reject_old_samples_max_age'] = '400h'
+                config['compactor'].update(retention_enabled=False, compaction_interval='5s',
+                                           retention_delete_delay='1s', retention_delete_worker_count=1)
+                config['storage_config']['tsdb_shipper']['resync_interval'] = '1s'
+                local_config.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+                loki, loki_log = start_loki()
+                wait_ready(loki, base_url + '/ready', 'Loki retention staging', root / 'loki.log')
+                before_keys = object_keys()
+                old_ns = time.time_ns() - 15 * 24 * 60 * 60 * 1_000_000_000
+                expired_body = {'streams': [{'stream': {'service_name': 'expired-retention-fixture'},
+                                            'values': [[str(old_ns), 'expired unique-vfo66-retention']]}]}
+                status, _ = http(base_url + '/loki/api/v1/push', 'POST', expired_body, {'Content-Type': 'application/json'})
+                if status != 204:
+                    raise RuntimeError(f'backdated fixture push failed: HTTP {status}')
+                status, _ = http(base_url + '/flush', 'POST')
+                if status != 204:
+                    raise RuntimeError('backdated fixture flush failed')
+                stop_loki()  # Ship the TSDB index before testing a cold reader.
+                expired_chunks = {key for key in object_keys() - before_keys if key.startswith('fake/')}
+                if not expired_chunks:
+                    raise RuntimeError('backdated fixture chunk not observed in Garage')
+
+                # Empty WAL/cache prove that the expired and unexpired records
+                # are actually readable from Garage before retention runs.
+                config['common']['path_prefix'] = str(root / 'retention-cold-reader')
+                config['ruler']['wal']['dir'] = str(root / 'retention-ruler-wal')
+                local_config.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+                loki, loki_log = start_loki()
+                wait_ready(loki, base_url + '/ready', 'Loki cold reader', root / 'loki.log')
+                expired_results = query('{service_name="expired-retention-fixture"}', old_ns)
+                if not any(row[:2] == [str(old_ns), 'expired unique-vfo66-retention']
+                           for stream in expired_results for row in stream['values']):
+                    raise RuntimeError('cold reader could not retrieve backdated fixture from Garage')
+                if not query('{service_name="native-fixture"}'):
+                    raise RuntimeError('cold reader could not retrieve the unexpired control from Garage')
+                stop_loki()
+
+                config['compactor']['retention_enabled'] = True
+                local_config.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+                loki, loki_log = start_loki()
+                wait_ready(loki, base_url + '/ready', 'Loki retention compactor', root / 'loki.log')
+                deadline = time.monotonic() + 240
+                while expired_chunks.intersection(object_keys()):
+                    if loki.poll() is not None:
+                        raise RuntimeError('Loki exited during retention')
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError('compactor did not delete the expired chunk from S3')
+                    time.sleep(2)
+                # A fresh reader excludes stale index/ingester state when
+                # checking query disappearance and retention of the control.
+                stop_loki()
+                config['common']['path_prefix'] = str(root / 'retention-after-reader')
+                config['compactor']['retention_enabled'] = False
+                local_config.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+                loki, loki_log = start_loki()
+                wait_ready(loki, base_url + '/ready', 'Loki reader after deletion', root / 'loki.log')
+                if query('{service_name="expired-retention-fixture"}', old_ns):
+                    raise RuntimeError('expired record remained queryable after S3 deletion')
+                if not query('{service_name="native-fixture"}'):
+                    raise RuntimeError('retention deleted the unexpired control')
+                print('PASS: cold Garage reads; 336h retention deleted the backdated chunk from S3 and kept the unexpired control')
+            print('LIMIT: this disposable run does not prove a full 14-day elapsed production retention window')
         finally:
             if loki and loki.poll() is None:
                 loki.terminate()
