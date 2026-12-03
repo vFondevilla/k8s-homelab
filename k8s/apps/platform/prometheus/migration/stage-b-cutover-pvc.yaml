@@ -1,0 +1,39 @@
+# Stage B: rebind the StatefulSet claim to the copied iSCSI volume.
+# Replace <NEW_PV_NAME> with the dynamically provisioned PV name recorded in
+# Stage A (kubectl -n prom get pvc prometheus-db-iscsi-new -o
+# jsonpath='{.spec.volumeName}'). Procedure in README.md.
+#
+# The old prometheus-pv (Retain) keeps the original NFS data untouched.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-db-prometheus-kube-prometheus-stack-0
+  namespace: prom
+  labels:
+    app: prometheus
+    vfondevilla.io/stage: vfo65-migration
+  annotations:
+    vfondevilla.io/vfo65-cutover: "set volumeName to the Stage A PV before applying"
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi
+  volumeName: <NEW_PV_NAME>
+  resources:
+    requests:
+      storage: 200Gi
+---
+# Rollback manifest (apply instead of the PVC above to return to NFS):
+# apiVersion: v1
+# kind: PersistentVolumeClaim
+# metadata:
+#   name: prometheus-db-prometheus-kube-prometheus-stack-0
+#   namespace: prom
+# spec:
+#   accessModes:
+#     - ReadWriteOnce
+#   storageClassName: nfs-csi
+#   volumeName: prometheus-pv
+#   resources:
+#     requests:
+#       storage: 200Gi

@@ -4,6 +4,7 @@ resources:
   - ../../base
   - scrapeconfig-external.yaml
   - scrapeconfig-local-llm.yaml
+  - prometheusrule-storage.yaml
 configMapGenerator:
   - name: grafana-dashboard-local-llm
     namespace: prom

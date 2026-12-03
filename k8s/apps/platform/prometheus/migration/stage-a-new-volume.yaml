@@ -1,0 +1,96 @@
+# Stage A: provision the new iSCSI volume and copy the stopped-writer TSDB.
+# Apply only inside an approved cutover window, after the Prometheus writer
+# is stopped (see README.md). Never run this while Prometheus is writing.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-db-iscsi-new
+  namespace: prom
+  labels:
+    app: prometheus
+    vfondevilla.io/stage: vfo65-migration
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi
+  resources:
+    requests:
+      # Starting capacity per VFO-65/VFO-62. Acceptance requires the measured
+      # logical TSDB size + projected 30d growth + WAL/compaction headroom to
+      # fit with >=30% free. Re-size before Stage B if measurement disagrees.
+      storage: 200Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: prometheus-tsdb-copy
+  namespace: prom
+  labels:
+    app: prometheus
+    vfondevilla.io/stage: vfo65-migration
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        app: prometheus
+        vfondevilla.io/stage: vfo65-migration
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: copy
+          image: docker.io/library/alpine:3.20
+          command:
+            - sh
+            - -ec
+            - |
+              # Refuse to run if the writer may still be active: a live WAL
+              # keeps growing and queries.active is held by the process.
+              if [ -e /old/prometheus-db/queries.active ]; then
+                echo "REFUSING: queries.active present; stop the Prometheus writer first" >&2
+                exit 1
+              fi
+              # Refuse to overwrite a destination that already holds data.
+              if [ -n "$(ls -A /new/prometheus-db 2>/dev/null)" ]; then
+                echo "REFUSING: destination /new/prometheus-db is not empty" >&2
+                exit 1
+              fi
+              mkdir -p /new/prometheus-db
+              cp -a /old/prometheus-db/. /new/prometheus-db/
+              sync
+              # Record provenance and block inventory for the cutover record.
+              {
+                echo "copied_utc=$(date -u +%FT%TZ)"
+                echo "source_pvc=prometheus-db-prometheus-kube-prometheus-stack-0"
+                echo "source_pv=prometheus-pv"
+                du -sb /new/prometheus-db | sed 's/^bytes_new=/'
+                for b in /new/prometheus-db/[0-9]*; do
+                  [ -f "$b/meta.json" ] || continue
+                  echo "block=$(basename "$b")"
+                done
+              } > /new/vfo65-copy-provenance.txt
+              cat /new/vfo65-copy-provenance.txt
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: old
+              mountPath: /old
+              readOnly: true
+            - name: new
+              mountPath: /new
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      volumes:
+        # The StatefulSet PVC, mounted after the writer is scaled to zero.
+        - name: old
+          persistentVolumeClaim:
+            claimName: prometheus-db-prometheus-kube-prometheus-stack-0
+        - name: new
+          persistentVolumeClaim:
+            claimName: prometheus-db-iscsi-new

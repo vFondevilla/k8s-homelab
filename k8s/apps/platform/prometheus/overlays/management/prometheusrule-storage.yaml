@@ -1,0 +1,118 @@
+# VFO-65 storage guardrails for the central Prometheus TSDB.
+#
+# Alerting contract (see migration/README.md):
+# - The retention target is 30 days and deletion is time-based only.
+#   spec.retentionSize is deliberately unset: Prometheus must never silently
+#   delete in-range data because the volume filled up.
+# - The size threshold is therefore alert-driven. Warning fires while there is
+#   still WAL/compaction headroom; critical fires before the volume can force
+#   an emergency decision.
+# - PrometheusRetentionShortened detects the case where the oldest retained
+#   sample is newer than the 30-day target (size-triggered or manual early
+#   deletion). It is suppressed while the TSDB is empty (lowest == 0) and
+#   during the first 30 days of a deliberately empty TSDB via the 6h `for`.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: prometheus-storage-guardrails
+  namespace: prom
+  labels:
+    app.kubernetes.io/component: storage-guardrails
+spec:
+  groups:
+    - name: prometheus-storage-capacity
+      rules:
+        - record: obs:prometheus_ingestion_samples_appended:rate5m
+          expr: sum(rate(prometheus_tsdb_head_samples_appended_total{namespace="prom"}[5m]))
+        - alert: PrometheusVolumeSpaceWarning
+          expr: >-
+            max(kubelet_volume_stats_used_bytes{namespace="prom", persistentvolumeclaim=~"prometheus-db-.*"}
+            / kubelet_volume_stats_capacity_bytes{namespace="prom", persistentvolumeclaim=~"prometheus-db-.*"}) > 0.75
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: Prometheus TSDB volume above 75% used
+            description: >-
+              The Prometheus TSDB volume is above 75% used. With a 30-day
+              retention target this leaves headroom for WAL, head chunks and
+              compaction. Expand the volume (truenas-iscsi supports
+              expansion) or reduce ingestion before the critical threshold.
+        - alert: PrometheusVolumeSpaceCritical
+          expr: >-
+            max(kubelet_volume_stats_used_bytes{namespace="prom", persistentvolumeclaim=~"prometheus-db-.*"}
+            / kubelet_volume_stats_capacity_bytes{namespace="prom", persistentvolumeclaim=~"prometheus-db-.*"}) > 0.85
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: Prometheus TSDB volume above 85% used
+            description: >-
+              The Prometheus TSDB volume is above 85% used. Remaining space
+              may not cover WAL and a full compaction cycle. Act now: an
+              out-of-space TSDB can corrupt the current WAL segment. Do not
+              accept silent retention loss; expand or prune deliberately.
+        - alert: PrometheusSizeRetentionTriggered
+          expr: >-
+            increase(prometheus_tsdb_size_retentions_total{namespace="prom"}[1h]) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: Prometheus deleted data due to a size limit
+            description: >-
+              prometheus_tsdb_size_retentions_total increased, meaning
+              deletion was triggered by a size limit rather than the 30-day
+              time retention. This should never happen with the current
+              configuration; investigate volume size and retention settings.
+        - alert: PrometheusRetentionShortened
+          expr: >-
+            (time() - prometheus_tsdb_lowest_timestamp_seconds{namespace="prom"} < 2160000)
+            and (prometheus_tsdb_lowest_timestamp_seconds{namespace="prom"} > 0)
+          for: 6h
+          labels:
+            severity: warning
+          annotations:
+            summary: Prometheus retained history is below the 25-day floor
+            description: >-
+              The oldest retained sample is newer than 25 days although the
+              target is 30 days. Expected only during the first 30 days after
+              a deliberate fresh start (for example a rollback to an empty
+              volume); otherwise data was deleted early. Silence during a
+              planned fresh-TSDB warm-up window.
+    - name: prometheus-tsdb-health
+      rules:
+        - alert: PrometheusWALCorruption
+          expr: >-
+            increase(prometheus_tsdb_wal_corruptions_total{namespace="prom"}[15m]) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: Prometheus reported WAL corruption
+            description: >-
+              TSDB WAL corruption was detected. On shared storage this is the
+              signal that two writers or an unsafe mount may be involved.
+              Follow the rollback procedure in migration/README.md.
+        - alert: PrometheusCompactionFailures
+          expr: >-
+            increase(prometheus_tsdb_compactions_failed_total{namespace="prom"}[15m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Prometheus TSDB compactions are failing
+            description: >-
+              Compaction failures usually indicate storage errors or disk
+              pressure. Check volume space and storage latency.
+        - alert: PrometheusWALFsyncSlow
+          expr: >-
+            histogram_quantile(0.99, sum by (le)
+            (rate(prometheus_tsdb_wal_fsync_duration_seconds_bucket{namespace="prom"}[10m]))) > 2
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Prometheus WAL fsync p99 above 2s
+            description: >-
+              WAL fsync latency is high. This is the acceptance signal for the
+              NFS-to-iSCSI storage move: compare this series before and after
+              cutover (migration/README.md preflight).

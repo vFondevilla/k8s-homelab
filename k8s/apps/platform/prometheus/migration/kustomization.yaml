@@ -1,0 +1,9 @@
+# Staged VFO-65 migration resources. This kustomization is NOT referenced by
+# any Application or ApplicationSet path. It exists so the staged manifests
+# can be rendered and reviewed (tests/verify.sh) and applied deliberately and
+# manually during an approved cutover window.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - stage-a-new-volume.yaml
+  - stage-b-cutover-pvc.yaml
