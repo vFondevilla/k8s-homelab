@@ -56,6 +56,7 @@ spec:
                 - path: k8s/apps/platform/democratic-csi/overlays/management
                 - path: k8s/apps/platform/reloader/overlays/management
                 - path: k8s/apps/platform/tailscale-operator/overlays/management
+                - path: k8s/apps/platform/observability-ingress/overlays/management
                 - path: k8s/apps/workloads/litellm/overlays/management
                 - path: k8s/apps/workloads/hindsight/overlays/management
                 - path: k8s/apps/workloads/hermes-agent/overlays/management

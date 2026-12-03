@@ -1,0 +1,93 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: telemetry-proxy-config
+  namespace: observability-ingress
+  labels:
+    app.kubernetes.io/name: telemetry-proxy
+data:
+  nginx.conf: |
+    worker_processes 1;
+    pid /tmp/nginx.pid;
+    error_log /dev/stderr warn;
+
+    events {
+      worker_connections 1024;
+    }
+
+    http {
+      client_body_temp_path /tmp/client_temp;
+      proxy_temp_path /tmp/proxy_temp;
+      fastcgi_temp_path /tmp/fastcgi_temp;
+      uwsgi_temp_path /tmp/uwsgi_temp;
+      scgi_temp_path /tmp/scgi_temp;
+
+      # Source identity: the authenticated credential user is logged per write.
+      log_format source '$time_iso8601 user=$remote_user method=$request_method '
+                        '"$request" status=$status bytes=$body_bytes_sent';
+      access_log /dev/stdout source;
+
+      server {
+        listen 8080;
+        server_name _;
+
+        # Unauthenticated liveness only. No backend access.
+        location = /-/healthy {
+          access_log off;
+          return 200 "ok\n";
+        }
+
+        # OTLP/HTTP (4318 semantics) to the central Alloy gateway.
+        location = /v1/traces {
+          auth_basic "telemetry";
+          auth_basic_user_file /etc/telemetry/auth/htpasswd;
+          limit_except POST { deny all; }
+          client_max_body_size 16m;
+          proxy_request_buffering off;
+          proxy_pass http://alloy.alloy.svc.cluster.local:4318;
+        }
+
+        location = /v1/metrics {
+          auth_basic "telemetry";
+          auth_basic_user_file /etc/telemetry/auth/htpasswd;
+          limit_except POST { deny all; }
+          client_max_body_size 16m;
+          proxy_request_buffering off;
+          proxy_pass http://alloy.alloy.svc.cluster.local:4318;
+        }
+
+        location = /v1/logs {
+          auth_basic "telemetry";
+          auth_basic_user_file /etc/telemetry/auth/htpasswd;
+          limit_except POST { deny all; }
+          client_max_body_size 16m;
+          proxy_request_buffering off;
+          proxy_pass http://alloy.alloy.svc.cluster.local:4318;
+        }
+
+        # Prometheus native remote-write receiver.
+        location = /api/v1/write {
+          auth_basic "telemetry";
+          auth_basic_user_file /etc/telemetry/auth/htpasswd;
+          limit_except POST { deny all; }
+          client_max_body_size 32m;
+          proxy_request_buffering off;
+          proxy_pass http://kube-prometheus-stack-prometheus.prom.svc.cluster.local:9090;
+        }
+
+        # Loki push API.
+        location = /loki/api/v1/push {
+          auth_basic "telemetry";
+          auth_basic_user_file /etc/telemetry/auth/htpasswd;
+          limit_except POST { deny all; }
+          client_max_body_size 32m;
+          proxy_request_buffering off;
+          proxy_pass http://loki.loki.svc.cluster.local:3100;
+        }
+
+        # Deny by default: no query, admin, debug or UI paths are routed.
+        location / {
+          return 403;
+        }
+      }
+    }

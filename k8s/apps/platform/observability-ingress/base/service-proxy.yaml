@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: telemetry-proxy
+  namespace: observability-ingress
+  labels:
+    app.kubernetes.io/name: telemetry-proxy
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: telemetry-proxy
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

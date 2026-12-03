@@ -16,6 +16,11 @@ The chart needs the Prometheus Operator CRDs. The separate Prometheus CRD compon
 
 The ingress uses the Cilium ingress class and the `letsencrypt-prod` ClusterIssuer.
 
+The Alertmanager configuration, including the Slack webhook, is rendered
+by the `alertmanager-slack-config` ExternalSecret from 1Password. No
+webhook URL may be committed. Rotation and verification steps are in
+`k8s/apps/platform/observability-ingress/RUNBOOK.md`.
+
 ## Persistent resources
 
 Grafana uses the static `grafana-pv` volume. Prometheus uses the static `prometheus-pv` volume.
