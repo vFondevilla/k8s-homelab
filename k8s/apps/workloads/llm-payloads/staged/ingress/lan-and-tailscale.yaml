@@ -1,0 +1,50 @@
+# GATED — do not apply until the exposure decision is recorded.
+# Option A: trusted LAN + authorized Tailscale clients (Grafana parity).
+# Hostname/certificate values are placeholders until the access review.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-payload-reader-lan
+  namespace: llm-payloads
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: cilium
+  tls:
+    - hosts:
+        - llm-payloads.apps.fondevilla.io
+      secretName: llm-payload-reader-lan-tls
+  rules:
+    - host: llm-payloads.apps.fondevilla.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-payload-reader
+                port:
+                  name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-payload-reader-tailscale
+  namespace: llm-payloads
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - llm-payloads.llm-payloads
+      secretName: llm-payload-reader-tailscale-tls
+  rules:
+    - host: llm-payloads.llm-payloads
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-payload-reader
+                port:
+                  name: http

@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-payload-capture-config
+  namespace: litellm
+data:
+  LLM_PAYLOAD_CAPTURE_ENABLED: "true"
+  LLM_PAYLOAD_S3_ENDPOINT: "http://garage.garage.svc:3900"
+  LLM_PAYLOAD_S3_BUCKET: "llm-payloads"
+  LLM_PAYLOAD_S3_REGION: "us-east-1"
+  LLM_PAYLOAD_MAX_BYTES: "16777216"
+  LLM_PAYLOAD_QUEUE_MAX: "256"
+  LLM_PAYLOAD_WORKERS: "2"
+  LLM_PAYLOAD_RETRY_ATTEMPTS: "3"
+  LLM_PAYLOAD_RETRY_MAX_AGE_SECONDS: "600"
+  LLM_PAYLOAD_SERVICE_NAMESPACE: "litellm"
+  LLM_PAYLOAD_ENVIRONMENT: "homelab"
+  LLM_PAYLOAD_CLUSTER: "homelab"

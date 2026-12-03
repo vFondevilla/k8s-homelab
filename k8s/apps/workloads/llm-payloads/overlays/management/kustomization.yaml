@@ -1,0 +1,8 @@
+# Management role for the private LLM payload reader (VFO-73).
+#
+# STAGED: this overlay is intentionally NOT registered in the management
+# ApplicationSet. Activation is gated; see ../README.md "Activation gates".
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base

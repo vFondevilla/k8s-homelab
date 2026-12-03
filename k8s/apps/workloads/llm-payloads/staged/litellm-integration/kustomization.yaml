@@ -1,0 +1,15 @@
+# STAGED: not registered in any ApplicationSet. Rendered output is applied
+# manually during the documented activation, after the ExternalSecret and
+# ConfigMap exist and before the litellm overlay patch is merged.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: litellm
+resources:
+  - litellm-payloads-external-secret.yaml
+  - litellm-payload-capture-configmap.yaml
+configMapGenerator:
+  - name: litellm-payload-callback
+    files:
+      - llm_payload_capture.py
+generatorOptions:
+  disableNameSuffixHash: true

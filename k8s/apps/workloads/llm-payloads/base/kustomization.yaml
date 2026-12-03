@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: llm-payloads
+resources:
+  - namespace.yaml
+  - reader-configmap.yaml
+  - reader-external-secrets.yaml
+  - reader-deployment.yaml
+  - reader-service.yaml
+  - reader-networkpolicy.yaml
+configMapGenerator:
+  - name: llm-payload-reader-code
+    files:
+      - payload_reader.py
+generatorOptions:
+  disableNameSuffixHash: true

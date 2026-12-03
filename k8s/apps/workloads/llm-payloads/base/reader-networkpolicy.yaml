@@ -1,0 +1,29 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: llm-payload-reader-ingress
+  namespace: llm-payloads
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: llm-payload-reader
+      app.kubernetes.io/component: payload-reader
+  policyTypes:
+    - Ingress
+  ingress:
+    # Only the private access layer (VFO-63 proxy or the gated reader
+    # ingress) and same-namespace checks may reach the reader. Garage access
+    # is egress-only and needs no ingress rule.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability-ingress
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: llm-payloads
+      ports:
+        - protocol: TCP
+          port: 8080

@@ -1,0 +1,37 @@
+# Strategic-merge patch applied to the LiteLLM Deployment at activation time.
+# NOT applied automatically: the litellm overlay is already registered in the
+# management ApplicationSet; activation merges this patch into
+# k8s/apps/workloads/litellm/overlays/management (see ../README.md).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+  namespace: litellm
+spec:
+  template:
+    spec:
+      containers:
+        - name: litellm
+          env:
+            - name: LLM_PAYLOAD_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: garage-key-payloads
+                  key: accessKeyId
+            - name: LLM_PAYLOAD_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-key-payloads
+                  key: secretAccessKey
+          envFrom:
+            - configMapRef:
+                name: litellm-payload-capture-config
+          volumeMounts:
+            - name: payload-callback
+              mountPath: /app/llm_payload_capture.py
+              subPath: llm_payload_capture.py
+              readOnly: true
+      volumes:
+        - name: payload-callback
+          configMap:
+            name: litellm-payload-callback

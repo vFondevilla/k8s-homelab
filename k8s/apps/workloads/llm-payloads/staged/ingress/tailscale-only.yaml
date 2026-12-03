@@ -1,0 +1,24 @@
+# GATED — do not apply until the exposure decision is recorded.
+# Option B: authorized Tailscale clients only.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-payload-reader-tailscale
+  namespace: llm-payloads
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - llm-payloads.llm-payloads
+      secretName: llm-payload-reader-tailscale-tls
+  rules:
+    - host: llm-payloads.llm-payloads
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-payload-reader
+                port:
+                  name: http

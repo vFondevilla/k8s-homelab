@@ -1,0 +1,14 @@
+# Config change merged into k8s/apps/workloads/litellm/base/configmap.yaml at
+# activation time (inside litellm_settings):
+#
+#   litellm_settings:
+#     callbacks:
+#       - prometheus
+#       - llm_payload_capture.proxy_handler_instance
+#
+# LiteLLM resolves the dotted path against the config directory (/app) via its
+# supported custom-callback import (`get_instance_fn`), so the adapter file
+# must be mounted at /app/llm_payload_capture.py (see the deployment patch).
+# The existing `prometheus` callback and `service_callback: [prometheus_system]`
+# stay unchanged. Capture is additive: the adapter never disables or replaces
+# metrics, spend logs or OTel export.
