@@ -1,0 +1,24 @@
+# Executable Helm values overlay. Apply only after private ingress/policy,
+# gateway and cumulative temporality acceptance. This file is not Argo-discovered.
+prometheus:
+  prometheusSpec:
+    enableRemoteWriteReceiver: true
+    retention: 30d
+    # 70% of a 200Gi volume is a provisional maximum only. Replace with
+    # measured 30d footprint + WAL/head/compaction + >=30% headroom; the cap
+    # may shorten retention and must be monitored by the staged alert rules.
+    retentionSize: 140GiB
+    tsdb:
+      outOfOrderTimeWindow: 1h
+    additionalConfig:
+      enableOTLPReceiver: true
+      otlp:
+        translationStrategy: UnderscoreEscapingWithSuffixes
+        promoteResourceAttributes:
+          - service.name
+          - service.namespace
+          - service.instance.id
+          - service.version
+          - deployment.environment.name
+          - k8s.cluster.name
+          - host.name

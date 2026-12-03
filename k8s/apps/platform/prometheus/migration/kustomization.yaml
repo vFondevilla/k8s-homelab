@@ -1,0 +1,6 @@
+# Only safe preparatory claim is rendered here. Cutover/rollback worksheets
+# and activation values are intentionally separate and never applyable here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - stage-a-new-volume.yaml

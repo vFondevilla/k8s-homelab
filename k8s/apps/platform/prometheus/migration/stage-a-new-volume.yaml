@@ -1,0 +1,21 @@
+# Stage A: provision the new iSCSI volume and copy the stopped-writer TSDB.
+# Apply only inside an approved cutover window, after the Prometheus writer
+# is stopped (see README.md). Never run this while Prometheus is writing.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-db-iscsi-new
+  namespace: prom
+  labels:
+    app: prometheus
+    vfondevilla.io/stage: vfo65-migration
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi
+  resources:
+    requests:
+      # Starting capacity per VFO-65/VFO-62. Acceptance requires the measured
+      # logical TSDB size + projected 30d growth + WAL/compaction headroom to
+      # fit with >=30% free. Re-size before Stage B if measurement disagrees.
+      storage: 200Gi

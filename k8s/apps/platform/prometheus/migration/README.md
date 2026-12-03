@@ -1,0 +1,43 @@
+# VFO-65 staged Prometheus migration
+
+**Status: source preparation only.** Nothing in this directory is referenced by Argo. No retention, receiver, storage, ingress, Grafana or Secret configuration changes are active. Stage A's PVC is a preparatory resource only; this commit does not copy data or change the live workload.
+
+## Fixed identities and constraints
+
+The existing component remains `in-cluster-prometheus`, namespace `prom`, Helm release `kube-prometheus-stack`, chart `kube-prometheus-stack` 68.4.5, operator 0.79.2, Prometheus 3.1.0, Grafana 11.4.1. Preserve existing Grafana PV/claim, SQLite/WAL, encryption configuration, data-source UIDs, dashboards and Alertmanager ownership. Keep authenticated HTTPS to Grafana on LAN and Tailscale. No public telemetry receiver. Plaintext at rest on the accepted iSCSI volume is allowed.
+
+The chart-rendered Prometheus resource name is `kube-prometheus-stack-prometheus`; this does not prove the live pod, StatefulSet, claim, container or mount identity. The observed NAS TSDB path ends `/prometheus/prometheus-db`. Preflight requires explicit runtime inventory and fails if selected objects do not match. Never infer a live claim from a chart template.
+
+## Capacity gate
+
+Do not treat the baseline's 23.15GiB ZFS `used` as logical data or a rate: it included 18.12GiB of snapshots. Likewise, 5.02GiB `usedbydataset` is compressed and excludes shared snapshot blocks. These figures do not establish growth or an allocation guarantee. The 200Gi starting request is provisional.
+
+Collect logical bytes and `meta.json` time bounds from the actual mounted TSDB; collect runtime samples/sec, active series, WAL/head, and repeat logical-byte measurements at least 24h apart. Project 30 days using measured growth plus approved onboarding growth, then add WAL/head/compaction peak and require at least 30% free. Confirm current TrueNAS dataset availability/reservations and CSI allocation at cutover. Measure iSCSI fsync latency, detach/fencing and failure behavior with a disposable test PVC. Until all pass, neither 200Gi nor a retention cap is approved.
+
+Retention activation is staged. Set a 30d target and `retentionSize` at no more than 70% of measured destination capacity after the capacity proof. The cap can delete history before 30d: activate an early-deletion alert and explicitly report if measured projected data does not fit. Do not silently substitute time-only retention or claim 30d availability without proof.
+
+## Ordered migration protocol (operator worksheet; not automated)
+
+1. Run `preflight-measure.sh` with the live read-only access. Derive and record CR, StatefulSet, pod, container, claim, PV, CSI volume handle and TSDB mount from live objects. Verify the selected pod actually mounts the selected claim. Confirm Argo Application identity, sync status, rendered controller, immutable claim template and all other possible writers/attachments. If any identity or access is unavailable, stop.
+2. Approve capacity and iSCSI fencing gates. Preserve the old NFS PV (`prometheus-pv`, Retain), all old Prometheus copies, old SSD/flash MinIO data and snapshots, and candidate unattached zvols. No deletion or reuse of these assets.
+3. Pause `in-cluster-prometheus` reconciliation and verify no operation is active. Prevent controller recreation using the verified owner/controller path. Stop the Prometheus CR through its verified identity, then prove all writer pods terminated and no pod, node, mount, attachment or external process can write either TSDB. A `queries.active` file is not evidence of an active writer and its absence is not evidence of quiescence. Never remove it as a guard.
+4. Copy the observed TSDB directory read-only to the new volume with a reviewed one-off copy method. Do not use the former draft Job: its guessed source PVC/path and `queries.active` check were invalid. Verify logical byte bounds, every block's `meta.json` min/max, block IDs, checksums/content and WAL state. Delete copy pods/job before detaching either volume. Confirm CSI detach/fencing.
+5. Capture and review PV/PVC names, UIDs, `claimRef` UIDs and reclaim policies. The Stage A claim owns its dynamically provisioned PV; it cannot simultaneously bind the final claim. With writer and reconciliation stopped, delete the staging claim only after confirming the destination PV is Retain and the copy pod is gone. Observe the PV become Released, clear only the stale `claimRef` under an explicitly reviewed recovery procedure, and bind the final claim to that exact PV. Do not apply a rendered Kustomization containing both mutually exclusive claims.
+6. Handle the StatefulSet's immutable `volumeClaimTemplates` deliberately: confirm the Prometheus Operator's resulting StatefulSet and claim behavior from the pinned version and live objects. Keep the writer stopped; do not force-edit immutable template fields or let Argo/Operator recreate the old claim. Apply a reviewed cutover source change, reconcile only after exact PVC/PV binding is verified, then start exactly one writer.
+7. Validate readiness, oldest historical query, ingestion, WAL replay, capacity and alerts. Record evidence. Rollback uses the same serialized process: stop writer, delete final claim after verifying Retain, release and clear the new PV claimRef, bind the original preserved NFS PV to the verified original claim identity, restore original storage source, and start one writer. Never let the NFS PV and copied iSCSI PV be writable simultaneously. Test this rebinding sequence on disposable copies first.
+
+`stage-b-cutover-pvc.yaml` and `stage-b-rollback-pvc.yaml` are non-rendered worksheets with deliberately invalid tokens. They are not safe to apply until each token is replaced from recorded live inventory and a separate review confirms PV claimRef lifecycle. Stage A is only the new claim, no copy Job.
+
+## Stage C: OTLP and remote write
+
+`stage-c-receiver-activation.yaml` is executable Helm values, but inert unless explicitly passed to a chart render/deployment. Before activation, verify VFO-63's private write route, NetworkPolicies, authorized Tailscale access and Grafana HTTPS on LAN and Tailscale; confirm no public path. Coordinate Alloy gateway `alloy-otlp-gateway.alloy.svc:4317/4318`, selector `app.kubernetes.io/name=alloy`, `instance=alloy-otlp-gateway` with VFO-68. Require cumulative temporality, bounded replay <=1h, one owner per source, deliberate promoted labels, and disposable counter/histogram/exemplar/out-of-order fixtures. Prometheus 3.1 supports these fields via operator 0.79.2; the exact rendered CR/config and runtime translation must be tested before activation.
+
+## Grafana and alerts
+
+This source change leaves Grafana's existing 10Gi NFS claim, DB, WAL and encryption environment untouched. Before any later Grafana storage work, inventory actual pod volume, config/env references and secret identities; preserve SQLite consistently after stopping Grafana and verify login, dashboards and data-source UIDs. Do not assume the chart admin Secret contains `GF_SECURITY_SECRET_KEY`.
+
+Capacity and history alert rules are staged separately and must be tested with representative fixtures: actual PVC metric labels, absent-series behavior, threshold crossings, early-history warmup, and pinned Prometheus metric types. Do not infer two writers from WAL corruption; do not claim a fixed compaction percentage always suffices. Inspect `/metrics` from pinned Prometheus 3.1.0 before using WAL fsync histogram quantiles.
+
+## Open acceptance gates
+
+Live Kubernetes/Argo identity and capacity inventory; repeated logical growth; 30-day projection; measured iSCSI latency/fsync/fencing; safe Retain rebinding and rollback rehearsal; Grafana DB/key/UID inventory; VFO-63 private access evidence; VFO-68 OTLP contract and functional fixtures. No live acceptance is claimed by this draft.

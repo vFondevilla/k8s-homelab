@@ -35,3 +35,11 @@ kustomize build --enable-helm k8s/apps/platform/prometheus/overlays/management
 Preserve the `in-cluster-prometheus` Application name.
 
 Do not switch the source while an old sync operation is active. Synchronize the component without pruning after the operation ends.
+
+## VFO-65 staged migration
+
+Source-only migration preparation and activation gates are documented in
+[`migration/README.md`](migration/README.md). Nothing in that directory is
+referenced by Argo. Current NFS storage, retention, receiver flags, Grafana
+state and Alertmanager configuration remain unchanged until measured live
+capacity, identity, fencing and access gates pass.
