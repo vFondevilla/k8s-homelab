@@ -1,0 +1,57 @@
+{
+  // TEMPLATE ONLY. This is a fragment for the live tailnet policy file, not
+  // a complete policy. Merge into the current policy; do not replace it.
+  // Tailnet name, node attributes and existing rules are deployment
+  // inputs verified against the live policy (VFO-62 gate). Apply through
+  // the Tailscale admin console or `tailscale set-policy`, never by
+  // committing the live policy file to Git.
+  "tagOwners": {
+    // Existing (must already exist in the live policy):
+    "tag:k8s-operator": ["group:admins"],
+    "tag:k8s": ["tag:k8s-operator"],
+    // New for the observability rollout:
+    "tag:telemetry-ingress": ["tag:k8s-operator"],
+    "tag:grafana": ["tag:k8s-operator"],
+    "tag:prometheus-admin": ["tag:k8s-operator"],
+    "tag:garage-s3": ["tag:k8s-operator"],
+    // Identity groups. Membership (users, hosts, service users) is a
+    // deployment input; fill from the live tailnet.
+    "tag:telemetry-writer": ["group:TODO-writers"],
+    "tag:telemetry-reader": ["group:TODO-readers"],
+    "tag:operator": ["group:admins"]
+  },
+  "acls": [
+    // Telemetry writers reach only the private write proxy (HTTPS 443;
+    // the proxy enforces the method/path allowlist and per-source
+    // credentials). They never reach backend query/admin ports.
+    {
+      "action": "accept",
+      "src": ["tag:telemetry-writer"],
+      "dst": ["tag:telemetry-ingress:443"]
+    },
+    // Payload/log readers reach Grafana only. Grafana keeps its own
+    // login on top of this.
+    {
+      "action": "accept",
+      "src": ["tag:telemetry-reader"],
+      "dst": ["tag:grafana:443"]
+    },
+    // Operators reach administration surfaces.
+    {
+      "action": "accept",
+      "src": ["tag:operator"],
+      "dst": [
+        "tag:grafana:443",
+        "tag:prometheus-admin:443",
+        "tag:garage-s3:443"
+      ]
+    },
+    // Garage admin/RPC stays operator-only. Ports are deployment inputs
+    // confirmed with the VFO-64 Garage layout (admin API and node RPC).
+    {
+      "action": "accept",
+      "src": ["tag:operator"],
+      "dst": ["tag:garage-admin:TODO-ADMIN-PORT,TODO-RPC-PORT"]
+    }
+  ]
+}

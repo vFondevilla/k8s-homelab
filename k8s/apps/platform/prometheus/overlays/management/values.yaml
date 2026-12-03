@@ -59,11 +59,7 @@ prometheus:
       selector:
         k8s-app: kube-dns
 alertmanager:
-  config:
-    global:
-      resolve_timeout: 5m
-      slack_api_url: https://hooks.slack.com/services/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
-    route:
-      group_by:
-        - job
-      group_wait: 30s
+  # The full Alertmanager configuration is rendered by the
+  # alertmanager-slack-config ExternalSecret from the 1Password item
+  # "Alertmanager Slack Webhook". No webhook URL may appear in Git.
+  configFromSecret: alertmanager-slack-config

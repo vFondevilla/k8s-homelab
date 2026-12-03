@@ -1,0 +1,39 @@
+# Private HTTPS S3 endpoint contract for Garage (backend owned by VFO-64).
+#
+# Proxy contract (must hold for the pinned Loki/Tempo/payload clients):
+#   - Path-style S3 only (s3ForcePathStyle); no vhost rewriting.
+#   - The proxy must NOT rewrite the Host header or the request path:
+#     SigV4 signs both, so clients sign against this endpoint's hostname
+#     and the /<bucket>/<key> path verbatim.
+#   - TLS is terminated by the Tailscale operator proxy with a tailnet
+#     certificate; clients trust the tailnet CA (native tailscale HTTPS).
+#     Clients must pin HTTP/1.1 (no h2c requirement on Garage).
+#   - Range reads, multipart upload, list and delete must be exercised
+#     against the actual pinned clients before use (VFO-64 validation).
+#   - Garage admin/RPC ports are never routed here; operators reach them
+#     only via tailnet ACLs on the operator tag.
+#
+# DEPLOYMENT INPUTS (unknown until VFO-64 lands; do not apply as-is):
+#   - backend service name/namespace/port below (assumed garage.garage:3900)
+#   - the tailnet hostname assigned to this ingress
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: garage-s3
+  namespace: garage
+  annotations:
+    tailscale.com/tls: "true"
+    tailscale.com/tags: tag:garage-s3
+spec:
+  ingressClassName: tailscale
+  tls: []
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: garage
+                port:
+                  number: 3900
