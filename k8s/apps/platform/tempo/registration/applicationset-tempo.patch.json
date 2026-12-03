@@ -1,0 +1,9 @@
+[
+  {
+    "op": "add",
+    "path": "/spec/generators/0/matrix/generators/1/git/directories/-",
+    "value": {
+      "path": "k8s/apps/platform/tempo/overlays/management"
+    }
+  }
+]

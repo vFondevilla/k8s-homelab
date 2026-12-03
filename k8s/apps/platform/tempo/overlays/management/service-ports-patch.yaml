@@ -1,0 +1,15 @@
+- op: replace
+  path: /spec/ports
+  value:
+    - name: tempo-prom-metrics
+      port: 3200
+      protocol: TCP
+      targetPort: 3200
+    - name: grpc-tempo-otlp
+      port: 4317
+      protocol: TCP
+      targetPort: 4317
+    - name: tempo-otlp-http
+      port: 4318
+      protocol: TCP
+      targetPort: 4318
