@@ -45,7 +45,7 @@ Create `/etc/vps-watchdog/maintenance` to suppress notifications during planned 
 
 ## Central heartbeat and scrape (VFO-76)
 
-The sender posts the JSON contract from [README.md](README.md) every 60 seconds with a `Bearer` token using TLS. The receiver accepts only `POST /heartbeat`, a maximum 4 KiB JSON object, schema `vfo77-heartbeat/1`, and source `central-alerting`. `GET /status` requires the same bearer token. `GET /metrics` is only for Prometheus and is private by interface binding and network policy/ACL.
+Alertmanager delivers the always-firing Watchdog alert using the native version-4 webhook contract in [README.md](README.md), repeating every 60 seconds with a `Bearer` token over TLS. The receiver accepts only `POST /heartbeat`, a maximum 4 KiB JSON object, receiver `vps-watchdog`, and firing Watchdog alerts with Alertmanager's zero expiry or an explicit future expiry. Replace the existing null route rather than appending behind a route that already consumes Watchdog. Confirm the selected Prometheus rule stays firing and remains refreshed at Alertmanager. Native firing notifications have a zero `endsAt`; Alertmanager owns the upstream alert expiry. `GET /status` requires the same bearer token. `GET /metrics` is only for Prometheus and is private by interface binding and network policy/ACL.
 
 Example central scrape configuration (adapt labels and namespace to the live Prometheus deployment; do not activate until tailnet reachability is proven):
 
@@ -61,24 +61,24 @@ scrape_configs:
       - targets: ["<verified-vps-tailnet-ip>:9787"]
 ```
 
-VFO-76 should alert if the scheduled heartbeat request fails or the sender cannot verify the central alert pipeline. No central database is needed by the sender or VPS. Ensure the central scraper's network path itself is over the tailnet and cannot route publicly.
+VFO-76 should monitor webhook delivery failures and watchdog heartbeat/tick timestamps. Do not use a separate readiness-check cron as the heartbeat source. No central database is needed by the sender or VPS. Ensure the central scraper's network path itself is over the tailnet and cannot route publicly.
 
 ## Detection and recovery behavior
 
-Defaults are 60-second checks, 5-second HTTP timeout, three consecutive failures before telemetry/management firing, two before a stale-heartbeat firing, and two consecutive healthy checks before recovery. Startup gives the central heartbeat up to 300 seconds to arrive; the first heartbeat is considered stale after 300 seconds. With defaults, endpoint/management detection is roughly 2–3 minutes after failure; heartbeat detection is roughly 5–7 minutes from the last accepted heartbeat. These are configuration-derived estimates, not live measurements.
+Defaults are 60-second checks, 5-second HTTP timeout, three consecutive failures before telemetry/management firing, two before a stale-heartbeat firing, and two consecutive healthy checks before recovery. First startup gives the central heartbeat up to 300 seconds to arrive. A persisted firing or previously received heartbeat does not get a fresh healthy grace period after restart. A heartbeat expires after 300 seconds or an explicit nonzero `endsAt`, whichever is earlier. Native firing webhooks use receive age because their `endsAt` is zero. With defaults, endpoint/management detection is roughly 2–3 minutes after failure; heartbeat detection is at most roughly 5–7 minutes from the last accepted heartbeat, and may be earlier for an explicit near expiry. Detection from loss of Prometheus also includes Alertmanager's upstream alert-expiry delay; measure that end-to-end delay live. These are configuration-derived estimates, not live measurements.
 
-Firing/recovery state, pending notifications and rate-limit timestamps persist across restart. Slack delivery is bounded per request; failed alerts remain queued with exponential backoff and are not marked delivered until a successful 2xx. Ordinary restarts do not re-fire an already delivered firing alert. A crash after Slack accepts a request but before local state is saved can cause one duplicate on restart (webhooks do not provide an idempotency key); notification delivery is at-least-once in that narrow window. Loss of the VPS itself or Slack remains unreported by this single observer.
+Firing/recovery state, pending notifications and rate-limit timestamps persist across restart. All outbound requests have a total deadline including DNS and reject redirects. Each of the telemetry, management and Slack lanes permits only one outstanding daemon worker; a stalled resolver blocks only its own lane, without accumulating threads. Restart the service after resolving a persistently stuck resolver. Network operations do not hold the receiver/state lock, so incoming heartbeats and metrics remain responsive. Slack delivery is bounded per request; failed alerts remain queued with exponential backoff and are not marked delivered until a successful 2xx. Ordinary restarts do not re-fire an already delivered firing alert. A crash after Slack accepts a request but before local state is saved can cause one duplicate on restart (webhooks do not provide an idempotency key); notification delivery is at-least-once in that narrow window. Loss of the VPS itself or Slack remains unreported by this single observer.
 
 ## Validation evidence and remaining gates
 
-Local evidence: 27 unit tests use disposable loopback HTTP/Slack sinks, fake credentials and fake time. They cover thresholds/recovery, denied auth and paths, timeout/DNS classification, heartbeat auth/size/schema, startup behavior, retry/rate limit, maintenance, atomic state, restart deduplication and secret-free logs. No live URL, Slack workspace, secret service, cluster, VPS unit or tailnet was contacted. No detection time was measured against the lab.
+Local evidence: the unit tests use disposable loopback HTTP/Slack sinks, fake credentials and fake time. They cover thresholds/recovery, denied auth and paths, timeout/DNS classification, heartbeat auth/size/schema, startup behavior, retry/rate limit, maintenance, atomic state, restart deduplication and secret-free logs. No live URL, Slack workspace, secret service, cluster, VPS unit or tailnet was contacted. No detection time was measured against the lab.
 
 Before calling rollout accepted, record from the VPS/central cluster:
 
 1. Existing monitor/service inventory and actual process/OS/runtime identity.
 2. Private endpoint and management routes, certificates, auth success and failing status behavior.
 3. Tailnet listener binding plus firewall/ACL denial from WAN and unrelated LAN devices.
-4. Heartbeat accepted at `/heartbeat` (`202`) and central Prometheus scrape success on `/metrics`.
+4. Native Alertmanager Watchdog webhook accepted at `/heartbeat` (`202`), zero and explicit alert-expiry handling, expired/resolved notification denial, and central Prometheus scrape success on `/metrics`. Stop rule evaluation and verify Alertmanager eventually stops firing delivery and the VPS times out; record the combined expiry and receiver delay.
 5. A simulated central outage with central Prometheus/Alertmanager unavailable, Slack firing and recovery delivery.
 6. Restart while firing and with a pending failed Slack delivery; confirm no normal re-fire storm and eventual retry.
 7. The actual elapsed detection and recovery times, plus the operator who verified the legacy webhook revocation.

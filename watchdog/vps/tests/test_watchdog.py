@@ -6,6 +6,7 @@ store is contacted.
 """
 
 import json
+from datetime import datetime, timezone
 import logging
 import os
 import tempfile
@@ -54,8 +55,11 @@ class Sink:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length) if length else b""
                 self.server.requests.append((self.command, self.path, body))
-                status, body = self.server.behavior(self.command, self.path)
+                response = self.server.behavior(self.command, self.path)
+                status, body = response[:2]
                 self.send_response(status)
+                for name, value in (response[2] if len(response) > 2 else {}).items():
+                    self.send_header(name, value)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -128,6 +132,13 @@ FAKE_ENV = {
 }
 
 
+def heartbeat(clock, ttl=600):
+    return {"version": "4", "receiver": "vps-watchdog", "status": "firing",
+            "truncatedAlerts": 0, "alerts": [{
+                "status": "firing", "labels": {"alertname": "Watchdog"},
+                "endsAt": datetime.fromtimestamp(clock.now()+ttl, timezone.utc).isoformat()}]}
+
+
 def ok_sink():
     return lambda method, path: (204, b"")
 
@@ -154,6 +165,38 @@ class WatchdogTestBase(unittest.TestCase):
 
 
 class TestEndpointThresholds(WatchdogTestBase):
+    def test_redirect_is_failure_and_does_not_forward_credentials(self):
+        self.endpoint_sink.set(lambda m, p: (302, b"", {"Location": self.mgmt_sink.url}))
+        watchdog = self.build()
+        ok, reason, _ = watchdog.probe_endpoint()
+        self.assertFalse(ok)
+        self.assertEqual(reason, "http_error_302")
+        self.assertEqual(self.mgmt_sink.server.requests, [])
+
+    def test_total_deadline_and_bounded_workers_for_stuck_resolver(self):
+        import time
+        entered, release = threading.Event(), threading.Event()
+        def stuck_request(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return False, "dns_error", "fixture"
+        with patch.object(wd, "_http_request", stuck_request):
+            try:
+                started = time.monotonic()
+                result = wd.http_request("https://resolver.test", "GET", .1)
+                self.assertTrue(entered.is_set())
+                self.assertEqual(result[1], "timeout")
+                self.assertLess(time.monotonic()-started, .5)
+                # Another attempt cannot spawn an unbounded worker backlog.
+                self.assertIn("still running", wd.http_request("https://resolver.test", "GET", .1)[2])
+                # The Slack lane remains available independently.
+                self.assertTrue(wd.REQUEST_SLOTS["slack"].acquire(blocking=False))
+                wd.REQUEST_SLOTS["slack"].release()
+            finally:
+                release.set()
+                self.assertTrue(wd.REQUEST_SLOTS["default"].acquire(timeout=2))
+                wd.REQUEST_SLOTS["default"].release()
+
     def test_fires_after_threshold_and_recovers_once(self):
         watchdog = self.build()
         self.endpoint_sink.set(lambda m, p: (503, b"down"))
@@ -227,6 +270,23 @@ class TestEndpointThresholds(WatchdogTestBase):
 
 
 class TestHeartbeat(WatchdogTestBase):
+    def test_restart_does_not_turn_stale_firing_heartbeat_into_recovery(self):
+        notifier = RecordingNotifier()
+        watchdog = self.build(notifier=notifier, heartbeat={"fail_threshold": 1})
+        watchdog.tick()
+        self.assertTrue(watchdog.state.data["checks"]["heartbeat"]["firing"])
+        restarted = self.build(notifier=notifier, heartbeat={
+            "fail_threshold": 1, "startup_grace_seconds": 300})
+        restarted.tick(); restarted.tick()
+        self.assertTrue(restarted.state.data["checks"]["heartbeat"]["firing"])
+        self.assertEqual(len(notifier.sent), 1)
+
+    def test_alert_expiry_caps_receive_time_freshness(self):
+        watchdog = self.build()
+        watchdog.record_heartbeat(heartbeat(self.clock, ttl=30))
+        self.clock.advance(31)
+        self.assertFalse(watchdog.check_heartbeat((True, "ok", "204"))[0])
+
     def test_startup_grace_delays_missing_heartbeat_alert(self):
         watchdog = self.build(heartbeat={"startup_grace_seconds": 300,
                                          "fail_threshold": 1})
@@ -269,22 +329,157 @@ class TestHeartbeat(WatchdogTestBase):
 
     def test_heartbeat_delivery_clears_check(self):
         watchdog = self.build(heartbeat={"fail_threshold": 1})
-        watchdog.record_heartbeat({"schema": wd.HEARTBEAT_SCHEMA,
-                                   "source": "central-alerting"})
+        watchdog.record_heartbeat(heartbeat(self.clock))
         watchdog.tick()
         self.assertEqual(self.notifier.sent, [])
         self.clock.advance(301)
         watchdog.tick()
         self.assertEqual(len(self.notifier.sent), 1)
         self.assertIn("heartbeat_missing", self.notifier.sent[0])
-        watchdog.record_heartbeat({"schema": wd.HEARTBEAT_SCHEMA,
-                                   "source": "central-alerting"})
+        watchdog.record_heartbeat(heartbeat(self.clock))
         watchdog.tick()
         watchdog.tick()
         self.assertIn("RECOVERY: heartbeat", self.notifier.sent[-1])
 
 
 class TestReceiver(WatchdogTestBase):
+    @unittest.skipUnless(os.environ.get("ALERTMANAGER_BINARY"), "set ALERTMANAGER_BINARY for native webhook integration")
+    def test_native_alertmanager_delivers_documented_contract(self):
+        import re
+        import socket
+        import subprocess
+        import time
+        import urllib.request
+        import yaml
+        self.watchdog.clock = wd.Clock()
+        binary = os.environ["ALERTMANAGER_BINARY"]
+        version = subprocess.check_output([binary, "--version"], text=True, stderr=subprocess.STDOUT)
+        self.assertIn("version 0.28.0", version)
+        readme = (MODULE_PATH.parent / "README.md").read_text()
+        fragment = yaml.safe_load(re.search(r"```yaml\n(.*?)\n```", readme, re.S).group(1))
+        fragment["route"]["receiver"] = "discard"
+        fragment["receivers"].append({"name": "discard"})
+        hook = fragment["receivers"][0]["webhook_configs"][0]
+        hook["url"] = f"http://127.0.0.1:{self.watchdog.receiver.port}/heartbeat"
+        token = Path(self.tmp.name)/"heartbeat-token"
+        token.write_text(FAKE_ENV["VPS_WATCHDOG_HEARTBEAT_TOKEN"])
+        token.chmod(0o600)
+        hook["http_config"]["authorization"]["credentials_file"] = str(token)
+        config = Path(self.tmp.name)/"alertmanager.yaml"
+        config.write_text(yaml.safe_dump(fragment))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]
+        log_path = Path(self.tmp.name)/"alertmanager.log"
+        with log_path.open("w") as log:
+            process = subprocess.Popen([binary, "--config.file="+str(config),
+                "--storage.path="+str(Path(self.tmp.name)/"am-data"),
+                "--web.listen-address=127.0.0.1:"+str(port), "--cluster.listen-address="],
+                stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic()+8
+            while time.monotonic() < deadline:
+                self.assertIsNone(process.poll(), log_path.read_text())
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/-/ready", timeout=.5):
+                        break
+                except OSError: time.sleep(.1)
+            else: self.fail("local Alertmanager did not become ready")
+            now = datetime.now(timezone.utc).timestamp()
+            alert = [{"labels": {"alertname": "Watchdog"},
+                "startsAt": datetime.fromtimestamp(now-1, timezone.utc).isoformat(),
+                "endsAt": datetime.fromtimestamp(now+120, timezone.utc).isoformat()}]
+            request = urllib.request.Request(f"http://127.0.0.1:{port}/api/v2/alerts",
+                data=json.dumps(alert).encode(), headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=2) as response:
+                self.assertEqual(response.status, 200)
+            deadline = time.monotonic()+8
+            while time.monotonic() < deadline:
+                if self.watchdog.state.data["last_heartbeat_ts"] is not None: break
+                time.sleep(.1)
+            else: self.fail("Alertmanager native webhook was not accepted: " + log_path.read_text()[-4000:])
+            self.assertGreater(self.watchdog.state.data["last_heartbeat_valid_until"], now)
+        finally:
+            process.terminate()
+            try: process.wait(timeout=5)
+            except subprocess.TimeoutExpired: process.kill(); process.wait()
+
+    def test_stalled_tls_handshake_does_not_block_other_requests(self):
+        import shutil
+        import socket
+        import ssl
+        import subprocess
+        import urllib.request
+        if not shutil.which("openssl"): self.skipTest("openssl unavailable")
+        cert, key = (Path(self.tmp.name)/name for name in ("cert.pem", "key.pem"))
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key), "-out", str(cert), "-days", "1", "-subj", "/CN=localhost",
+            "-addext", "subjectAltName=IP:127.0.0.1"], check=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        receiver = wd.HeartbeatReceiver("127.0.0.1", 0,
+            FAKE_ENV["VPS_WATCHDOG_HEARTBEAT_TOKEN"], self.watchdog.record_heartbeat,
+            self.watchdog.status_snapshot, self.watchdog.metrics, str(cert), str(key)).start()
+        try:
+            # Open a TCP connection and deliberately send no TLS handshake.
+            with socket.create_connection(("127.0.0.1", receiver.port), timeout=1):
+                context = ssl.create_default_context(cafile=str(cert))
+                with urllib.request.urlopen(f"https://127.0.0.1:{receiver.port}/metrics",
+                                            context=context, timeout=1) as response:
+                    self.assertEqual(response.status, 200)
+        finally:
+            receiver.stop()
+
+    def test_rejects_resolved_unrelated_expired_and_truncated_webhooks(self):
+        token = FAKE_ENV["VPS_WATCHDOG_HEARTBEAT_TOKEN"]
+        invalid = [heartbeat(self.clock) for _ in range(5)]
+        invalid[0]["alerts"][0]["status"] = "resolved"
+        invalid[1]["alerts"][0]["labels"]["alertname"] = "OtherAlert"
+        invalid[2] = heartbeat(self.clock, ttl=-1)
+        invalid[3]["truncatedAlerts"] = 1
+        invalid[4]["alerts"][0]["endsAt"] = None
+        for body in invalid:
+            self.assertEqual(self.request("POST", "/heartbeat", token, json.dumps(body).encode())[0], 400)
+        self.assertIsNone(self.watchdog.state.data["last_heartbeat_ts"])
+
+    def test_receiver_remains_responsive_during_slow_probe_and_slack(self):
+        import time
+        for phase in ("probe", "slack"):
+            entered, release = threading.Event(), threading.Event()
+            def blocked(*args):
+                entered.set(); release.wait(5)
+                return (True, "ok", "fixture") if phase == "probe" else True
+            self.watchdog._enqueue("info", "fixture", "test notification")
+            target, name = ((self.watchdog, "probe_endpoint") if phase == "probe"
+                            else (self.watchdog.notifier, "send"))
+            with patch.object(target, name, blocked):
+                runner = threading.Thread(target=self.watchdog.tick)
+                runner.start()
+                try:
+                    self.assertTrue(entered.wait(2))
+                    started = time.monotonic()
+                    result = self.request("POST", "/heartbeat",
+                        FAKE_ENV["VPS_WATCHDOG_HEARTBEAT_TOKEN"], json.dumps(heartbeat(self.clock)).encode())
+                    self.assertEqual(result[0], 202)
+                    self.assertLess(time.monotonic()-started, 1)
+                    self.assertEqual(self.request("GET", "/metrics")[0], 200)
+                finally:
+                    release.set(); runner.join(3)
+                    self.assertFalse(runner.is_alive())
+
+    def test_unknown_request_content_is_not_logged(self):
+        import io
+        buffer = io.StringIO()
+        handler = logging.StreamHandler(buffer)
+        logger = logging.getLogger("vps-watchdog")
+        logger.addHandler(handler)
+        original_level = logger.level
+        logger.setLevel(logging.INFO)
+        try:
+            self.request("GET", "/unknown?private-input=sentinel-unregistered-secret")
+            self.assertNotIn("sentinel-unregistered-secret", buffer.getvalue())
+            self.assertIn("404", buffer.getvalue())
+        finally:
+            logger.removeHandler(handler); logger.setLevel(original_level)
+
     def request(self, method, path, token=None, body=b"{}"):
         import urllib.error
         import urllib.request
@@ -306,8 +501,7 @@ class TestReceiver(WatchdogTestBase):
         self.addCleanup(self.watchdog.receiver.stop)
 
     def test_heartbeat_auth_and_contract(self):
-        body = json.dumps({"schema": wd.HEARTBEAT_SCHEMA,
-                           "source": "central-alerting"}).encode()
+        body = json.dumps(heartbeat(self.clock)).encode()
         status, _ = self.request("POST", "/heartbeat", "wrong-token", body)
         self.assertEqual(status, 401)
         self.assertIsNone(self.watchdog.state.data["last_heartbeat_ts"])
