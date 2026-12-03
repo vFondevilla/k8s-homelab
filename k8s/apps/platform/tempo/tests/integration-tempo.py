@@ -6,7 +6,7 @@ Binds only loopback on random ports, uses only temporary directories and
 throwaway credentials, and never touches lab endpoints or storage.
 
 The Tempo config under test is read from the rendered `tempo` ConfigMap's
-`tempo.yaml`; only endpoints, ports and paths are rewritten to the fixture. S3 credentials are injected through the same
+`tempo.yaml`; local endpoints/paths and explicitly documented block timing are adapted to the fixture. S3 credentials are injected through the same
 `-config.expand-env=true` mechanism as production.
 
 What this proves on the pinned binaries: OTLP ingest, trace-by-ID and TraceQL
@@ -391,6 +391,9 @@ def main():
     base = pathlib.Path(tmp.name)
     garage = Garage(base)
     tempo = None
+    reader = None
+    wal_fixture = None
+    ret = None
     failures = []
     try:
         docs = [d for d in yaml.safe_load_all(RENDERED_MANIFEST.read_text()) if d]
@@ -410,6 +413,7 @@ def main():
         key = garage.create_key("tempo-test")
         garage.create_bucket("tempo-blocks", key[0])
         garage.create_bucket("tempo-retention", key[0])
+        garage.create_bucket("tempo-wal", key[0])
         log("garage bucket tempo-blocks + tempo-retention ready with a fixture-only key")
 
         tempo = Tempo(base, garage, "tempo-blocks", key, "main")
@@ -454,17 +458,16 @@ def main():
         big_id = secrets.token_hex(16)
         status, body = tempo.send_trace(["oversized"], big_id, extra_spans=4000)
         after = counters(tempo.metrics())
-        rejection = []
-        for name, value in after.items():
-            short = name.split("{")[0]
-            if any(t in short for t in ("reject", "discard", "drop", "invalid", "oversize", "too_large", "failed")):
-                if before.get(name) != value:
-                    rejection.append(f"{name} {before.get(name, '-')}->{value}")
-        log(f"oversized push returned HTTP {status}; rejection metric deltas: {rejection or 'none'}")
-        if status == 200 and not rejection:
-            failures.append("oversized trace accepted with no observable rejection signal")
-        ok2 = wait_for(lambda: tempo.get(f"/api/traces/{big_id}")[0] == 404, 15, 2)
-        log(f"oversized trace queryable check: absent={ok2}")
+        def oversized_discards(samples):
+            return sum(float(value) for name, value in samples.items()
+                       if name.startswith('tempo_discarded_spans_total{')
+                       and 'reason="trace_too_large"' in name)
+        delta = oversized_discards(after)-oversized_discards(before)
+        if delta <= 0:
+            raise RuntimeError(f"oversized fixture did not increment trace_too_large discards (HTTP {status})")
+        log(f"oversized push HTTP {status}; trace_too_large discarded spans increased by {delta}")
+        # Previously accepted spans can form a partial trace; discard evidence,
+        # rather than whole-trace absence, establishes the configured limit.
 
         # Graceful restart: WAL flush to Garage, then query from object storage.
         appeared = wait_for(lambda: bool(s3_list(garage.s3_url, "tempo-blocks", garage.region, *key)), 120, 3)
@@ -473,22 +476,41 @@ def main():
         keys_before_restart = s3_list(garage.s3_url, "tempo-blocks", garage.region, *key)
         log(f"Garage object evidence: {len(keys_before_restart)} object keys before restart")
         tempo.stop()
+        # Use a separate empty WAL/cache to prove the trace can be read from
+        # Garage, independently of the original ingester's local state.
+        reader = Tempo(base, garage, "tempo-blocks", key, "backend-reader")
+        reader.start("tempo-backend-reader.log")
+        if not wait_for(lambda: reader.get(f"/api/traces/{trace_id}")[0] == 200, 90):
+            raise RuntimeError("empty-WAL reader could not retrieve the Garage trace")
+        reader.stop(kill=True)
+        log("empty-WAL reader retrieved the historical trace from Garage")
         tempo.start("tempo-main-restart.log")
         ok = wait_for(lambda: tempo.get(f"/api/traces/{trace_id}")[0] == 200, 60)
         if not ok:
             raise RuntimeError("trace lost after graceful restart")
         log("graceful restart: trace still queryable (flushed to Garage)")
 
-        # SIGKILL: WAL replay must recover a trace that was never flushed.
+        # Isolate WAL replay from S3: long block duration, fresh empty bucket,
+        # observable WAL growth, and no uploaded objects before the kill.
+        wal_fixture = Tempo(base, garage, "tempo-wal", key, "wal-proof")
+        wal_fixture.cfg["ingester"]["max_block_duration"] = "1h"
+        wal_fixture.start("tempo-wal-proof.log")
+        def wal_bytes():
+            return sum(p.stat().st_size for p in wal_fixture.wal.rglob("*") if p.is_file())
+        before_wal = wal_bytes()
         wal_trace = secrets.token_hex(16)
-        tempo.send_trace(["wal-writer"], wal_trace)
-        time.sleep(2)
-        tempo.stop(kill=True)
-        tempo.start("tempo-main-kill.log")
-        ok = wait_for(lambda: tempo.get(f"/api/traces/{wal_trace}")[0] == 200, 90)
-        if not ok:
-            raise RuntimeError("unflushed trace lost after SIGKILL (WAL replay failed)")
-        log("SIGKILL: WAL replay recovered the unflushed trace")
+        if wal_fixture.send_trace(["wal-writer"], wal_trace)[0] != 200:
+            raise RuntimeError("WAL fixture trace was not accepted")
+        if not wait_for(lambda: wal_bytes() > before_wal, 60, 1):
+            raise RuntimeError("WAL did not grow after trace ingestion")
+        if s3_list(garage.s3_url, "tempo-wal", garage.region, *key):
+            raise RuntimeError("WAL fixture already reached S3; crash test would be ambiguous")
+        wal_fixture.stop(kill=True)
+        wal_fixture.start("tempo-wal-replay.log")
+        if not wait_for(lambda: wal_fixture.get(f"/api/traces/{wal_trace}")[0] == 200, 90):
+            raise RuntimeError("unuploaded trace lost after SIGKILL (WAL replay failed)")
+        log("SIGKILL: persisted WAL replay recovered a trace with no prior Garage objects")
+        wal_fixture.stop(kill=True)
 
         # Garage outage and recovery.
         garage.stop()
@@ -501,7 +523,9 @@ def main():
         if not ok:
             raise RuntimeError("queries did not recover after Garage restart")
         ok = wait_for(lambda: tempo.get(f"/api/traces/{outage_trace}")[0] == 200, 120)
-        log(f"after Garage recovery: historical query recovered={ok}; outage-window trace later visible={ok}")
+        if not ok:
+            raise RuntimeError("accepted outage-window trace was not visible after Garage recovery")
+        log("after Garage recovery: historical and accepted outage-window traces are visible")
 
         # Retention deletion with a shortened window (NOT proof of 168h).
         ret = Tempo(base, garage, "tempo-retention", key, "retention")
@@ -540,8 +564,9 @@ def main():
         )]
         print("RELEVANT_METRICS: " + ", ".join(interesting))
     finally:
-        if tempo:
-            tempo.stop(kill=True)
+        for instance in (ret, wal_fixture, reader, tempo):
+            if instance:
+                instance.stop(kill=True)
         garage.stop()
         log("fixture processes stopped; temporary files cleaned")
         tmp.cleanup()

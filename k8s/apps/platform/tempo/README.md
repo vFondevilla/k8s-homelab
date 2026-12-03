@@ -43,8 +43,9 @@ sampling override: initial trace capture remains 100%.
 - Initial collection retains all traces. The explicit config sets 5 MiB max
   trace size, 2048-byte max attribute value, 15 MB/s ingestion rate and 20 MB
   burst. Rejections are surfaced by Tempo's emitted discard metrics (the
-  local 2.9.0 fixture observed `tempo_discarded_spans_total` with reason
-  `trace_too_large`). LLM prompt/response/tool bodies are not span attributes;
+  local 2.9.0 fixture observed an exact increase in `tempo_discarded_spans_total` with reason
+  `trace_too_large`, even when the OTLP response was HTTP 200). Previously accepted
+  spans may leave a partial trace; successful export alone does not establish complete capture. LLM prompt/response/tool bodies are not span attributes;
   they belong in separately redacted, seven-day payload objects (VFO-73).
   Spans carry opaque references and status only. Plaintext at rest is accepted
   by the architecture; private access and redaction are required.
@@ -65,16 +66,19 @@ RENDERED_MANIFEST=/tmp/tempo-render.yaml python3 k8s/apps/platform/tempo/tests/c
 /tmp/kubeconform -strict -ignore-missing-schemas -summary /tmp/tempo-render.yaml
 ```
 
-The local kubeconform bundle validates the five built-in resource schemas; it
-skips ExternalSecret and ServiceMonitor because those CRD schemas are not
-installed in this offline validation bundle. The local integration harness
+The local kubeconform bundle validates the five built-in resource schemas; its default bundle
+skips ExternalSecret and ServiceMonitor. Parent review additionally validated
+both rendered CRs using the available ExternalSecret v1 schema and pinned
+Prometheus Operator ServiceMonitor CRD schema. The local integration harness
 consumes the rendered `tempo` ConfigMap and exact Service identity, then
 uses temporary loopback ports/directories and fixture-only Garage credentials.
 Its permitted adaptations are local listener addresses/ports, a temporary
 WAL and override file, Garage endpoint/bucket, and shorter block/retention
 intervals. It checks multi-service trace-by-ID and TraceQL lookup, actual S3
-block objects and query after restart, SIGKILL WAL replay, outage/recovery,
-observable oversized-trace rejection, and compactor deletion using a shortened
+block objects and a query through a separate empty-WAL reader, restart queries,
+SIGKILL recovery in an isolated bucket with observed WAL growth and no prior S3
+objects, asserted recovery of historical and outage-window traces,
+specific oversized-trace discard counters, and compactor deletion using a shortened
 one-minute window. It does not prove seven-day elapsed retention, production
 rates, CSI fsync/fencing, Kubernetes policy enforcement, or live cluster
 reachability. Run it with pinned local binaries and the same rendered file:
