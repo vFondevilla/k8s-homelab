@@ -3,11 +3,10 @@
 prometheus:
   prometheusSpec:
     enableRemoteWriteReceiver: true
-    retention: 30d
-    # 70% of a 200Gi volume is a provisional maximum only. Replace with
-    # measured 30d footprint + WAL/head/compaction + >=30% headroom; the cap
-    # may shorten retention and must be monitored by the staged alert rules.
-    retentionSize: 140GiB
+    enableFeatures:
+      - exemplar-storage
+    exemplars:
+      maxSize: 100000
     tsdb:
       outOfOrderTimeWindow: 1h
     additionalConfig:

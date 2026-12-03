@@ -1,46 +1,59 @@
 #!/usr/bin/env bash
-# Offline/source validation. No downloads, cluster access, secrets, or live writes.
+# Local source validation; uses an explicitly supplied chart archive/binaries.
+# Chart extraction/rendering is temporary. No cluster access or downloads.
 set -euo pipefail
-ROOT=$(git rev-parse --show-toplevel)
-COMP="$ROOT/k8s/apps/platform/prometheus"
+COMP=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ROOT=$(git -C "$COMP" rev-parse --show-toplevel)
 KUSTOMIZE=${KUSTOMIZE:-kustomize}
 HELM=${HELM:-helm}
 PROMTOOL=${PROMTOOL:-promtool}
-CHART=${CHART_TGZ:-/tmp/opencode/vfo65/charts/kube-prometheus-stack-68.4.5.tgz}
-WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
-for tool in "$KUSTOMIZE" "$HELM" "$PROMTOOL" python3; do command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 1; }; done
-test -r "$CHART" || { echo "set CHART_TGZ to pinned chart 68.4.5" >&2; exit 1; }
-"$KUSTOMIZE" build --enable-helm "$COMP/overlays/management" >"$WORK/active.yaml"
-"$KUSTOMIZE" build "$COMP/migration" >"$WORK/stage-a.yaml"
-"$HELM" template kube-prometheus-stack "$CHART" -n prom -f "$COMP/overlays/management/values.yaml" -f "$COMP/migration/stage-c-receiver-activation.yaml" >"$WORK/stage-c.yaml"
-python3 - "$WORK" "$COMP" <<'PY'
-import sys,yaml,subprocess,os
-w,comp=sys.argv[1:]
-def docs(p): return [x for x in yaml.safe_load_all(open(p)) if x]
-active=docs(w+'/active.yaml'); a=docs(w+'/stage-a.yaml'); c=docs(w+'/stage-c.yaml')
-prom=[x for x in active if x.get('kind')=='Prometheus']
-assert len(prom)==1
-spec=prom[0]['spec']; assert prom[0]['metadata']['name']=='kube-prometheus-stack-prometheus'
-assert spec['storage']['volumeClaimTemplate']['spec']['storageClassName']=='nfs-csi'
-assert spec.get('retention') not in ('30d',)
-assert not any(k in spec for k in ('enableOTLPReceiver','enableRemoteWriteReceiver','otlp','additionalConfig'))
-assert len([x for x in a if x.get('kind')=='PersistentVolumeClaim'])==1
-assert not any(x.get('kind')=='Job' for x in a)
-assert not any(x.get('kind')=='PersistentVolumeClaim' and x['metadata']['name'].startswith('__') for x in a)
-cp=[x for x in c if x.get('kind')=='Prometheus']; assert len(cp)==1
-cs=cp[0]['spec']; assert cp[0]['metadata']['name']==prom[0]['metadata']['name']
-assert cs.get('enableRemoteWriteReceiver') is True and cs.get('enableOTLPReceiver') is True
-assert cs['otlp']['translationStrategy']=='UnderscoreEscapingWithSuffixes'
-assert cs['tsdb']['outOfOrderTimeWindow']=='1h'
-assert cs['retention']=='30d' and cs['retentionSize']=='140GiB'
-# Existing chart/identities remain consistent across staged render.
-assert any(x.get('kind')=='Deployment' and x['metadata']['name']=='kube-prometheus-stack-grafana' for x in active)
-assert not any(x.get('kind')=='Deployment' and x['metadata']['name']=='kube-prometheus-stack-grafana' for x in c) or True
-print('ok: active overlay preserves NFS and has no receiver/retention activation')
-print('ok: staged Stage A renders only a new PVC; no guessed copy Job')
-print('ok: pinned chart renders the executable Stage C CR with receiver, OTLP and OOO fields')
+: "${CHART_TGZ:?Set CHART_TGZ to a local kube-prometheus-stack 68.4.5 archive}"
+for tool in "$KUSTOMIZE" "$HELM" "$PROMTOOL" python3 rg; do command -v "$tool" >/dev/null; done
+test -r "$CHART_TGZ"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+cp -R "$COMP" "$WORK/component"
+OVERLAY="$WORK/component/overlays/management"
+# Preload the chart where Kustomize looks for it, so Helm cannot pull it.
+mkdir -p "$OVERLAY/charts"
+tar -xzf "$CHART_TGZ" -C "$OVERLAY/charts"
+python3 - "$OVERLAY" <<'PY'
+import sys, yaml
+from pathlib import Path
+p = Path(sys.argv[1])
+chart = yaml.safe_load((p/'charts/kube-prometheus-stack/Chart.yaml').read_text())
+assert str(chart['version']) == '68.4.5', 'expected chart 68.4.5'
+k = yaml.safe_load((p/'kustomization.yaml').read_text())
+assert len(k['helmCharts']) == 1 and k['helmCharts'][0]['version'] == '68.4.5'
+# Fail locally rather than attempting a download if a cached chart is missing.
+k['helmCharts'][0].pop('repo')
+(p/'kustomization.yaml').write_text(yaml.safe_dump(k))
 PY
-# Confirm no Argo discovery path references the migration content.
-if rg -n 'platform/prometheus/migration|prometheus/migration' "$ROOT/k8s/argocd"; then echo 'migration must remain undiscovered by Argo' >&2; exit 1; fi
-"$PROMTOOL" --version
-printf 'Source checks complete. Live gates remain open.\n'
+"$KUSTOMIZE" build --enable-helm --helm-command "$HELM" "$OVERLAY" >"$WORK/active.yaml"
+"$KUSTOMIZE" build "$COMP/migration" >"$WORK/stage-a.yaml"
+# Merge the REAL activation fragment, then run the same Kustomize patches.
+python3 - "$OVERLAY/values.yaml" "$COMP/migration/stage-c-receiver-activation.yaml" <<'PY'
+import sys, yaml
+from pathlib import Path
+p = Path(sys.argv[1]); values = yaml.safe_load(p.read_text())
+def merge(a, b):
+    for k, v in b.items():
+        if isinstance(v, dict): merge(a.setdefault(k, {}), v)
+        else: a[k] = v
+merge(values, yaml.safe_load(Path(sys.argv[2]).read_text()))
+p.write_text(yaml.safe_dump(values))
+PY
+"$KUSTOMIZE" build --enable-helm --helm-command "$HELM" "$OVERLAY" >"$WORK/stage-c.yaml"
+python3 "$COMP/tests/check-render.py" "$WORK" "$OVERLAY/charts/kube-prometheus-stack"
+"$PROMTOOL" check config "$WORK/native.yaml"
+bash -n "$COMP/migration/preflight-measure.sh" "$COMP/tests/verify.sh"
+python3 "$COMP/tests/test-preflight.py"
+if rg -n 'prometheus/migration' "$ROOT/k8s/argocd"; then
+  echo 'migration must remain outside Argo discovery' >&2; exit 1
+fi
+if [[ -n ${PROMETHEUS_BINARY:-} ]]; then
+  python3 "$COMP/tests/native-otlp.py" "$PROMETHEUS_BINARY" "$WORK/native.yaml"
+else
+  echo 'SKIP runtime OTLP fixture: set PROMETHEUS_BINARY to Prometheus 3.1.0'
+fi
+echo 'Source checks complete. Live gates remain open.'

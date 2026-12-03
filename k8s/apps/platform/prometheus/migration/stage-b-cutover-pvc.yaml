@@ -1,6 +1,6 @@
 # Deliberately NOT part of migration/kustomization.yaml. This template is an
 # operator worksheet, not an apply-ready claim. Replace every token only after
-# inventory and stop-writer gates; the guard script rejects unresolved tokens.
+# inventory and stop-writer gates. No apply/guard script is supplied.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

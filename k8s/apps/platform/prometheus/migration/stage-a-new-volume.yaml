@@ -1,6 +1,6 @@
-# Stage A: provision the new iSCSI volume and copy the stopped-writer TSDB.
-# Apply only inside an approved cutover window, after the Prometheus writer
-# is stopped (see README.md). Never run this while Prometheus is writing.
+# Stage A: provision an EMPTY iSCSI volume after capacity approval.
+# This claim does not copy data or change the writer. Copy/cutover requires
+# the separate stopped-writer protocol in README.md.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
