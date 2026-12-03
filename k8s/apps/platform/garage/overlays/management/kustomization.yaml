@@ -1,0 +1,91 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: garage
+resources:
+  - ../../base
+  - bootstrap-job.yaml
+helmCharts:
+  - name: garage
+    repo: https://garagehq.deuxfleurs.fr/_helm
+    version: 0.10.7
+    releaseName: garage
+    namespace: garage
+    valuesFile: values.yaml
+configMapGenerator:
+  - name: garage-bootstrap-script
+    files:
+      - bootstrap.py
+  - name: garage-bootstrap-config
+    files:
+      - bootstrap-config.json
+generatorOptions:
+  disableNameSuffixHash: false
+patches:
+  # Helm's templates omit metadata.namespace even though Helm receives the
+  # release namespace. Apply it explicitly to all chart namespaced resources.
+  - target:
+      version: v1
+      kind: ServiceAccount
+      name: garage
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage
+  - target:
+      version: v1
+      kind: ConfigMap
+      name: garage-config
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage
+  - target:
+      version: v1
+      kind: Service
+      name: garage
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage
+  - target:
+      version: v1
+      kind: Service
+      name: garage-admin
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage
+  - target:
+      version: v1
+      kind: Service
+      name: garage-headless
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage
+  - target:
+      version: v1
+      kind: Service
+      name: garage-metrics
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage
+  - target:
+      group: apps
+      version: v1
+      kind: StatefulSet
+      name: garage
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage
+  - target:
+      group: monitoring.coreos.com
+      version: v1
+      kind: ServiceMonitor
+      name: garage
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage

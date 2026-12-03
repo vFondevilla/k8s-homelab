@@ -1,0 +1,88 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: garage-bootstrap
+  annotations:
+    # ConfigMap generator hashes are included in the pod template; Replace
+    # recreates this immutable Job when code or plan changes.
+    argocd.argoproj.io/sync-options: Replace=true
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: garage-bootstrap
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: bootstrap
+          image: python:3.13-slim
+          command: ["python", "/bootstrap/bootstrap.py"]
+          env:
+            - name: ADMIN_API_URL
+              value: http://garage-admin.garage.svc:3903
+            - name: S3_ENDPOINT
+              value: http://garage.garage.svc:3900
+            - name: S3_REGION
+              value: us-east-1
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: bootstrap-code
+              mountPath: /bootstrap
+              readOnly: true
+            - name: bootstrap-config
+              mountPath: /config
+              readOnly: true
+            - name: garage-admin-token
+              mountPath: /secrets/garage-admin-token
+              readOnly: true
+            - name: garage-key-loki
+              mountPath: /secrets/garage-key-loki
+              readOnly: true
+            - name: garage-key-tempo
+              mountPath: /secrets/garage-key-tempo
+              readOnly: true
+            - name: garage-key-payloads
+              mountPath: /secrets/garage-key-payloads
+              readOnly: true
+            - name: garage-key-payloads-reader
+              mountPath: /secrets/garage-key-payloads-reader
+              readOnly: true
+            - name: garage-key-lifecycle
+              mountPath: /secrets/garage-key-lifecycle
+              readOnly: true
+      volumes:
+        - name: bootstrap-code
+          configMap:
+            name: garage-bootstrap-script
+        - name: bootstrap-config
+          configMap:
+            name: garage-bootstrap-config
+        - name: garage-admin-token
+          secret:
+            secretName: garage-admin-token
+        - name: garage-key-loki
+          secret:
+            secretName: garage-key-loki
+        - name: garage-key-tempo
+          secret:
+            secretName: garage-key-tempo
+        - name: garage-key-payloads
+          secret:
+            secretName: garage-key-payloads
+        - name: garage-key-payloads-reader
+          secret:
+            secretName: garage-key-payloads-reader
+        - name: garage-key-lifecycle
+          secret:
+            secretName: garage-key-lifecycle
