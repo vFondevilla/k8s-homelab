@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: litellm
+data:
+  # Kustomize replaces this string as a whole. Keep the non-metrics settings
+  # aligned with ../../base/configmap.yaml.
+  config.yaml: |
+    model_list:
+      - model_name: local/Qwen3.8-Flash-Next
+        litellm_params:
+          model: openai/halogen-qwen3.8-flash-next
+          api_base: http://llm01.fondevilla.io:8731/v1
+          api_key: local-no-auth
+
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY
+      database_url: os.environ/DATABASE_URL
+      store_model_in_db: true
+      store_prompts_in_spend_logs: true
+
+    litellm_settings:
+      drop_params: true
+      telemetry: false
+      callbacks: [prometheus]
+      service_callback: [prometheus_system]
+      prometheus_initialize_budget_metrics: true
+      require_auth_for_metrics_endpoint: true

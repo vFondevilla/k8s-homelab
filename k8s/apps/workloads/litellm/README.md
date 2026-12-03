@@ -9,8 +9,8 @@ The `base/` directory contains the namespace, LiteLLM configuration, External
 Secrets, Deployment, Service, and Ingress.
 
 The `overlays/management/` directory adds a single-instance CloudNativePG
-database and a dedicated ChatGPT OAuth token volume. Both use the
-`truenas-iscsi` StorageClass.
+database, a dedicated ChatGPT OAuth token volume, and authenticated Prometheus
+metrics. Both persistent volumes use the `truenas-iscsi` StorageClass.
 
 The database requests one expandable 10 Gi volume. ChatGPT OAuth requests a
 separate 1 Gi volume mounted at `/var/lib/litellm/chatgpt`. The StorageClass
@@ -40,6 +40,324 @@ PostgreSQL URI and URL-encodes the password.
 
 Both LiteLLM keys should be long random values beginning with `sk-`.
 
+Metrics additionally need a `litellm-metrics` item with a concealed `api-key`
+field in a vault accessible to the `1password` ClusterSecretStore. This must
+contain a **LiteLLM-generated virtual key**, not the master key or an arbitrary
+random string. Follow the provisioning procedure below. Its own ExternalSecret
+creates `litellm/litellm-metrics`; a missing item cannot prevent
+`litellm-secrets` from refreshing or become a missing Deployment dependency.
+
+## Prometheus metrics
+
+The management ConfigMap patch enables these settings on the pinned
+`ghcr.io/berriai/litellm-non_root:v1.96.2` image:
+
+```yaml
+litellm_settings:
+  callbacks: [prometheus]
+  service_callback: [prometheus_system]
+  prometheus_initialize_budget_metrics: true
+  require_auth_for_metrics_endpoint: true
+```
+
+The patch replaces the embedded `config.yaml` string because Kustomize cannot
+merge fields inside it. When editing models or other settings in
+`base/configmap.yaml`, update `overlays/management/configmap-metrics-patch.yaml`
+as well. The metrics configuration and resources apply only to management.
+
+The `litellm` ServiceMonitor selects the existing gateway Service in namespace
+`litellm`, using named port `http` (4000), path `/metrics`, interval `30s`, and
+timeout `10s`. `authorization.credentials` reads `api-key` from the
+`litellm-metrics` Secret in the ServiceMonitor's namespace. The credential is
+never mounted into LiteLLM and is never the master key. The `/` Ingress also
+routes `/metrics`, so authentication must stay enabled.
+
+The existing kube-prometheus-stack 68.4.5 in `prom` renders
+`serviceMonitorSelector: {}` and `serviceMonitorNamespaceSelector: {}` because
+`serviceMonitorSelectorNilUsesHelmValues` is false. No release label or global
+monitoring change is required. The existing `prometheus-stack-crds` Argo
+Application owns the ServiceMonitor CRD. It must be installed before syncing
+the monitor; `SkipDryRunOnMissingResource` handles dry-run ordering only and
+does not install the CRD. Prometheus Operator must be able to read the
+ServiceMonitor and its referenced Secret in `litellm`.
+
+LiteLLM mounts its config using `subPath`. The existing Stakater reloader
+annotation triggers a rollout on ConfigMap changes; check that a new pod
+actually starts. Keep one replica for the OAuth PVC/account. v1.96.2 defaults
+to one worker and this Deployment does not override `--num_workers`,
+`NUM_WORKERS`, or `DEFAULT_NUM_WORKERS_LITELLM_PROXY`. No multiprocess directory
+or volume is needed. Before changing worker count, recheck upstream
+multiprocess aggregation and cleanup, writable-directory ownership for UID/GID
+1000, and completeness across workers; do not share such files across pods.
+
+### Coverage and conditional series
+
+The coverage contract is **all available metrics for currently configured
+features**. There are no LiteLLM metric/label inclusion or exclusion filters,
+ServiceMonitor metric relabel drops, or sample limits. All exposed counters,
+gauges, histogram buckets/sums/counts, and runtime collectors are scraped.
+Upstream defaults still determine which labels and series exist; some series
+appear only after a corresponding event or database refresh.
+
+| Family | When samples are available |
+| --- | --- |
+| Proxy requests/failures, deployment attempts, latency and overhead | Requests reaching the relevant LiteLLM callbacks; proxy requests and provider attempts have different semantics. |
+| Input/output/total tokens and spend | Provider usage and model pricing must be available. The local OpenAI-compatible model may report usage without known pricing; missing/zero cost is not proof of missing scrapes. |
+| Time to first token and per-output-token latency | TTFT requires streaming responses with timing data. Per-output-token latency requires a positive output-token count and timing data. |
+| Key, team, user and organization budgets | Corresponding database objects and budgets. Initialization refreshes every five minutes by default, including objects without fresh traffic. Unlimited budgets may report `+Inf`; max-budget/reset series require those fields. |
+| Postgres, Redis, cache, queues and other service metrics | `prometheus_system` instruments services actually used. This overlay uses Postgres; Redis and response-cache series need those features and traffic. |
+| Fallbacks, cooldowns, guardrails, cache hits, provider quota headers, managed batches/files, MCP and other integrations | Matching configuration and events, or provider response headers. A single local model does not exercise every integration; no new inference features are enabled for metrics. |
+| Python/process collectors | Exposed by the default single-process Prometheus registry. Reassess when changing worker/registry configuration. |
+
+Metrics can contain key hashes, aliases, user identifiers and model/provider
+labels. Treat endpoint access and Prometheus access accordingly; inspect
+family names/counts instead of copying raw exposition into tickets or logs.
+
+The settings and behaviors above were checked against v1.96.2 source:
+[defaults](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/__init__.py),
+[metrics and budget initialization](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/integrations/prometheus.py),
+[service callbacks](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/_service_logger.py),
+[metrics auth middleware](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/proxy/middleware/prometheus_auth_middleware.py),
+[route restrictions](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/proxy/auth/route_checks.py),
+[key type handling](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/proxy/management_endpoints/key_management_endpoints.py),
+and [worker setup](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/proxy/proxy_cli.py).
+
+### Provision a metrics-only credential
+
+This is a manual live prerequisite, not something Git or External Secrets
+creates in the LiteLLM database. Use an authorized operator workstation with
+Python 3, `kubectl`, and an authenticated 1Password CLI. Generate the virtual
+key using the existing proxy before rollout, or after a fresh deployment is
+ready. If the item is absent, metrics discovery/scraping will fail until it is
+provisioned. Never disable metrics authentication to work around that failure.
+
+v1.96.2 accepts `allowed_routes: ["/metrics"]` from a proxy admin. Its matcher
+allows that exact path and paths below it, including `/metrics/` after the
+ASGI redirect; there is no need for `/*`, an info/management route group, or a
+second slash entry. The restriction applies to all virtual-key roles. Omit
+`key_type`: presets such as `read_only` replace `allowed_routes`. An empty
+`models` list does not deny inference; route restriction is the boundary here.
+
+In a separate terminal, keep this loopback-only port-forward running:
+
+```sh
+kubectl -n litellm port-forward --address 127.0.0.1 service/litellm 4000:4000
+```
+
+Run the following in a dedicated Bash shell. Choose the vault exposed through
+the ClusterSecretStore. The master key is entered through a hidden prompt,
+sent only to the loopback proxy, and never written to disk. The new key is
+written to a private temporary 1Password template; no API response or secret
+is printed or passed as a command argument. Do not enable tracing/debug logs.
+
+```bash
+set +x
+set -euo pipefail
+umask 077
+litellm_metrics_dir="$(mktemp -d)"
+export LITELLM_METRICS_DIR="$litellm_metrics_dir"
+trap 'rm -rf -- "$litellm_metrics_dir"' EXIT
+read -r -p '1Password vault: ' litellm_metrics_vault
+op item template get 'API Credential' > "$litellm_metrics_dir/item.json"
+
+python3 - <<'PY'
+import getpass
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler, Request, build_opener
+
+opener = build_opener(ProxyHandler({}))
+alias = 'prometheus-metrics-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+payload = {'key_alias': alias, 'duration': '90d', 'allowed_routes': ['/metrics']}
+master_key = getpass.getpass('LiteLLM master key (hidden): ')
+request = Request('http://127.0.0.1:4000/key/generate',
+                  data=json.dumps(payload).encode(), method='POST',
+                  headers={'Authorization': 'Bearer ' + master_key,
+                           'Content-Type': 'application/json'})
+try:
+    with opener.open(request, timeout=30) as response:
+        result = json.load(response)
+except HTTPError as exc:
+    raise SystemExit(f'Key generation failed: HTTP {exc.code}; response suppressed.')
+except URLError:
+    raise SystemExit('Key generation failed: connection error; check port-forward.')
+key = result.get('key')
+if not isinstance(key, str) or not key.startswith('sk-'):
+    raise SystemExit('No virtual key returned; response suppressed.')
+path = Path(os.environ['LITELLM_METRICS_DIR']) / 'item.json'
+item = json.loads(path.read_text())
+item['title'] = 'litellm-metrics'
+item['fields'] = [field for field in item.get('fields', [])
+                  if field.get('label') != 'api-key']
+item['fields'].append({'id': 'api-key', 'label': 'api-key',
+                       'type': 'CONCEALED', 'value': key})
+path.write_text(json.dumps(item))
+print(f'Created restricted virtual key {alias}; expires in 90 days.')
+PY
+
+op item create --vault "$litellm_metrics_vault" \
+  --template "$litellm_metrics_dir/item.json" > /dev/null
+rm -rf -- "$litellm_metrics_dir"
+trap - EXIT
+unset LITELLM_METRICS_DIR
+```
+
+Record the non-secret key alias and expiry in the operational record. If the
+1Password write fails after key creation, revoke that alias in the LiteLLM
+admin UI before retrying. Do not create duplicate items named
+`litellm-metrics` in the Connect vault.
+
+For rotation, create a new key with the same route restriction while keeping
+the old key valid. Rerun the procedure with these substitutions: use
+`op item get litellm-metrics --vault "$litellm_metrics_vault" --format json`
+instead of `op item template get` (keep the redirection into `item.json`), and
+`op item edit litellm-metrics --vault "$litellm_metrics_vault" --template "$litellm_metrics_dir/item.json" > /dev/null`
+instead of `op item create`. Verify the new key below, request External Secrets
+refresh, and wait for Prometheus to reload the credential and complete
+successful scrapes. Then revoke the **old** alias in LiteLLM and confirm it
+gets HTTP 401 on `/metrics`; recheck `up` after revocation. Deleting a
+Kubernetes Secret or changing 1Password does not revoke a database key. Rotate
+before the 90-day expiry and retain the new key only in 1Password.
+
+### Rollout and authorization verification
+
+These commands are operator checks after an approved rollout, not evidence
+that the credential has already been provisioned or the cluster changed:
+
+```sh
+kubectl get crd servicemonitors.monitoring.coreos.com
+kubectl -n litellm rollout status deployment/litellm --timeout=180s
+kubectl -n litellm annotate externalsecret litellm-metrics \
+  force-sync="$(date +%s)" --overwrite
+kubectl -n litellm wait --for=condition=Ready externalsecret/litellm-metrics --timeout=120s
+kubectl -n litellm get externalsecret litellm-metrics \
+  -o jsonpath='{.status.refreshTime}{"\n"}'
+kubectl -n litellm get servicemonitor litellm
+kubectl -n litellm get endpointslice -l kubernetes.io/service-name=litellm
+kubectl -n prom get prometheus \
+  -o custom-columns=NAME:.metadata.name,MONITORS:.spec.serviceMonitorSelector,NAMESPACES:.spec.serviceMonitorNamespaceSelector
+```
+
+For rotation, confirm `refreshTime` advances after the requested refresh;
+`Ready=True` alone may still describe the previous successful synchronization.
+Do not dump Secret data. An absent CRD or unavailable ClusterSecretStore must
+be fixed before scraping can work.
+
+With the port-forward still running, use this non-mutating authorization
+probe. It reads the metrics key from a hidden prompt, checks both mount paths,
+and reports only statuses. The deliberately invalid inference body prevents
+an inference request from succeeding even if route restriction is broken.
+An inference/admin HTTP 400 or 422 is **not** a successful permission test:
+require the explicit route-denied HTTP 403. No admin write route is invoked.
+
+```sh
+python3 - <<'PY'
+import getpass
+import json
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+
+opener = build_opener(ProxyHandler({}))
+key = getpass.getpass('Metrics virtual key (hidden): ')
+
+def probe(path, token=None, payload=None):
+    headers = {'Authorization': 'Bearer ' + token} if token else {}
+    data = None if payload is None else json.dumps(payload).encode()
+    if data is not None:
+        headers['Content-Type'] = 'application/json'
+    request = Request('http://127.0.0.1:4000' + path, headers=headers, data=data)
+    try:
+        with opener.open(request, timeout=15) as response:
+            return response.status, response.read()
+    except HTTPError as exc:
+        return exc.code, exc.read()
+
+for path in ('/metrics', '/metrics/'):
+    code, _ = probe(path)
+    if code != 401:
+        raise SystemExit(f'{path}: anonymous access returned HTTP {code}')
+    code, body = probe(path, key)
+    if code != 200 or b'# HELP ' not in body:
+        raise SystemExit(f'{path}: scrape failed, HTTP {code}')
+    print(f'{path}: anonymous 401, metrics credential 200')
+for path, payload in (
+    ('/v1/chat/completions', {'model': 'metrics-permission-probe', 'messages': []}),
+    ('/key/list', None),
+):
+    code, body = probe(path, key, payload)
+    if code != 403 or b'Virtual key is not allowed to call this route' not in body:
+        raise SystemExit(f'{path}: expected route-denied 403, got HTTP {code}; '
+                         'revoke this key and investigate')
+    print(f'{path}: route-denied 403')
+PY
+```
+
+Also confirm anonymous access to both public Ingress paths returns 401, using
+`curl --silent --show-error --location --output /dev/null --write-out '%{http_code}\n' https://litellm.apps.fondevilla.io/metrics`
+and the same URL with a trailing slash. Never use `curl -v` with credentials.
+
+In Prometheus Targets, locate `serviceMonitor/litellm/litellm/0`, check that
+exactly one target per pod on port 4000 is discovered and `UP`, and inspect scrape
+errors without copying credentials. A missing target points to discovery,
+CRD, selector or Secret-read problems; 401 points to the key/expiry/auth;
+timeouts point to routing or application health. Wait at least two 30-second
+scrapes, and up to five minutes for budget initialization. With a separate
+inference key, send a normal request, a streaming request, and an invalid-model
+request that returns 4xx; confirm the corresponding counters/histograms
+populate. Check scrape duration stays below the timeout and LiteLLM CPU/memory
+remain healthy under normal traffic. No live checks are implied by a successful
+local render.
+
+### PromQL checks
+
+Use the target labels added by the ServiceMonitor. Counter samples have the
+Prometheus `_total` suffix; latency histograms use seconds. Empty conditional
+series are expected until exercised, and rates need multiple scrapes.
+
+```promql
+# Scrape health and retained sample count; both sample counts should agree.
+up{namespace="litellm", service="litellm", endpoint="http"}
+count(up{namespace="litellm", service="litellm", endpoint="http"})
+scrape_duration_seconds{namespace="litellm", service="litellm"}
+scrape_samples_scraped{namespace="litellm", service="litellm"}
+scrape_samples_post_metric_relabeling{namespace="litellm", service="litellm"}
+
+# Inventory every scraped family/sample name without exposing label values.
+count by (__name__) ({namespace="litellm", service="litellm"})
+
+# Client requests per second and failures per second by requested model.
+sum by (requested_model) (rate(litellm_proxy_total_requests_metric_total{namespace="litellm", service="litellm"}[5m]))
+sum by (requested_model) (rate(litellm_proxy_failed_requests_metric_total{namespace="litellm", service="litellm"}[5m]))
+
+# p95 total latency and streaming time to first token in seconds.
+histogram_quantile(0.95, sum by (le, requested_model) (rate(litellm_request_total_latency_metric_bucket{namespace="litellm", service="litellm"}[5m])))
+histogram_quantile(0.95, sum by (le, requested_model) (rate(litellm_llm_api_time_to_first_token_metric_bucket{namespace="litellm", service="litellm"}[5m])))
+
+# Token throughput and cost over the last hour (requires known pricing).
+sum by (requested_model) (rate(litellm_total_tokens_metric_total{namespace="litellm", service="litellm"}[5m]))
+sum by (requested_model) (increase(litellm_spend_metric_total{namespace="litellm", service="litellm"}[1h]))
+
+# Budget gauges and system-service activity, when populated.
+litellm_remaining_api_key_budget_metric{namespace="litellm", service="litellm"}
+sum(rate(litellm_postgres_total_requests_total{namespace="litellm", service="litellm"}[5m]))
+```
+
+### Rollback
+
+Revert the management metrics ConfigMap patch and remove its entry, the
+ServiceMonitor, and the metrics ExternalSecret from the management
+Kustomization. Sync the reviewed revert and verify reloader restarts LiteLLM
+with the previous config. Leave the database, OAuth PVC, replica count, main
+Secret and image version intact. Revoke the dedicated metrics key in LiteLLM
+and remove its 1Password item after the scrape is removed. `creationPolicy:
+Owner` permits garbage collection of the generated Secret when its
+ExternalSecret is deleted; `deletionPolicy: Retain` only retains it when the
+upstream value disappears and is not key revocation. For a credential-only
+failure, rotate the restricted key instead of opening the endpoint.
+
 ## Render
 
 Operate this command from the repository root:
@@ -48,6 +366,6 @@ Operate this command from the repository root:
 kustomize build k8s/apps/workloads/litellm/overlays/management
 ```
 
-The management overlay is included explicitly in the control-plane
-ApplicationSet. The root `argocd` Application must be synced after this change
-is committed and pushed.
+The management overlay is already included explicitly in the control-plane
+ApplicationSet. Review the rendered resources before the normal LiteLLM
+Application sync; this metrics change needs no ApplicationSet discovery edit.

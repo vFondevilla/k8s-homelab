@@ -5,5 +5,8 @@ resources:
   - ../../base
   - database.yaml
   - oauth-pvc.yaml
+  - metrics-external-secret.yaml
+  - servicemonitor.yaml
 patches:
   - path: deployment-oauth-patch.yaml
+  - path: configmap-metrics-patch.yaml
