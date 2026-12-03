@@ -5,12 +5,12 @@ a CloudNativePG PostgreSQL database.
 
 ## Structure
 
-The `base/` directory contains the namespace, LiteLLM configuration, External
-Secrets, Deployment, Service, and Ingress.
+The `base/` directory contains the namespace, LiteLLM configuration with
+authenticated metrics, External Secrets, Deployment, Service, and Ingress.
 
 The `overlays/management/` directory adds a single-instance CloudNativePG
-database, a dedicated ChatGPT OAuth token volume, and authenticated Prometheus
-metrics. Both persistent volumes use the `truenas-iscsi` StorageClass.
+database, a dedicated ChatGPT OAuth token volume, and Prometheus scraping with
+a dedicated credential. Both persistent volumes use the `truenas-iscsi` StorageClass.
 
 The database requests one expandable 10 Gi volume. ChatGPT OAuth requests a
 separate 1 Gi volume mounted at `/var/lib/litellm/chatgpt`. The StorageClass
@@ -49,7 +49,7 @@ creates `litellm/litellm-metrics`; a missing item cannot prevent
 
 ## Prometheus metrics
 
-The management ConfigMap patch enables these settings on the pinned
+The base ConfigMap enables these settings on the pinned
 `ghcr.io/berriai/litellm-non_root:v1.96.2` image:
 
 ```yaml
@@ -60,10 +60,8 @@ litellm_settings:
   require_auth_for_metrics_endpoint: true
 ```
 
-The patch replaces the embedded `config.yaml` string because Kustomize cannot
-merge fields inside it. When editing models or other settings in
-`base/configmap.yaml`, update `overlays/management/configmap-metrics-patch.yaml`
-as well. The metrics configuration and resources apply only to management.
+Application settings remain in `base/configmap.yaml`. The management overlay
+adds the ServiceMonitor and its dedicated ExternalSecret.
 
 The `litellm` ServiceMonitor selects the existing gateway Service in namespace
 `litellm`, using named port `http` (4000), path `/metrics`, interval `30s`, and
@@ -347,9 +345,9 @@ sum(rate(litellm_postgres_total_requests_total{namespace="litellm", service="lit
 
 ### Rollback
 
-Revert the management metrics ConfigMap patch and remove its entry, the
-ServiceMonitor, and the metrics ExternalSecret from the management
-Kustomization. Sync the reviewed revert and verify reloader restarts LiteLLM
+Revert the metrics settings in `base/configmap.yaml` and remove the
+ServiceMonitor and metrics ExternalSecret from the management Kustomization.
+Sync the reviewed revert and verify reloader restarts LiteLLM
 with the previous config. Leave the database, OAuth PVC, replica count, main
 Secret and image version intact. Revoke the dedicated metrics key in LiteLLM
 and remove its 1Password item after the scrape is removed. `creationPolicy:

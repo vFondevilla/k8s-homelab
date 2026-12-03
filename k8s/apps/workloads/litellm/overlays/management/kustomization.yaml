@@ -9,4 +9,3 @@ resources:
   - servicemonitor.yaml
 patches:
   - path: deployment-oauth-patch.yaml
-  - path: configmap-metrics-patch.yaml
