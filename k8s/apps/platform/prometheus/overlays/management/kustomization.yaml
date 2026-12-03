@@ -5,6 +5,14 @@ resources:
   - scrapeconfig-external.yaml
   - scrapeconfig-local-llm.yaml
 configMapGenerator:
+  - name: grafana-dashboard-litellm-gateway
+    namespace: prom
+    files:
+      - dashboards/litellm-gateway.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
   - name: grafana-dashboard-local-llm
     namespace: prom
     files:

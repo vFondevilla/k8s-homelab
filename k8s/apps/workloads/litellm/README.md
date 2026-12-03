@@ -90,6 +90,11 @@ multiprocess aggregation and cleanup, writable-directory ownership for UID/GID
 
 ### Coverage and conditional series
 
+The Grafana dashboard shows scrape health, client and provider traffic,
+latency, token usage, and spend. The requested model selector filters
+request-level panels. Expand **Metric inventory** to see every LiteLLM sample
+name currently being scraped. [Open LiteLLM Gateway](https://grafana.prod.fondevilla.io/d/litellm-gateway/litellm-gateway)
+
 The coverage contract is **all available metrics for currently configured
 features**. There are no LiteLLM metric/label inclusion or exclusion filters,
 ServiceMonitor metric relabel drops, or sample limits. All exposed counters,

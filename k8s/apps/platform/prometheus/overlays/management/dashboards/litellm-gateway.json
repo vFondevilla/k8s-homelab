@@ -1,0 +1,2971 @@
+{
+  "uid": "litellm-gateway",
+  "title": "LiteLLM Gateway",
+  "description": "Health, traffic, latency, tokens and cost for the management gateway. Request-level panels follow the requested model selector. Optional metrics appear when LiteLLM reports observations.",
+  "tags": [
+    "litellm",
+    "llm",
+    "gateway"
+  ],
+  "schemaVersion": 40,
+  "version": 1,
+  "editable": false,
+  "timezone": "browser",
+  "graphTooltip": 1,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "timepicker": {
+    "refresh_intervals": [
+      "30s",
+      "1m",
+      "5m",
+      "15m"
+    ]
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "Local LLM Inference",
+      "url": "/d/local-llm-inference/local-llm-inference",
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "query",
+        "name": "model",
+        "label": "Requested model",
+        "description": "Filters panels backed by a requested_model label. Deployment-wide limits, overhead, cache, accounts, and service health retain gateway scope.",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(litellm_proxy_total_requests_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}, requested_model)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "definition": "label_values(litellm_proxy_total_requests_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}, requested_model)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Scrape health",
+      "description": "Down if any discovered LiteLLM target failed its latest scrape. An empty result means Prometheus has no current target.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min (up{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+          "legendFormat": "Scrape health",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Down",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Up",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "noValue": "No target"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "In-flight HTTP requests",
+      "description": "Current HTTP requests across gateway workers, including requests to the proxy itself.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum (litellm_in_flight_requests{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+          "legendFormat": "In-flight HTTP requests",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Client request rate",
+      "description": "Client requests recorded by LiteLLM for the selected models. One client request can make several provider attempts.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum (rate(litellm_proxy_total_requests_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+          "legendFormat": "Client request rate",
+          "instant": true,
+          "range": false,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Client failure rate",
+      "description": "Fraction of recorded client requests that failed. A window with requests and no failures reads 0%. A window without requests has no percentage.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum (rate(litellm_proxy_failed_requests_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval])) or vector(0)) / (sum (rate(litellm_proxy_total_requests_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval])) > 0)",
+          "legendFormat": "Client failure rate",
+          "instant": true,
+          "range": false,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "P95 request latency",
+      "description": "95% of observed requests across the selected models completed within this duration.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_request_total_latency_metric_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval])))",
+          "legendFormat": "P95 request latency",
+          "instant": true,
+          "range": false,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Token throughput",
+      "description": "Input and output tokens per second for the selected models, from provider-reported usage.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum (rate(litellm_total_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+          "legendFormat": "Token throughput",
+          "instant": true,
+          "range": false,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: tokens/s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Spend in selected range",
+      "description": "Increase in recorded spend over the dashboard time range. Cost coverage depends on model pricing and reported usage.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum (increase(litellm_spend_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__range]))",
+          "legendFormat": "Spend in selected range",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 4
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      }
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "Gateway traffic",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Client requests by model",
+      "description": "Request rate by the model name sent by the client.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (requested_model) (rate(litellm_proxy_total_requests_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+          "legendFormat": "{{requested_model}}",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "End-to-end request latency",
+      "description": "Percentiles across requests to the selected models, including time inside the gateway.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(litellm_request_total_latency_metric_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval])))",
+          "legendFormat": "P50",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_request_total_latency_metric_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval])))",
+          "legendFormat": "P95",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(litellm_request_total_latency_metric_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval])))",
+          "legendFormat": "P99",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Client failures by status",
+      "description": "Final client-visible failures by exception status and class. A provider retry can succeed before a failure reaches the client.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (exception_status, exception_class) (rate(litellm_proxy_failed_requests_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+          "legendFormat": "{{exception_status}} · {{exception_class}}",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Input and output tokens by model",
+      "description": "Token rates by requested model. Providers can omit usage on some calls.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (requested_model) (rate(litellm_input_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+          "legendFormat": "Input · {{requested_model}}",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (requested_model) (rate(litellm_output_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+          "legendFormat": "Output · {{requested_model}}",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: tokens/s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "Gateway services and scraping",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Service operations",
+      "description": "Operations recorded by the gateway for database access, authentication, background work, and routing.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum (rate(litellm_postgres_total_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+          "legendFormat": "PostgreSQL",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "B",
+          "expr": "sum (rate(litellm_auth_total_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+          "legendFormat": "Auth",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "C",
+          "expr": "sum (rate(litellm_reset_budget_job_total_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+          "legendFormat": "Budget reset",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "D",
+          "expr": "sum (rate(litellm_batch_write_to_db_total_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+          "legendFormat": "DB batch writes",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "E",
+          "expr": "sum (rate(litellm_router_total_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+          "legendFormat": "Router",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "F",
+          "expr": "sum (rate(litellm_proxy_pre_call_total_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+          "legendFormat": "Pre-call",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "G",
+          "expr": "sum (rate(litellm_self_total_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+          "legendFormat": "Proxy",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Service latency",
+      "description": "P95 duration of observed operations for each gateway service.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_postgres_latency_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+          "legendFormat": "PostgreSQL",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_auth_latency_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+          "legendFormat": "Auth",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_reset_budget_job_latency_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+          "legendFormat": "Budget reset",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "D",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_batch_write_to_db_latency_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+          "legendFormat": "DB batch writes",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "E",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_router_latency_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+          "legendFormat": "Router",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "F",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_proxy_pre_call_latency_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+          "legendFormat": "Pre-call",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        },
+        {
+          "refId": "G",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_self_latency_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+          "legendFormat": "Proxy",
+          "instant": false,
+          "range": true,
+          "interval": "30s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Samples per scrape",
+      "description": "Latest number of samples exposed and retained after metric relabeling, summed across targets. The two lines overlap when every sample is retained.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum (scrape_samples_scraped{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+          "legendFormat": "Exposed",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "sum (scrape_samples_post_metric_relabeling{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+          "legendFormat": "Retained",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Scrape duration",
+      "description": "Time Prometheus spent scraping each gateway pod. The ServiceMonitor timeout is 10 seconds.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (pod) (scrape_duration_seconds{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+          "legendFormat": "{{pod}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 34,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 26,
+      "type": "row",
+      "title": "Provider latency and routing",
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 19,
+          "type": "timeseries",
+          "title": "Provider response and first-token latency",
+          "description": "P95 provider API duration and P95 streaming time to first token for each requested model. First-token observations require a streaming response.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le, requested_model) (rate(litellm_llm_api_latency_metric_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval])))",
+              "legendFormat": "Provider · {{requested_model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "histogram_quantile(0.95, sum by (le, requested_model) (rate(litellm_llm_api_time_to_first_token_metric_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval])))",
+              "legendFormat": "First token · {{requested_model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 43,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 20,
+          "type": "timeseries",
+          "title": "Latency per output token",
+          "description": "P95 of LiteLLM’s per-request latency divided by output tokens, by deployment model. This needs a positive reported output-token count.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le, litellm_model_name) (rate(litellm_deployment_latency_per_output_token_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+              "legendFormat": "{{litellm_model_name}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 43,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 21,
+          "type": "timeseries",
+          "title": "Queue time",
+          "description": "P95 time requests spent waiting before processing, for each selected model.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le, requested_model) (rate(litellm_request_queue_time_seconds_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval])))",
+              "legendFormat": "{{requested_model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 51,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 22,
+          "type": "timeseries",
+          "title": "Gateway overhead",
+          "description": "P95 internal processing time across the gateway. The inclusive series adds pre-call and post-call guardrail time.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_overhead_latency_metric_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+              "legendFormat": "Gateway",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_overhead_with_guardrails_latency_metric_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+              "legendFormat": "Including guardrails",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 51,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 23,
+          "type": "timeseries",
+          "title": "Provider attempts",
+          "description": "Upstream attempts by deployment model for the selected client models. Retries and fallbacks can produce multiple attempts per client request.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (litellm_model_name) (rate(litellm_deployment_total_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "All · {{litellm_model_name}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (litellm_model_name) (rate(litellm_deployment_success_responses_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "Success · {{litellm_model_name}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "C",
+              "expr": "sum by (litellm_model_name) (rate(litellm_deployment_failure_responses_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "Failure · {{litellm_model_name}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 59,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 24,
+          "type": "timeseries",
+          "title": "Fallback outcomes",
+          "description": "Successful and failed fallbacks from a requested model to its fallback destination.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (requested_model, fallback_model) (rate(litellm_deployment_successful_fallbacks_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "Success · {{requested_model}} → {{fallback_model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (requested_model, fallback_model) (rate(litellm_deployment_failed_fallbacks_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "Failure · {{requested_model}} → {{fallback_model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 59,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 18,
+          "type": "timeseries",
+          "title": "Deployment state",
+          "description": "Worst state reported for each provider and model. LiteLLM reports healthy (0), partial outage (1), or complete outage (2).",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max by (api_provider, litellm_model_name) (litellm_deployment_state{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "{{api_provider}} · {{litellm_model_name}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "min": 0,
+              "max": 2,
+              "decimals": 0,
+              "custom": {
+                "lineInterpolation": "stepAfter"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 67,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 25,
+          "type": "timeseries",
+          "title": "Cooldowns in the last hour",
+          "description": "Estimated count of cooldown events over a trailing hour by deployment model and exception status.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (litellm_model_name, exception_status) (increase(litellm_deployment_cooled_down_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[1h]))",
+              "legendFormat": "{{litellm_model_name}} · {{exception_status}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 67,
+            "w": 12,
+            "h": 8
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 37,
+      "type": "row",
+      "title": "Spend, budgets and limits",
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 27,
+          "type": "timeseries",
+          "title": "Hourly spend by model",
+          "description": "Recorded spend per requested model in the trailing hour. Local models can have usage without a configured price.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (requested_model) (increase(litellm_spend_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[1h]))",
+              "legendFormat": "{{requested_model}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "currencyUSD",
+              "decimals": 4
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 44,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 28,
+          "type": "timeseries",
+          "title": "Lowest remaining budget",
+          "description": "Smallest finite balance within each scope. Unlimited budgets are excluded. Values below zero indicate overspend.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "min (litellm_remaining_api_key_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Key",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "B",
+              "expr": "min (litellm_remaining_user_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "User",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "C",
+              "expr": "min (litellm_remaining_team_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Team",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "D",
+              "expr": "min (litellm_remaining_org_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Organization",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "E",
+              "expr": "min (litellm_provider_remaining_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Provider",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "currencyUSD"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 44,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 29,
+          "type": "timeseries",
+          "title": "Highest budget utilization",
+          "description": "Largest share spent of any positive budget cap in each scope. An overspent budget can exceed 100%.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max(1 - (litellm_remaining_api_key_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf) / (litellm_api_key_max_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} > 0))",
+              "legendFormat": "Key",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "B",
+              "expr": "max(1 - (litellm_remaining_user_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf) / (litellm_user_max_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} > 0))",
+              "legendFormat": "User",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "C",
+              "expr": "max(1 - (litellm_remaining_team_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf) / (litellm_team_max_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} > 0))",
+              "legendFormat": "Team",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "D",
+              "expr": "max(1 - (litellm_remaining_org_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf) / (litellm_org_max_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} > 0))",
+              "legendFormat": "Organization",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 52,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 30,
+          "type": "timeseries",
+          "title": "Earliest budget reset",
+          "description": "Fewest remaining hours until a configured budget resets within each scope.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "min (litellm_api_key_budget_remaining_hours_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Key",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "B",
+              "expr": "min (litellm_user_budget_remaining_hours_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "User",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "C",
+              "expr": "min (litellm_team_budget_remaining_hours_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Team",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "D",
+              "expr": "min (litellm_org_budget_remaining_hours_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Organization",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "h"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 52,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 31,
+          "type": "timeseries",
+          "title": "Unlimited budgets",
+          "description": "Count of distinct accounts, keys, teams, and organizations reporting an unlimited budget in each scope.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(max by (hashed_api_key) (litellm_remaining_api_key_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}) == bool +Inf)",
+              "legendFormat": "Key",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "B",
+              "expr": "sum(max by (user) (litellm_remaining_user_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}) == bool +Inf)",
+              "legendFormat": "User",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "C",
+              "expr": "sum(max by (team) (litellm_remaining_team_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}) == bool +Inf)",
+              "legendFormat": "Team",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "D",
+              "expr": "sum(max by (org_id) (litellm_remaining_org_budget_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}) == bool +Inf)",
+              "legendFormat": "Organization",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 60,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 32,
+          "type": "timeseries",
+          "title": "Users and teams",
+          "description": "Current account counts from LiteLLM. Active users are billable accounts, including those without recent traffic.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max (litellm_total_users{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "Total users",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "B",
+              "expr": "max (litellm_active_users{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "Active users",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "C",
+              "expr": "max (litellm_teams_count{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "Teams",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 60,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 33,
+          "type": "timeseries",
+          "title": "Remaining request quota",
+          "description": "Lowest reported remaining request allowance per deployment model or per-key model. Values reflect the last provider or router update.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "min by (litellm_model_name) (litellm_remaining_requests_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Deployment · {{litellm_model_name}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "B",
+              "expr": "min by (model) (litellm_remaining_api_key_requests_for_model{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Key minimum · {{model}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 68,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 34,
+          "type": "timeseries",
+          "title": "Remaining token quota",
+          "description": "Lowest reported remaining token allowance per deployment model or per-key model. The provider determines the quota window.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "min by (litellm_model_name) (litellm_remaining_tokens_metric{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Deployment · {{litellm_model_name}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "B",
+              "expr": "min by (model) (litellm_remaining_api_key_tokens_for_model{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"} < +Inf)",
+              "legendFormat": "Key minimum · {{model}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 68,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 35,
+          "type": "timeseries",
+          "title": "Configured request limits",
+          "description": "Lowest configured requests-per-minute limit among deployments serving each model.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "min by (litellm_model_name) (litellm_deployment_rpm_limit{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "{{litellm_model_name}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: req/min"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 76,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 36,
+          "type": "timeseries",
+          "title": "Configured token limits",
+          "description": "Lowest configured tokens-per-minute limit among deployments serving each model.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "min by (litellm_model_name) (litellm_deployment_tpm_limit{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "{{litellm_model_name}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: tokens/min"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 76,
+            "w": 12,
+            "h": 8
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 43,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 44,
+      "type": "row",
+      "title": "Cache and token details",
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 38,
+          "type": "timeseries",
+          "title": "Response cache lookups",
+          "description": "Hits and misses in LiteLLM’s own response cache by model.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (model) (rate(litellm_cache_hits_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Hit · {{model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (model) (rate(litellm_cache_misses_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Miss · {{model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 45,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 39,
+          "type": "timeseries",
+          "title": "Cached token throughput",
+          "description": "Tokens served by LiteLLM’s response cache and prompt tokens read from or written to each provider cache.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (model) (rate(litellm_cached_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Response cache · {{model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (model) (rate(litellm_provider_cache_read_input_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Prompt cache read · {{model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "C",
+              "expr": "sum by (model) (rate(litellm_provider_cache_creation_input_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Prompt cache write · {{model}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: tokens/s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 45,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 40,
+          "type": "timeseries",
+          "title": "Response cache hit rate",
+          "description": "Share of LiteLLM response cache lookups served from cache. A window without lookups has no percentage.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "(sum (rate(litellm_cache_hits_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])) or vector(0)) / (((sum (rate(litellm_cache_hits_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])) or vector(0)) + (sum (rate(litellm_cache_misses_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])) or vector(0))) > 0)",
+              "legendFormat": "Hit rate",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 53,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 41,
+          "type": "timeseries",
+          "title": "Redis latency",
+          "description": "P95 time spent in Redis for operations observed by LiteLLM.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(litellm_redis_latency_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+              "legendFormat": "P95",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 53,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 42,
+          "type": "timeseries",
+          "title": "Reported token details",
+          "description": "Components of provider-reported token usage across selected models. Each component already contributes to the input or output total when reported.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum (rate(litellm_input_cached_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "Cached input",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum (rate(litellm_input_cache_creation_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "Cache creation",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "C",
+              "expr": "sum (rate(litellm_output_reasoning_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "Reasoning output",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "D",
+              "expr": "sum (rate(litellm_input_audio_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "Audio input",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "E",
+              "expr": "sum (rate(litellm_output_audio_tokens_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",requested_model=~\"$model\"}[$__rate_interval]))",
+              "legendFormat": "Audio output",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: tokens/s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 61,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 43,
+          "type": "timeseries",
+          "title": "Redis operations",
+          "description": "Total and failed Redis calls from LiteLLM when Redis is in use.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum (rate(litellm_redis_total_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Operations",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum (rate(litellm_redis_failed_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Failures",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 61,
+            "w": 12,
+            "h": 8
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 51,
+      "type": "row",
+      "title": "Process and background jobs",
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 45,
+          "type": "timeseries",
+          "title": "Process CPU",
+          "description": "CPU used by each gateway process as a fraction of one CPU core.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (pod) (rate(process_cpu_seconds_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "{{pod}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 46,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 46,
+          "type": "timeseries",
+          "title": "Process memory",
+          "description": "Resident memory of each gateway process.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max by (pod) (process_resident_memory_bytes{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "{{pod}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 46,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 47,
+          "type": "timeseries",
+          "title": "Process uptime",
+          "description": "Elapsed time since the gateway process started.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "time() - max by (pod) (process_start_time_seconds{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "{{pod}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 54,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 48,
+          "type": "timeseries",
+          "title": "File descriptor usage",
+          "description": "Open file descriptors as a fraction of the process limit.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max by (pod) (process_open_fds{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}) / max by (pod) (process_max_fds{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "{{pod}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 54,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 49,
+          "type": "timeseries",
+          "title": "Service and logging failures",
+          "description": "Failed service calls and callback deliveries. Series appear after a failure is recorded.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum (rate(litellm_postgres_failed_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "PostgreSQL",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum (rate(litellm_auth_failed_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Auth",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "C",
+              "expr": "sum (rate(litellm_reset_budget_job_failed_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Budget reset",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "D",
+              "expr": "sum (rate(litellm_batch_write_to_db_failed_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "DB batch writes",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "E",
+              "expr": "sum (rate(litellm_router_failed_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Router",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "F",
+              "expr": "sum (rate(litellm_proxy_pre_call_failed_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Pre-call",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "G",
+              "expr": "sum (rate(litellm_self_failed_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Proxy",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "H",
+              "expr": "sum by (callback_name) (rate(litellm_callback_logging_failures_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Logging · {{callback_name}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 62,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 50,
+          "type": "timeseries",
+          "title": "Spend update queues",
+          "description": "Reported queue sizes for pending spend updates in memory and in Redis.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum (litellm_in_memory_spend_update_queue_size{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "In memory",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "B",
+              "expr": "sum (litellm_in_memory_daily_spend_update_queue_size{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "In memory · daily",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "C",
+              "expr": "sum (litellm_redis_spend_update_queue_size{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "Redis",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "D",
+              "expr": "sum (litellm_redis_daily_spend_update_queue_size{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"})",
+              "legendFormat": "Redis · daily",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 62,
+            "w": 12,
+            "h": 8
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 60,
+      "type": "row",
+      "title": "Guardrails, batches and MCP",
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 52,
+          "type": "timeseries",
+          "title": "Guardrail invocations",
+          "description": "Calls and execution errors by guardrail.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (guardrail_name) (rate(litellm_guardrail_requests_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Calls · {{guardrail_name}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (guardrail_name) (rate(litellm_guardrail_errors_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "Errors · {{guardrail_name}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 47,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 53,
+          "type": "timeseries",
+          "title": "Guardrail latency",
+          "description": "P95 guardrail execution time by guardrail.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le, guardrail_name) (rate(litellm_guardrail_latency_seconds_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+              "legendFormat": "{{guardrail_name}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 47,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 54,
+          "type": "timeseries",
+          "title": "Managed batches in the last hour",
+          "description": "Batches created, jobs cost-tracked, and cost processing errors over a trailing hour.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum (increase(litellm_managed_batch_created_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[1h]))",
+              "legendFormat": "Created",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "B",
+              "expr": "sum (increase(litellm_check_batch_cost_jobs_processed_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[1h]))",
+              "legendFormat": "Cost tracked",
+              "instant": false,
+              "range": true
+            },
+            {
+              "refId": "C",
+              "expr": "sum (increase(litellm_check_batch_cost_errors_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[1h]))",
+              "legendFormat": "Cost errors",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 55,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 55,
+          "type": "timeseries",
+          "title": "Managed batch duration",
+          "description": "P95 elapsed time from creation to completion for managed batches.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le, api_provider) (rate(litellm_managed_batch_duration_seconds_bucket{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval])))",
+              "legendFormat": "{{api_provider}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 55,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 56,
+          "type": "timeseries",
+          "title": "Batches awaiting cost tracking",
+          "description": "Unprocessed batches found at the most recent cost poll. Shown once the poller has run.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max (litellm_check_batch_cost_jobs_polled{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}) and (max (litellm_check_batch_cost_last_run_timestamp{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}) > 0)",
+              "legendFormat": "Awaiting processing",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 63,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 57,
+          "type": "timeseries",
+          "title": "Time since last batch cost poll",
+          "description": "Age of the most recent cost-tracking run across gateway pods. A poller that has never run has no age.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "time() - (max (litellm_check_batch_cost_last_run_timestamp{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}) > 0)",
+              "legendFormat": "Poll age",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 63,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 58,
+          "type": "timeseries",
+          "title": "MCP tool calls",
+          "description": "Tool call rate per MCP server.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (mcp_server_name) (rate(litellm_mcp_tool_calls_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[$__rate_interval]))",
+              "legendFormat": "{{mcp_server_name}}",
+              "instant": false,
+              "range": true,
+              "interval": "30s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 71,
+            "w": 12,
+            "h": 8
+          }
+        },
+        {
+          "id": 59,
+          "type": "timeseries",
+          "title": "MCP spend in the last hour",
+          "description": "Recorded spend on tool calls per MCP server over a trailing hour.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (mcp_server_name) (increase(litellm_mcp_tool_call_spend_metric_total{namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\"}[1h]))",
+              "legendFormat": "{{mcp_server_name}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "currencyUSD",
+              "decimals": 4
+            },
+            "overrides": []
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            }
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 71,
+            "w": 12,
+            "h": 8
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 46,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 62,
+      "type": "row",
+      "title": "Metric inventory",
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 61,
+          "type": "table",
+          "title": "Active LiteLLM series by metric name",
+          "description": "Number of series currently scraped for each LiteLLM sample name, including histogram buckets and optional integrations. A metric appears once it exports a sample.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "count by (metric) (label_replace({namespace=\"litellm\",service=\"litellm\",endpoint=\"http\",job=\"litellm\",__name__=~\"litellm_.+\"}, \"metric\", \"$1\", \"__name__\", \"(.+)\"))",
+              "legendFormat": "",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                },
+                "renameByName": {
+                  "metric": "Metric name",
+                  "Value": "Active series"
+                }
+              }
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "sortBy": [
+              {
+                "displayName": "Metric name",
+                "desc": false
+              }
+            ]
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 48,
+            "w": 24,
+            "h": 8
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 24,
+        "h": 1
+      }
+    }
+  ]
+}
