@@ -8,11 +8,9 @@ metadata:
   name: prometheus-tailscale
   namespace: prom
   annotations:
-    tailscale.com/tls: "true"
     tailscale.com/tags: tag:prometheus-admin
 spec:
   ingressClassName: tailscale
-  tls: []
   rules:
     - http:
         paths:

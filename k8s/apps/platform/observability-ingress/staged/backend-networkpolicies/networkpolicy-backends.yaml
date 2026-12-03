@@ -27,6 +27,33 @@ spec:
       ports:
         - port: 9090
           protocol: TCP
+    # Prometheus' Tailscale Ingress proxy lives in the operator namespace.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+          podSelector:
+            matchLabels:
+              tailscale.com/parent-resource-type: ingress
+              tailscale.com/parent-resource: prometheus-tailscale
+              tailscale.com/parent-resource-ns: prom
+      ports:
+        - port: 9090
+          protocol: TCP
+    # The VFO-68 central Alloy OTLP gateway writes metrics through
+    # Prometheus' native OTLP receiver. The node Alloy Service is not this
+    # gateway; the labels below are the gateway contract.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: alloy
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: alloy-otlp-gateway
+              app.kubernetes.io/name: alloy
+      ports:
+        - port: 9090
+          protocol: TCP
     # Private remote-write allowlist proxy.
     - from:
         - namespaceSelector:
@@ -86,6 +113,17 @@ spec:
       ports:
         - port: 3100
           protocol: TCP
+    # Prometheus scrapes Loki's service metrics endpoint.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: prom
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: 3100
+          protocol: TCP
 ---
 # Internal OTLP gRPC 4317 and HTTP 4318 on the central Alloy gateway are
 # only reachable by intended workloads: the private write proxy and
@@ -99,6 +137,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
+      app.kubernetes.io/instance: alloy-otlp-gateway
       app.kubernetes.io/name: alloy
   policyTypes:
     - Ingress
@@ -107,6 +146,18 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: alloy
+    # Cluster workloads explicitly marked as OTLP clients may use the
+    # central gateway. Remote collectors use the authenticated HTTPS proxy.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              observability.fondevilla.io/otlp-client: "true"
+      ports:
+        - port: 4317
+          protocol: TCP
+        - port: 4318
+          protocol: TCP
     - from:
         - namespaceSelector:
             matchLabels:

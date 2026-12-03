@@ -23,8 +23,10 @@ data:
       scgi_temp_path /tmp/scgi_temp;
 
       # Source identity: the authenticated credential user is logged per write.
+      # Do not log query strings: clients must never put credentials in
+      # URLs, but omitting args also limits accidental credential leakage.
       log_format source '$time_iso8601 user=$remote_user method=$request_method '
-                        '"$request" status=$status bytes=$body_bytes_sent';
+                        'path=$uri status=$status bytes=$body_bytes_sent';
       access_log /dev/stdout source;
 
       server {
@@ -44,7 +46,7 @@ data:
           limit_except POST { deny all; }
           client_max_body_size 16m;
           proxy_request_buffering off;
-          proxy_pass http://alloy.alloy.svc.cluster.local:4318;
+          proxy_pass http://alloy-otlp-gateway.alloy.svc.cluster.local:4318;
         }
 
         location = /v1/metrics {
@@ -53,7 +55,7 @@ data:
           limit_except POST { deny all; }
           client_max_body_size 16m;
           proxy_request_buffering off;
-          proxy_pass http://alloy.alloy.svc.cluster.local:4318;
+          proxy_pass http://alloy-otlp-gateway.alloy.svc.cluster.local:4318;
         }
 
         location = /v1/logs {
@@ -62,7 +64,7 @@ data:
           limit_except POST { deny all; }
           client_max_body_size 16m;
           proxy_request_buffering off;
-          proxy_pass http://alloy.alloy.svc.cluster.local:4318;
+          proxy_pass http://alloy-otlp-gateway.alloy.svc.cluster.local:4318;
         }
 
         # Prometheus native remote-write receiver.

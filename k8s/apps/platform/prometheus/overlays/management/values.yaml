@@ -37,6 +37,10 @@ prometheus:
           - prometheus.prod.fondevilla.io
         secretName: prometheus-tls
   prometheusSpec:
+    enableRemoteWriteReceiver: true
+    additionalArgs:
+      - name: web.enable-otlp-receiver
+        value: "true"
     ruleSelectorNilUsesHelmValues: false
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false
@@ -59,7 +63,9 @@ prometheus:
       selector:
         k8s-app: kube-dns
 alertmanager:
-  # The full Alertmanager configuration is rendered by the
-  # alertmanager-slack-config ExternalSecret from the 1Password item
-  # "Alertmanager Slack Webhook". No webhook URL may appear in Git.
-  configFromSecret: alertmanager-slack-config
+  alertmanagerSpec:
+    # kube-prometheus-stack 68.4.5 wires these fields into the Alertmanager
+    # CR. ExternalSecret creates this Secret from 1Password; it is staged
+    # separately and must be Ready before the chart cutover is synced.
+    configSecret: alertmanager-slack-config
+    useExistingSecret: true

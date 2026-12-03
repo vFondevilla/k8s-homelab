@@ -6,14 +6,12 @@ metadata:
   labels:
     app.kubernetes.io/name: telemetry-proxy
   annotations:
-    tailscale.com/tls: "true"
     # Dedicated proxy tag so tailnet ACLs can separate write access from
     # Grafana/admin access. The tag and its tagOwners must exist in the
     # tailnet policy before sync (deployment input, see README).
     tailscale.com/tags: tag:telemetry-ingress
 spec:
   ingressClassName: tailscale
-  tls: []
   rules:
     - http:
         paths:

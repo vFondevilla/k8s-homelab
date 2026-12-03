@@ -10,11 +10,9 @@ metadata:
   name: grafana-tailscale
   namespace: prom
   annotations:
-    tailscale.com/tls: "true"
     tailscale.com/tags: tag:grafana
 spec:
   ingressClassName: tailscale
-  tls: []
   rules:
     - http:
         paths:

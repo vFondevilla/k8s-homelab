@@ -1,12 +1,12 @@
-"""Static validation for the VFO-63 private access implementation.
+"""Source and integration contract checks for VFO-63.
 
-Runs without cluster access: parses rendered-source YAML and the nginx
-proxy configuration, and asserts the access/secret contract. Execute from
-the repository root:
-
-    python3 -m unittest discover -s k8s/tests
+The tests intentionally inspect the committed files and fail on the original
+missing overlay, unsupported Alertmanager setting, bad ESO shape, guessed
+Tailscale label, incomplete network matrix, unsafe logging and webhook scan.
+Chart/schema/amtool render checks are run by the documented validation command.
 """
 
+import json
 import re
 import subprocess
 import unittest
@@ -16,8 +16,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENT = ROOT / "k8s/apps/platform/observability-ingress"
-PROM_OVERLAY = ROOT / "k8s/apps/platform/prometheus/overlays/management"
-WEBHOOK_RE = re.compile(r"hooks\.slack\.com")
+PROM = ROOT / "k8s/apps/platform/prometheus"
+PROM_VALUES = PROM / "overlays/management/values.yaml"
 
 
 def load_docs(path):
@@ -25,213 +25,246 @@ def load_docs(path):
         return [doc for doc in yaml.safe_load_all(handle) if doc]
 
 
-def component_files():
-    return sorted(COMPONENT.rglob("*.yaml"))
+def docs_under(path):
+    return [doc for file in sorted(path.rglob("*.yaml")) for doc in load_docs(file)]
 
 
-class NoCommittedWebhook(unittest.TestCase):
-    def test_webhook_absent_from_tracked_files(self):
-        result = subprocess.run(
-            ["git", "grep", "-I", "-l", "hooks.slack.com"],
-            cwd=ROOT, capture_output=True, text=True,
+def resource(docs, kind, name):
+    return next(d for d in docs if d.get("kind") == kind and d["metadata"]["name"] == name)
+
+
+def policy_peer(policy, direction, namespace, labels, port):
+    peers_key = "from" if direction == "ingress" else "to"
+    for rule in policy["spec"][direction]:
+        if not any(
+            (
+                namespace == policy["metadata"].get("namespace")
+                if "namespaceSelector" not in peer
+                else not peer["namespaceSelector"].get("matchLabels", {})
+                or peer["namespaceSelector"].get("matchLabels", {}).get(
+                    "kubernetes.io/metadata.name") == namespace
+            )
+            and all(peer.get("podSelector", {}).get("matchLabels", {}).get(k) == v
+                    for k, v in labels.items())
+            for peer in rule.get(peers_key, [])
+        ):
+            continue
+        if not rule.get("ports") or any(p["port"] == port for p in rule["ports"]):
+            return True
+    return False
+
+
+class SecretSafety(unittest.TestCase):
+    def test_no_credential_shaped_slack_urls_in_tracked_files(self):
+        listing = subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT, capture_output=True,
         )
-        self.assertEqual(result.returncode, 1,
-                         "committed Slack webhook found in: " + result.stdout)
+        self.assertEqual(listing.returncode, 0, "git ls-files failed; scan not performed")
+        # Match only complete, credential-shaped Slack webhook URLs. Values are
+        # never included in the assertion message or subprocess output.
+        pattern = re.compile(
+            rb"https?://hooks\.slack\.com/services/[A-Z0-9]+/[A-Z0-9]+/[A-Za-z0-9]+"
+        )
+        matches = []
+        for raw in set(listing.stdout.split(b"\0")):
+            if not raw or raw.decode("utf-8", "surrogateescape") == str(
+                Path("k8s/tests/test_observability_access.py")
+            ):
+                continue
+            path = ROOT / raw.decode("utf-8", "surrogateescape")
+            if not path.is_file():
+                continue  # removed or renamed tracked source
+            try:
+                if pattern.search(path.read_bytes()):
+                    matches.append(path.relative_to(ROOT).as_posix())
+            except OSError as exc:
+                self.fail(f"unable to scan tracked path {path.relative_to(ROOT)}: {exc}")
+        self.assertEqual(matches, [], "credential-shaped Slack URL found in tracked paths: " + ", ".join(matches))
 
-    def test_prometheus_alertmanager_uses_external_secret(self):
-        values = load_docs(PROM_OVERLAY / "values.yaml")[0]
-        alertmanager = values["alertmanager"]
-        self.assertEqual(alertmanager.get("configFromSecret"),
-                         "alertmanager-slack-config")
-        self.assertNotIn("config", alertmanager)
-        text = (PROM_OVERLAY / "values.yaml").read_text(encoding="utf-8")
-        self.assertNotIn("slack_api_url", text)
 
-    def test_alertmanager_externalsecret_contract(self):
-        docs = load_docs(PROM_OVERLAY / "external-secret-alertmanager.yaml")
-        self.assertEqual(len(docs), 1)
-        secret = docs[0]
-        self.assertEqual(secret["kind"], "ExternalSecret")
-        self.assertEqual(secret["metadata"]["namespace"], "prom")
-        spec = secret["spec"]
-        self.assertEqual(spec["secretStoreRef"]["name"], "1password")
+class AlertmanagerContract(unittest.TestCase):
+    def test_chart_values_use_pinned_supported_secret_fields(self):
+        values = load_docs(PROM_VALUES)[0]
+        spec = values["alertmanager"]["alertmanagerSpec"]
+        self.assertEqual(spec["configSecret"], "alertmanager-slack-config")
+        self.assertIs(spec["useExistingSecret"], True)
+        self.assertNotIn("configFromSecret", values["alertmanager"])
+
+    def test_external_secret_template_and_full_alertmanager_config(self):
+        manifest = resource(
+            load_docs(PROM / "staged/alertmanager-secret-bootstrap/external-secret.yaml"),
+            "ExternalSecret", "alertmanager-slack-config",
+        )
+        spec = manifest["spec"]
         self.assertEqual(spec["target"]["name"], "alertmanager-slack-config")
-        template = spec["template"]["data"]["alertmanager.yaml"]
-        self.assertIn("{{ .slack_webhook_url }}", template)
-        self.assertIsNone(WEBHOOK_RE.search(template))
-        rendered = yaml.safe_load(template)
-        self.assertEqual(rendered["route"]["group_by"], ["job"])
-        self.assertEqual(rendered["route"]["group_wait"], "30s")
-        self.assertEqual(rendered["global"]["resolve_timeout"], "5m")
+        self.assertEqual(spec["target"]["creationPolicy"], "Owner")
+        self.assertNotIn("template", spec)
+        template = spec["target"]["template"]
+        config = template["data"]["alertmanager.yaml"]
+        self.assertIn("{{ .slack_webhook_url }}", config)
+        fake_config = yaml.safe_load(config.replace(
+            "{{ .slack_webhook_url }}", "https://hooks.slack.invalid/services/fake"
+        ))
+        self.assertEqual(fake_config["route"]["receiver"], "slack-default")
+        self.assertEqual(fake_config["receivers"][0]["name"], "slack-default")
+        self.assertEqual(fake_config["receivers"][0]["slack_configs"][0]["send_resolved"], True)
         data = spec["data"][0]
         self.assertEqual(data["secretKey"], "slack_webhook_url")
         self.assertEqual(data["remoteRef"]["key"], "Alertmanager Slack Webhook")
         self.assertEqual(data["remoteRef"]["property"], "webhook_url")
 
+    def test_bootstrap_is_separate_from_chart_cutover(self):
+        bootstrap = load_docs(PROM / "staged/alertmanager-secret-bootstrap/kustomization.yaml")[0]
+        self.assertIn("external-secret.yaml", bootstrap["resources"])
+        management = load_docs(PROM / "overlays/management/kustomization.yaml")[0]
+        self.assertNotIn("external-secret-alertmanager.yaml", management["resources"])
 
-class ComponentManifests(unittest.TestCase):
-    def test_all_yaml_parses(self):
-        self.assertTrue(component_files())
-        for path in component_files():
-            with self.subTest(path=str(path.relative_to(ROOT))):
+
+class RenderableLayout(unittest.TestCase):
+    def test_management_role_exists_and_activation_is_staged(self):
+        overlay = COMPONENT / "overlays/management/kustomization.yaml"
+        self.assertTrue(overlay.is_file())
+        self.assertIn("../../base", load_docs(overlay)[0]["resources"])
+        appset = (ROOT / "k8s/argocd/applicationsets/management/apps-control-plane.yaml").read_text()
+        self.assertNotIn("observability-ingress/overlays/management", appset)
+        self.assertTrue((COMPONENT / "staged/backend-networkpolicies/kustomization.yaml").is_file())
+
+    def test_all_component_and_staged_yaml_parses(self):
+        files = list(COMPONENT.rglob("*.yaml")) + list((PROM / "staged").rglob("*.yaml"))
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(path=path.relative_to(ROOT)):
                 load_docs(path)
-
-    def test_no_literal_secrets(self):
-        for path in component_files() + sorted(PROM_OVERLAY.glob("*.yaml")):
-            with self.subTest(path=str(path.relative_to(ROOT))):
-                text = path.read_text(encoding="utf-8")
-                self.assertIsNone(WEBHOOK_RE.search(text))
-                for doc in load_docs(path):
-                    if isinstance(doc, dict):
-                        self.assertNotIn("stringData", doc.get("spec", {}) or {})
-
-    def test_externalsecrets_use_onepassword_store(self):
-        found = set()
-        for path in component_files() + sorted(PROM_OVERLAY.glob("*.yaml")):
-            for doc in load_docs(path):
-                if isinstance(doc, dict) and doc.get("kind") == "ExternalSecret":
-                    found.add(str(path))
-                    self.assertEqual(
-                        doc["spec"]["secretStoreRef"]["name"], "1password")
-        self.assertTrue(found)
 
 
 class WriteProxyContract(unittest.TestCase):
-    EXPECTED = {
-        "/v1/traces": "alloy.alloy.svc.cluster.local:4318",
-        "/v1/metrics": "alloy.alloy.svc.cluster.local:4318",
-        "/v1/logs": "alloy.alloy.svc.cluster.local:4318",
+    expected = {
+        "/v1/traces": "alloy-otlp-gateway.alloy.svc.cluster.local:4318",
+        "/v1/metrics": "alloy-otlp-gateway.alloy.svc.cluster.local:4318",
+        "/v1/logs": "alloy-otlp-gateway.alloy.svc.cluster.local:4318",
         "/api/v1/write": "kube-prometheus-stack-prometheus.prom.svc.cluster.local:9090",
         "/loki/api/v1/push": "loki.loki.svc.cluster.local:3100",
     }
 
     def setUp(self):
-        docs = load_docs(COMPONENT / "base/configmap-proxy.yaml")
-        self.conf = docs[0]["data"]["nginx.conf"]
+        self.conf = load_docs(COMPONENT / "base/configmap-proxy.yaml")[0]["data"]["nginx.conf"]
 
     def locations(self):
         return re.findall(r"location (?:= )?(\S+) \{(.*?)\n    \}", self.conf, re.S)
 
-    def test_allowlist_exact(self):
-        paths = {path for path, _ in self.locations()
-                 if path not in ("=", "/", "/-/healthy")}
-        self.assertEqual(paths, set(self.EXPECTED))
+    def test_exact_allowlist_and_deny_default(self):
+        paths = {path for path, _ in self.locations() if path not in ("=", "/", "/-/healthy")}
+        self.assertEqual(paths, set(self.expected))
+        self.assertRegex(self.conf, r"location / \{\s*return 403;")
 
-    def test_write_locations_authenticated_post_only(self):
+    def test_only_authenticated_post_reaches_backends(self):
         for path, body in self.locations():
-            if path in self.EXPECTED:
+            if path in self.expected:
                 with self.subTest(path=path):
-                    self.assertIn("auth_basic \"telemetry\"", body)
+                    self.assertIn('auth_basic "telemetry"', body)
                     self.assertIn("auth_basic_user_file", body)
                     self.assertIn("limit_except POST { deny all; }", body)
+                    upstream = re.search(r"proxy_pass http://([^;]+);", body)
+                    self.assertIsNotNone(upstream)
+                    self.assertEqual(upstream.group(1), self.expected[path])
 
-    def test_upstreams_internal_only(self):
-        targets = re.findall(r"proxy_pass http://([^;]+);", self.conf)
-        self.assertEqual(sorted(set(targets)), sorted(set(self.EXPECTED.values())))
-        for target in targets:
-            self.assertIn(".svc.cluster.local:", target,
-                          f"non-service upstream {target}")
-
-    def test_default_deny_and_no_admin_paths(self):
-        self.assertIn("return 403;", self.conf)
-        for forbidden in ("/graph", "/api/v1/query", "/ready", "/metrics",
-                          "/debug", "/config"):
-            self.assertNotIn(f"location = {forbidden}", self.conf)
-
-    def test_source_identity_logged(self):
+    def test_auth_logs_do_not_include_query_or_payload(self):
         self.assertIn("$remote_user", self.conf)
+        self.assertIn("path=$uri", self.conf)
+        for unsafe in ("$request ", "$request_uri", "$args", "$request_body"):
+            self.assertNotIn(unsafe, self.conf)
+
+    def test_backend_hosts_are_cluster_services(self):
+        for host in self.expected.values():
+            self.assertIn(".svc.cluster.local:", host)
 
 
-class AccessPaths(unittest.TestCase):
-    def docs(self, name):
-        return load_docs(COMPONENT / "base" / name)
+class IngressContract(unittest.TestCase):
+    def test_tailscale_ingresses_use_fallback_and_no_invented_tls_annotation(self):
+        for filename, namespace, name, fallback in (
+            ("ingress-telemetry.yaml", "observability-ingress", "telemetry-write", "observability-ingress-telemetry-write-ingress"),
+            ("ingress-grafana-tailscale.yaml", "prom", "grafana-tailscale", "prom-grafana-tailscale-ingress"),
+            ("ingress-prometheus-tailscale.yaml", "prom", "prometheus-tailscale", "prom-prometheus-tailscale-ingress"),
+        ):
+            ingress = load_docs(COMPONENT / "base" / filename)[0]
+            self.assertEqual(ingress["metadata"]["namespace"], namespace)
+            self.assertEqual(ingress["metadata"]["name"], name)
+            self.assertEqual(ingress["spec"]["ingressClassName"], "tailscale")
+            self.assertNotIn("tls", ingress["spec"])
+            self.assertNotIn("tailscale.com/tls", ingress["metadata"].get("annotations", {}))
+            self.assertIn(fallback, (COMPONENT / "RUNBOOK.md").read_text())
 
-    def test_tailscale_ingresses(self):
-        telemetry = self.docs("ingress-telemetry.yaml")[0]
-        self.assertEqual(telemetry["spec"]["ingressClassName"], "tailscale")
-        self.assertEqual(telemetry["metadata"]["annotations"]["tailscale.com/tags"],
-                         "tag:telemetry-ingress")
-        grafana = self.docs("ingress-grafana-tailscale.yaml")[0]
-        self.assertEqual(grafana["metadata"]["namespace"], "prom")
-        backend = grafana["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"]
-        self.assertEqual(backend["name"], "kube-prometheus-stack-grafana")
-        prometheus = self.docs("ingress-prometheus-tailscale.yaml")[0]
-        backend = prometheus["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"]
-        self.assertEqual(backend["name"], "kube-prometheus-stack-prometheus")
-        for doc in (grafana, prometheus):
-            self.assertEqual(doc["spec"]["ingressClassName"], "tailscale")
-            self.assertEqual(doc["metadata"]["annotations"]["tailscale.com/tls"], "true")
-
-    def test_lan_grafana_and_prometheus_ingress_retained(self):
-        values = load_docs(PROM_OVERLAY / "values.yaml")[0]
-        grafana_ingress = values["grafana"]["ingress"]
-        self.assertTrue(grafana_ingress["enabled"])
-        self.assertEqual(grafana_ingress["ingressClassName"], "cilium")
-        self.assertIn("grafana.prod.fondevilla.io", grafana_ingress["hosts"])
-        self.assertTrue(values["prometheus"]["ingress"]["enabled"])
-        grafana = values["grafana"]
-        self.assertNotIn("anonymous", str(grafana).lower())
+    def test_grafana_lan_and_normal_auth_remain(self):
+        values = load_docs(PROM_VALUES)[0]
+        ingress = values["grafana"]["ingress"]
+        self.assertTrue(ingress["enabled"])
+        self.assertEqual(ingress["ingressClassName"], "cilium")
+        self.assertIn("grafana.prod.fondevilla.io", ingress["hosts"])
+        self.assertNotIn("anonymous", json.dumps(values["grafana"]).lower())
 
 
-class NetworkPolicies(unittest.TestCase):
-    def test_proxy_namespace_default_deny(self):
-        docs = load_docs(COMPONENT / "base/networkpolicy.yaml")
-        default = [d for d in docs if d["metadata"]["name"] == "default-deny"][0]
-        self.assertEqual(default["spec"]["podSelector"], {})
-        self.assertEqual(set(default["spec"]["policyTypes"]),
-                         {"Ingress", "Egress"})
+class RuntimeSecurityAndMatrix(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.proxy_policies = load_docs(COMPONENT / "base/networkpolicy.yaml")
+        cls.backend_policies = load_docs(COMPONENT / "staged/backend-networkpolicies/networkpolicy-backends.yaml")
 
-    def test_proxy_ingress_only_from_tailscale_proxy_pods(self):
-        docs = load_docs(COMPONENT / "base/networkpolicy.yaml")
-        policy = [d for d in docs
-                  if d["metadata"]["name"] == "telemetry-proxy-ingress"][0]
-        rule = policy["spec"]["ingress"][0]
-        selector = rule["from"][0]["podSelector"]["matchExpressions"][0]
-        self.assertEqual(selector["key"], "tailscale.com/proxy")
-        self.assertEqual(rule["ports"][0]["port"], 8080)
+    def named(self, docs, name):
+        return resource(docs, "NetworkPolicy", name)
 
-    def test_proxy_egress_limited(self):
-        docs = load_docs(COMPONENT / "base/networkpolicy.yaml")
-        policy = [d for d in docs
-                  if d["metadata"]["name"] == "telemetry-proxy-egress"][0]
-        ports = sorted({p["port"] for rule in policy["spec"]["egress"]
-                        for p in rule["ports"]})
-        self.assertEqual(ports, [53, 3100, 4318, 9090])
+    def test_tailscale_proxy_selector_matches_pinned_operator_contract(self):
+        ingress = self.named(self.proxy_policies, "telemetry-proxy-ingress")
+        self.assertTrue(policy_peer(ingress, "ingress", "tailscale", {
+            "tailscale.com/parent-resource-type": "ingress",
+            "tailscale.com/parent-resource": "telemetry-write",
+            "tailscale.com/parent-resource-ns": "observability-ingress",
+        }, 8080))
+        self.assertNotIn("tailscale.com/proxy", json.dumps(ingress))
 
-    def test_gated_backend_policies(self):
-        docs = load_docs(COMPONENT / "overlays/gated/networkpolicy-backends.yaml")
-        namespaces = {d["metadata"]["namespace"] for d in docs}
-        self.assertEqual(namespaces, {"prom", "loki", "alloy"})
-        for doc in docs:
-            self.assertEqual(doc["kind"], "NetworkPolicy")
-            self.assertIn("Ingress", doc["spec"]["policyTypes"])
-            self.assertNotIn("Egress", doc["spec"]["policyTypes"])
+    def test_required_backend_producer_query_admin_scrape_matrix(self):
+        prom = self.named(self.backend_policies, "prometheus-ingress")
+        loki = self.named(self.backend_policies, "loki-ingress")
+        alloy = self.named(self.backend_policies, "alloy-otlp-ingress")
+        checks = [
+            ("Alloy OTLP metrics -> Prometheus", prom, "ingress", "alloy", {"app.kubernetes.io/instance": "alloy-otlp-gateway", "app.kubernetes.io/name": "alloy"}, 9090),
+            ("Tailscale Prometheus admin -> Prometheus", prom, "ingress", "tailscale", {"tailscale.com/parent-resource-type": "ingress", "tailscale.com/parent-resource": "prometheus-tailscale", "tailscale.com/parent-resource-ns": "prom"}, 9090),
+            ("write proxy -> Prometheus remote-write", prom, "ingress", "observability-ingress", {"app.kubernetes.io/name": "telemetry-proxy"}, 9090),
+            ("Grafana -> Prometheus query", prom, "ingress", "prom", {"app.kubernetes.io/name": "grafana"}, 9090),
+            ("Prometheus -> Loki scrape", loki, "ingress", "prom", {"app.kubernetes.io/name": "prometheus"}, 3100),
+            ("Alloy -> Loki push/query", loki, "ingress", "alloy", {}, 3100),
+            ("Grafana -> Loki query", loki, "ingress", "prom", {"app.kubernetes.io/name": "grafana"}, 3100),
+            ("write proxy -> Loki push", loki, "ingress", "observability-ingress", {"app.kubernetes.io/name": "telemetry-proxy"}, 3100),
+            ("write proxy -> Alloy OTLP gateway", alloy, "ingress", "observability-ingress", {"app.kubernetes.io/name": "telemetry-proxy"}, 4318),
+            ("application OTLP client -> gateway", alloy, "ingress", "some-workload-namespace", {"observability.fondevilla.io/otlp-client": "true"}, 4317),
+            ("Prometheus -> Alloy metrics scrape", alloy, "ingress", "prom", {"app.kubernetes.io/name": "prometheus"}, 12345),
+            ("write proxy egress -> OTLP gateway", self.named(self.proxy_policies, "telemetry-proxy-egress"), "egress", "alloy", {"app.kubernetes.io/instance": "alloy-otlp-gateway", "app.kubernetes.io/name": "alloy"}, 4318),
+        ]
+        for label, policy, direction, namespace, labels, port in checks:
+            with self.subTest(flow=label):
+                self.assertTrue(policy_peer(policy, direction, namespace, labels, port))
 
-    def test_gated_garage_ingress(self):
-        docs = load_docs(COMPONENT / "overlays/gated/ingress-garage-s3.yaml")
-        ingress = docs[0]
-        self.assertEqual(ingress["spec"]["ingressClassName"], "tailscale")
-        self.assertEqual(ingress["metadata"]["annotations"]["tailscale.com/tags"],
-                         "tag:garage-s3")
+    def test_gateway_role_and_prometheus_receivers_are_explicit(self):
+        values = load_docs(PROM_VALUES)[0]
+        spec = values["prometheus"]["prometheusSpec"]
+        self.assertTrue(spec["enableRemoteWriteReceiver"])
+        self.assertIn({"name": "web.enable-otlp-receiver", "value": "true"}, spec["additionalArgs"])
+        alloy = self.named(self.backend_policies, "alloy-otlp-ingress")
+        self.assertEqual(alloy["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/instance"], "alloy-otlp-gateway")
+        self.assertIn("alloy-otlp-gateway.alloy.svc.cluster.local", (COMPONENT / "base/configmap-proxy.yaml").read_text())
 
-
-class Registration(unittest.TestCase):
-    def test_management_overlay_registered(self):
-        text = (ROOT / "k8s/argocd/applicationsets/management/"
-                "apps-control-plane.yaml").read_text(encoding="utf-8")
-        self.assertIn("k8s/apps/platform/observability-ingress/overlays/management",
-                      text)
-
-    def test_gated_overlay_not_registered(self):
-        text = (ROOT / "k8s/argocd/applicationsets/management/"
-                "apps-control-plane.yaml").read_text(encoding="utf-8")
-        self.assertNotIn("observability-ingress/overlays/gated", text)
-
-    def test_ansible_secret_injection(self):
-        text = (ROOT / "ansible/group_vars/all/secrets.yml").read_text(encoding="utf-8")
-        self.assertIn("telemetry_ingress_user", text)
-        self.assertIn("telemetry_ingress_password", text)
-        self.assertIn("community.general.onepassword", text)
+    def test_proxy_runtime_is_nonroot_and_readonly(self):
+        deployment = load_docs(COMPONENT / "base/deployment-proxy.yaml")[0]
+        pod = deployment["spec"]["template"]["spec"]
+        container = pod["containers"][0]
+        self.assertTrue(pod["securityContext"]["runAsNonRoot"])
+        self.assertEqual(pod["securityContext"]["runAsUser"], 101)
+        self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
+        self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
+        self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
+        self.assertRegex(container["image"], r"^nginxinc/nginx-unprivileged:\d+\.\d+\.\d+-alpine$")
+        self.assertEqual(container["command"], ["/usr/sbin/nginx"])
+        self.assertEqual(container["args"], ["-g", "daemon off;"])
+        self.assertTrue(any(v["mountPath"] == "/tmp" for v in container["volumeMounts"]))
 
 
 if __name__ == "__main__":

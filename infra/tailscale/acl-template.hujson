@@ -36,7 +36,8 @@
       "src": ["tag:telemetry-reader"],
       "dst": ["tag:grafana:443"]
     },
-    // Operators reach administration surfaces.
+    // Operators reach Grafana/Prometheus administration and, when needed,
+    // the S3 HTTPS endpoint (SigV4 credentials are still required).
     {
       "action": "accept",
       "src": ["tag:operator"],
@@ -46,12 +47,8 @@
         "tag:garage-s3:443"
       ]
     },
-    // Garage admin/RPC stays operator-only. Ports are deployment inputs
-    // confirmed with the VFO-64 Garage layout (admin API and node RPC).
-    {
-      "action": "accept",
-      "src": ["tag:operator"],
-      "dst": ["tag:garage-admin:TODO-ADMIN-PORT,TODO-RPC-PORT"]
-    }
+    // The S3 Ingress routes only Garage's S3 Service port. Admin/RPC
+    // endpoints are not published by this policy; VFO-64 must define and
+    // enforce the operator-only in-cluster access path before deployment.
   ]
 }

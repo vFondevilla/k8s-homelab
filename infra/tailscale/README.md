@@ -23,3 +23,9 @@ Before applying:
    observability-ingress runbook).
 
 The tailnet name, node IPs and existing rules are never recorded here.
+
+Tailscale v1.102.2 Ingress proxy Pods are labeled with
+`tailscale.com/parent-resource-type`, `tailscale.com/parent-resource`, and
+`tailscale.com/parent-resource-ns` in the operator namespace. The staged
+NetworkPolicies combine those labels with the `tailscale` namespace
+selector. Verify the live operator namespace/version before activation.

@@ -1,6 +1,7 @@
 # GATED overlay. Not registered in the management ApplicationSet.
 # Apply only after the VFO-62 live baseline confirms the live pod labels,
-# the tailscale operator proxy pod label, and the running backend
+# the Tailscale operator namespace/version and its documented parent-resource
+# labels, and the running backend
 # topologies, and after the verification matrix in the component README
 # passes. Rollback: delete these NetworkPolicies and the garage ingress;
 # no other resource depends on them.
