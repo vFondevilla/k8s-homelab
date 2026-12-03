@@ -74,18 +74,23 @@ the VFO-12 design.
 
 - VM allocation: **8 vCPU, 32 GiB ECC RAM**, load avg ~0.94, uptime ~46 days.
   TrueNAS itself is a VM, so the NAS failure domain includes its hypervisor.
-- Pool figures reported by the initial probe (provisionable capacity unverified):
+- Pool and dataset figures from the saved TrueNAS responses, converted from raw
+  byte fields (binary units; these are different ZFS accounting layers):
 
-| Pool | Topology | Reported free |
-| --- | --- | --- |
-| `flash` | RAIDZ2 | 3.48 TiB |
-| `SSD` | single disk | 328 GiB |
-| `main_pool` | RAIDZ1 | 31.6 TiB |
+| Pool | Topology | Pool size | Pool physical free | Root dataset available |
+| --- | --- | --- | --- | --- |
+| `flash` | RAIDZ2 | 3.625 TiB | 3.169 TiB | **1.480 TiB** |
+| `SSD` | single disk | 464.00 GiB | 305.64 GiB | 291.26 GiB |
+| `main_pool` | RAIDZ1 | 49.094 TiB | 28.733 TiB | 19.011 TiB |
 
-  The original `flash` figures (3.63 TiB total, 12% allocated, 3.48 TiB free)
-  do not reconcile on one basis. Re-read raw byte values and distinguish pool
-  physical free space from dataset available space, quotas, reservations and
-  provisioned zvol capacity. These figures do not yet establish a PVC budget.
+  For `flash`, pool `size` = 3,985,729,650,688 B, `allocated` = 501,552,807,936 B,
+  and `free` = 3,484,176,842,752 B (12.58% allocated). The root and CSI parent
+  dataset `available` = 1,627,588,246,336 B. Pool physical free space is not the
+  dataset's usable capacity. The previously reported 3.48 TiB mixed decimal
+  and binary units. At the probe, the CSI parent had `quota`, `refquota`,
+  `reservation` and `refreservation` of zero; all three current child zvols
+  also had zero reservation/refreservation. Recheck aggregate commitments and
+  other consumers before accepting a new PVC budget.
 
 - iSCSI: portal listens on **10.254.0.3:3260** (storage VLAN, "Kubernetes
   democratic-csi"). Enabled extents are the three control-plane zvols on `flash`
@@ -93,20 +98,35 @@ the VFO-12 design.
   (no dedicated SLOG observed). `truenas-iscsi` StorageClass (Git): democratic-csi
   `v1.9.5`, `freenas-api-iscsi`, `fsType: ext4`, `reclaimPolicy: Retain`,
   expansion enabled.
+- At-rest state: `flash/democratic-csi/control-plane/iscsi` and its three current
+  zvols report `encrypted: false`, `encryption_root: null`. The user explicitly
+  accepted plaintext at rest on TrueNAS on 2026-12-03, with redaction and private
+  access. Additional dataset or payload encryption is not required for this
+  rollout. Check snapshot/backup policies separately so they do not defeat the
+  seven-day LLM payload retention policy.
 - **Candidate unattached iSCSI volumes**: workload zvols `pvc-a5debbf9…`, `pvc-68d291c5…`,
   `pvc-a366eab5…` exist on **both** `SSD` and `flash` with no matching iSCSI
   extent or target in the probe. Their ownership is unverified without the live
   Kubernetes PV inventory; they may be leftovers from an earlier CSI configuration.
   Preserve until a deliberate cleanup review; do not delete blindly.
 - Old telemetry data on disk (preserve per VFO-12):
-  - `SSD/minio_data` 4.59 GiB and `flash/minio_data` 5.01 GiB — old MinIO root
+  - `SSD/minio_data` 4.59 GiB and `flash/minio_data` 5.01 GiB of ZFS `used`
+    **including snapshots** — historical MinIO roots
     with buckets `loki-chunks`, `loki`, `loki-ruler`, `loki-admin`,
-    `thanos-metrics`, `velero`, `terraform`. This is the old Loki/thanos data.
-  - `SSD/k8s_static_volumes/prometheus` 18.36 GiB — an older `prometheus-db`
+    `thanos-metrics`, `velero`, `terraform`. These may be overlapping copies;
+    their combined allocation is not a unique logical object-data size.
+  - `SSD/k8s_static_volumes/prometheus` 18.36 GiB of ZFS `used`, including
+    16.61 GiB attributed to snapshots — an older `prometheus-db`
     copy (the Git-referenced PV path is on `flash`).
   - `SSD|flash/monitoring/{tempo,mimir,grafana,loki}` — empty leftover dirs.
 - The directory referenced by the Git Prometheus NFS PV
-  (`flash/k8s_static_volumes/prometheus`) uses **23.15 GiB**. `wal`, `chunks_head`
+  (`flash/k8s_static_volumes/prometheus`) is a dataset with **23.15 GiB ZFS `used`**:
+  24,854,986,560 B = 5,393,672,640 B `usedbydataset` (~5.02 GiB) +
+  19,461,313,920 B `usedbysnapshots` (~18.12 GiB). This is not a directory's
+  logical byte size. `usedbydataset` is also not a complete copy-size estimate
+  because blocks can be shared with snapshots and ZFS compression is enabled.
+  Measure logical/referenced bytes and actual TSDB files before migration.
+  `wal`, `chunks_head`
   and `queries.active` are present; their presence alone does not establish an
   active writer or the current mounted PVC. The probe reported 18 block
   directories with dates **2026-11-24 → 2026-12-03 (~9–10 days)**. Verify the
@@ -168,17 +188,18 @@ the VFO-12 design.
 
 ## 4. Capacity calculation (30/14/7/7 + headroom)
 
-Measured anchor: the Git-referenced Prometheus directory occupies **23.15 GiB**
-at one point in time. Dividing by an assumed ten days gives **2.3 GiB/day**, but
-this is an illustrative extrapolation, not a measured ingestion or growth rate.
-The directory includes WAL/head data, and the sample-time span and active scrape
-set remain unverified. Measure block bytes/time bounds and repeated size samples
-alongside runtime series/ingestion metrics before accepting a PVC size.
+The Prometheus dataset's **23.15 GiB ZFS `used` includes 18.12 GiB attributed to
+snapshots**. Neither that total nor `usedbydataset` establishes the logical
+TSDB copy size or a daily ingestion rate. Do not divide either by block-directory
+dates to project retention. Measure logical block bytes, `meta.json` sample-time
+bounds, WAL/head requirements and repeated size samples alongside runtime series
+and ingestion metrics. Ext4 target sizing must not assume source ZFS compression
+or snapshot accounting matches TSDB bytes.
 
 | Signal | Retention | Basis | Illustrative estimate | Provisional budget, not capacity acceptance |
 | --- | --- | --- | --- | --- |
-| Metrics | 30 d | assume 2.3 GiB/d, not measured | ~69 GiB plus WAL/head/compaction | **~100–110 GiB** illustrative allowance; 200 GiB remains a starting proposal pending measurement |
-| Metrics after onboarding | 30 d | tenant/VPS/host/network growth unmeasured | assume 2–3× storage growth | **200–330 GiB** illustrative allowance; expansion toward 400 GiB requires measurement and a pool budget |
+| Metrics | 30 d | logical TSDB bytes and ingestion rate unmeasured | no defensible retained-size estimate yet | **200 GiB starting proposal**; validate 30 days plus WAL/head/compaction and ≥30% headroom |
+| Metrics after onboarding | 30 d | tenant/VPS/host/network growth unmeasured | measure canary workload and project agreed source inventory | expansion requires measured growth and a pool budget |
 | Logs | 14 d | no live data; old MinIO held ~9.6 GiB total (period unknown) | planning placeholder 1 GiB/d ingested | **~25–40 GiB** stored; re-measure after VFO-66 |
 | Traces | 7 d | no data | 100k spans/d × 500 B × 7 / assumed 4× compression ≈ 84 MiB | **2–5 GiB** provisional reserve, not predicted usage; measure actual traces in VFO-67 |
 | LLM payloads | 7 d | no data | 100 req/d × 20,000 B × 7 ≈ 13 MiB | **2–5 GiB** provisional reserve; full prompts/tool payloads may be much larger, measure in VFO-73 |
@@ -187,10 +208,11 @@ Object-store sizing (Garage on `flash` via `truenas-iscsi`):
 Loki ~40 Gi + Tempo ~10 Gi + payloads ~20 Gi + metadata/WAL + 30% ⇒
 **candidate 150–200 GiB data volume + ~20 Gi metadata**, subject to measurement
 and at least 30% headroom including WAL/compaction and lifecycle deletion lag.
-`flash` is the proposed pool; its reported 3.48 TiB free is not yet a reconciled
-provisionable budget (section 3). Confirm dataset quotas/reservations and CSI
-zvol reservation settings: a thin-provisioned PVC need not reserve physical
-space. Monitor aggregate provisioned capacity and physical pool growth.
+`flash` is the proposed pool; the CSI parent's **1.480 TiB available** is a useful
+starting capacity observation, not a reservation for observability. Current zvols
+have zero reservations (section 3). Recheck the new CSI zvol settings and aggregate
+commitments: a thin-provisioned PVC need not reserve physical space. Monitor both
+dataset available space and pool growth.
 
 Planning envelope (4 vCPU / 8–12 Gi central + 100–250m/128–256 Mi per agent):
 cannot be validated against the management cluster from this environment
@@ -281,8 +303,9 @@ Version-specific cross-checks: [kps 68.4.5 chart][kps68-chart] and
 8. gx10 DNS correction (10.1.0.112 → 10.1.1.230) and removal of the
    `PLACEHOLDER_HOST2_IP` scrape target.
 9. Slack webhook replacement (VFO-63) before alerting work.
-10. Reconciled TrueNAS pool/dataset capacity, quotas and zvol reservations before
-    approving PVC budgets; original pool figures mix inconsistent bases.
+10. Refresh TrueNAS dataset available space, quotas, zvol reservations and aggregate
+    commitments before approving PVC budgets; use the corrected accounting in
+    section 3. Check recursive snapshot/backup retention before storing payloads.
 
 [VFO-62]: https://linear.app/vfondevilla/issue/VFO-62/observability-verify-the-live-lab-inventory-capacity-and-version
 [VFO-12]: https://linear.app/vfondevilla/issue/VFO-12/monitoring-stack-deployment
