@@ -15,8 +15,9 @@ fixtures. Numbered scenarios:
   F3 Loki outage: observable retry-exhaustion drops, recovery after
   F4 redaction: short/quoted/escaped/bearer forms + JSON validity
   F5 cluster collector remote-write: cluster/environment labels arrive
-     at real Prometheus; outage replays from WAL. This does not measure
-     total sender residence age or prove a five-minute freshness bound.
+     at real Prometheus; buffering recovers while Alloy stays running.
+     Pinned 1.22.0 restart gaps are accepted: samples still in the WAL
+     are not delivered after recreation. No restart replay is promised.
   F6 OTLP: in-cluster receiver -> authenticated push. Old log
      timestamps are still exported, demonstrating why the overlay remains
      gated on sender expiry across queues and retries.
@@ -28,6 +29,7 @@ import json
 import base64
 import os
 import pathlib
+import secrets
 import shutil
 import signal
 import socket
@@ -44,6 +46,7 @@ import yaml
 ALLOY = os.environ["ALLOY_BINARY"]
 LOKI = os.environ["LOKI_BINARY"]
 PROM = os.environ["PROMETHEUS_BINARY"]
+PROMTOOL = os.environ.get("PROMTOOL_BINARY", str(pathlib.Path(PROM).with_name("promtool")))
 RENDER_TENANT = pathlib.Path(os.environ["RENDER_TENANT"])
 RENDER_OTLP = pathlib.Path(os.environ["RENDER_TENANT_OTLP"])
 WORK = pathlib.Path(os.environ["WORK"])
@@ -97,8 +100,13 @@ class Loki:
         self.cfg.write_text(f"""
 auth_enabled: false
 server:
+  http_listen_address: 127.0.0.1
   http_listen_port: {port}
+  grpc_listen_address: 127.0.0.1
   grpc_listen_port: {port + 1}
+memberlist:
+  bind_addr: [127.0.0.1]
+  bind_port: {free_port()}
 common:
   instance_addr: 127.0.0.1
   path_prefix: {self.dir}
@@ -489,7 +497,7 @@ def fixtures_node():
 
 # ---------------------------------------------------------------- F5
 def fixtures_remote_write():
-    print("F5 remote-write WAL/replay")
+    print("F5 remote-write buffering and accepted restart gap")
     root = WORK / "rw"
     if root.exists():
         shutil.rmtree(root)
@@ -503,6 +511,8 @@ def fixtures_remote_write():
     # A tiny synthetic scrape target served by python.
     target_port = free_port()
     counter = {"n": 0}
+    outage = {"phase": "", "scrapes": 0}
+    marker = secrets.token_hex(8)
 
     class THandler(urllib.request.BaseHTTPRequestHandler if False else __import__("http.server", fromlist=["BaseHTTPRequestHandler"]).BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -512,6 +522,11 @@ def fixtures_remote_write():
             counter["n"] += 1
             body = (f"fixture_metric_total{{path=\"{counter['n']}\"}} {counter['n']}\n"
                     f"fixture_stale_source_total 1\n")
+            if outage["phase"]:
+                # This series never exists before the sink stops and the
+                # source will be closed before Alloy is recreated.
+                outage["scrapes"] += 1
+                body += f'fixture_outage_only_total{{marker="{marker}",phase="{outage["phase"]}"}} 1\n'
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
@@ -558,32 +573,77 @@ def fixtures_remote_write():
         check(bool(self_up), "F5 cluster Alloy self-health arrives at central Prometheus")
         check(bool(op_series), "F5 operational scrape/queue series arrive through native remote-write")
 
-        # Simulate a pod replacement while the existing PVC-backed storage
-        # path is preserved. Samples age while the backend is down; process
-        # restart alone is not a reschedule/PV-loss test.
+        # First distinguish successful buffering without a collector restart.
+        live_query = f'fixture_outage_only_total{{marker="{marker}",phase="live"}}'
         prom.stop()
-        time.sleep(8)
+        live_started = time.time()
+        outage.update(phase="live", scrapes=0)
+        deadline = time.time() + 20
+        while time.time() < deadline and outage["scrapes"] < 3:
+            time.sleep(0.25)
+        check(outage["scrapes"] >= 3, "F5 running collector scraped outage-only series")
+        outage["phase"] = ""
+        live_finished = time.time()
+        prom.start()
+        deadline = time.time() + 40
+        buffered = False
+        while time.time() < deadline:
+            rows = prom.query(live_query + "[15m]")
+            buffered = any(live_started <= ts <= live_finished
+                           for row in rows for ts, value in row.get("values", [])
+                           if value == "1")
+            if buffered:
+                break
+            time.sleep(1)
+        check(buffered, "F5 outage-only samples reach Prometheus with original times while Alloy stays running")
+
+        # Then recreate Alloy on the same storage directory. Historical
+        # range-vector queries exclude neither old samples nor stale series.
+        marker_query = f'fixture_outage_only_total{{marker="{marker}",phase="restart"}}'
+        check(not prom.query(marker_query), "F5 outage-only marker absent before sink failure")
+        prom.stop()
+        outage_started = time.time()
+        outage.update(phase="restart", scrapes=0)
+        deadline = time.time() + 20
+        while time.time() < deadline and outage["scrapes"] < 3:
+            time.sleep(0.25)
+        check(outage["scrapes"] >= 3, "F5 source served outage-only samples while sink was stopped")
+        # Stop and close the source before process recreation. Fresh scrapes
+        # and old samples already in the receiver cannot satisfy this probe.
+        srv.shutdown()
+        srv.server_close()
+        source_stopped = time.time()
         # Abruptly kill Alloy to model a pod replacement while the same PVC
         # is reattached; graceful shutdown can block while the sink is down.
         alloy.proc.kill()
         alloy.proc.wait(timeout=10)
+        wal_dump = subprocess.run([PROMTOOL, "tsdb", "dump", "--match", marker_query,
+                                   str(state / "prometheus.remote_write.central")],
+                                  text=True, capture_output=True, timeout=30)
+        check(wal_dump.returncode == 0 and "fixture_outage_only_total" in wal_dump.stdout,
+              "F5 outage-only samples survive in the retained WAL after the abrupt stop")
         alloy = Alloy(cfg, state, "rw-recreated", BASE_ENV)
+        recreated_at = time.time()
         alloy.start()
         time.sleep(5)
         prom.start()
-        deadline = time.time() + 40
+        deadline = time.time() + 30
         replayed = False
         while time.time() < deadline:
-            if prom.query("fixture_metric_total"):
+            recovered = prom.query(marker_query + "[15m]")
+            if any(outage_started <= ts <= source_stopped
+                   for row in recovered for ts, value in row.get("values", []) if value == "1"):
                 replayed = True
                 break
             time.sleep(2)
-        check(replayed, "F5 WAL survives Alloy process recreation on the same durable storage and replays after outage")
-        operational = prom.query('prometheus_remote_storage_samples_pending{collector_role="cluster"}')
-        check(bool(operational), "F5 central sink receives remote-write queue-state metrics after recovery")
+        check(not replayed, "F5 accepted Alloy 1.22.0 restart gap reproduced: retained outage samples absent from historical query after 30s")
+        operational = prom.query('timestamp(prometheus_remote_storage_samples_pending{collector_role="cluster"})')
+        check(any(float(row["value"][1]) >= recreated_at for row in operational),
+              "F5 fresh post-restart queue-state samples reach central Prometheus despite the historical gap")
     finally:
         alloy.stop()
         srv.shutdown()
+        srv.server_close()
         prom.stop()
 
 

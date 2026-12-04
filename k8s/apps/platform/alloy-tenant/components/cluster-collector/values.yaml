@@ -7,6 +7,13 @@
 #                                     TELEMETRY_REMOTE_WRITE_URL
 #   Secret    alloy-tenant-credentials: TELEMETRY_USERNAME, TELEMETRY_PASSWORD
 
+global:
+  # Let a CSI driver supporting fsGroup prepare the root-owned filesystem
+  # for the non-root Alloy writer. Actual CSI support/write access is a gate.
+  podSecurityContext:
+    fsGroup: 65534
+    fsGroupChangePolicy: OnRootMismatch
+
 alloy:
   configMap:
     create: true
@@ -36,11 +43,12 @@ alloy:
       // could forge this cluster's labels. Only the OTLP path through the
       // central gateway enforces source identity per dedicated route.
       //
-      // Replay bounds: the remote-write WAL is bounded by
-      // max_keepalive_time (45m) and queue_config.sample_age_limit (30m)
-      // drops samples older than the replay window at dequeue time. During
-      // a long outage the WAL grows on disk at the scrape rate until the
-      // keepalive cap; disk pressure must be alerted (VFO-76), and
+      // Initial rollout accepts restart gaps: in the pinned 1.22.0 fixture,
+      // samples retained in the WAL were not delivered after recreation.
+      // While running, max_keepalive_time (45m) controls periodic WAL
+      // truncation and sample_age_limit (30m) rejects old dequeued samples.
+      // These settings are not hard physical age/byte limits. During an
+      // outage disk pressure must be alerted (VFO-76), and
       // loki_write/remote-write drop and failed-request counters are the
       // observable outage/drop signals. Queue capacity alone is never
       // treated as proof of no loss.
@@ -291,8 +299,8 @@ alloy:
         wal {
           truncate_frequency   = "30m"
           min_keepalive_time   = "5m"
-          // Hard WAL age cap: bounds disk growth during an outage at
-          // roughly scrape-rate x 45m. Data older than this is gone.
+          // Retention target applied during periodic, segment-based WAL
+          // truncation. This is not a hard physical age or byte cap.
           max_keepalive_time   = "45m"
         }
 

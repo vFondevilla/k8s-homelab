@@ -7,8 +7,8 @@ metadata:
     # hostPath access to /var/log/pods and the narrowly scoped CAP_CHOWN
     # init container cannot pass restricted or baseline PSA. This isolated
     # namespace is the explicit exception; its only workload is the node
-    # log DaemonSet. Admission still enforces the constrained contexts in
-    # the rendered pod template. Talos PSS configuration must admit this
+    # log DaemonSet. Its manifests retain constrained container contexts;
+    # privileged PSA does not enforce those narrower limits. Talos PSS must admit this
     # namespace before onboarding; no live policy is changed here.
     pod-security.kubernetes.io/enforce: privileged
     pod-security.kubernetes.io/audit: restricted

@@ -173,6 +173,9 @@ def main():
         check(node_vols["alloy-data"]["hostPath"]["path"] == "/var/lib/alloy-tenant-logs",
               f"{label}: node positions use release-isolated per-node hostPath")
         cc_pod = cc["spec"]["template"]["spec"]
+        check(cc_pod.get("securityContext", {}).get("fsGroup") == 65534 and
+              cc_pod.get("securityContext", {}).get("fsGroupChangePolicy") == "OnRootMismatch",
+              f"{label}: non-root cluster writer requests CSI filesystem group ownership")
         cc_vols = {v["name"]: v for v in cc_pod["volumes"]}
         check(cc_vols["alloy-data"].get("persistentVolumeClaim", {}).get("claimName") == "alloy-tenant-wal",
               f"{label}: cluster WAL requires inventory-provisioned existing PVC")
