@@ -1,0 +1,5 @@
+[Service]
+EnvironmentFile=%h/lab/otel.env
+# The upstream unit sets PYTHONPATH=src via ExecStart env; keep the library
+# importable without editing the unit's ExecStart.
+Environment=PYTHONPATH=/home/victor/lab:/home/victor/real-estate-monitor/src
