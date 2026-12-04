@@ -36,6 +36,7 @@ addresses and backend endpoints are rewritten to loopback. If that component
 is not merged yet the harness fails closed (it does not substitute a copy).
 """
 import json
+import hashlib
 import os
 import pathlib
 import re
@@ -110,10 +111,8 @@ def wait_ready(url, proc, name, deadline_s=60, log_path=None):
     deadline = time.time() + deadline_s
     while time.time() < deadline:
         if proc.poll() is not None:
-            tail = ""
-            if log_path:
-                tail = "\n" + pathlib.Path(log_path).read_text()[-3000:]
-            raise RuntimeError(f"{name} exited early" + tail)
+            # Backend diagnostics can echo credential-bearing configuration.
+            raise RuntimeError(f"{name} exited early; diagnostics stay in the temporary directory")
         code, _ = http(url, timeout=2)
         if code == 200:
             return
@@ -269,6 +268,11 @@ def start_tempo(base, ports, key_id, secret):
   http_listen_port: {ports['t_http']}
   grpc_listen_address: 127.0.0.1
   grpc_listen_port: {ports['t_grpc']}
+memberlist:
+  bind_addr: ["127.0.0.1"]
+  bind_port: {ports['t_memberlist']}
+  advertise_addr: 127.0.0.1
+  advertise_port: {ports['t_memberlist']}
 distributor:
   max_attribute_bytes: 2048
   receivers:
@@ -360,7 +364,7 @@ def start_alloy(base, ports):
 def prom_query(prom, query):
     code, body = http(f"http://127.0.0.1:{prom}/api/v1/query?"
                       + urllib.parse.urlencode({"query": query}))
-    data = json.loads(body)
+    data = query_json(code, body, "Prometheus instant query")
     return data.get("data", {}).get("result", [])
 
 
@@ -370,8 +374,28 @@ def prom_query_exemplars(prom, query):
            + urllib.parse.urlencode(
                {"query": query, "start": now - 600, "end": now + 60}))
     code, body = http(url)
-    data = json.loads(body)
+    data = query_json(code, body, "Prometheus exemplar query")
     return data.get("data", [])
+
+
+def query_json(code, body, name):
+    """Never turn HTTP/query errors into negative-query evidence or echo bodies."""
+    if code != 200:
+        raise RuntimeError(f"{name} failed HTTP {code}")
+    data = json.loads(body)
+    if data.get("status") != "success":
+        raise RuntimeError(f"{name} returned a query error")
+    return data
+
+
+def loki_series(loki, selector):
+    now_ns = time.time_ns()
+    url = (f"http://127.0.0.1:{loki}/loki/api/v1/series?"
+           + urllib.parse.urlencode({"match[]": selector,
+                                      "start": now_ns - 15 * 60 * 10**9,
+                                      "end": now_ns + 60 * 10**9}))
+    code, body = http(url)
+    return query_json(code, body, "Loki indexed series query")["data"]
 
 
 def loki_query(loki, query):
@@ -381,13 +405,11 @@ def loki_query(loki, query):
                                       "start": now_ns - 15 * 60 * 10**9,
                                       "end": now_ns + 60 * 10**9}))
     code, body = http(url)
-    if code != 200:
-        raise RuntimeError(f"Loki query failed HTTP {code}: {body[:300]!r}")
-    data = json.loads(body)
-    if data.get("status") != "success":
-        raise RuntimeError(f"Loki query error: {data!r}")
+    data = query_json(code, body, "Loki log query")
     streams = data.get("data", {}).get("result", [])
-    return [{"labels": s.get("stream", {}), "timestamp": v[0], "body": v[1],
+    # Loki merges structured metadata into query-time stream fields. Only
+    # /series establishes what is indexed; do not infer it from this response.
+    return [{"queryFields": s.get("stream", {}), "timestamp": v[0], "body": v[1],
              "structuredMetadata": v[2] if len(v) > 2 else []}
             for s in streams for v in s.get("values", [])]
 
@@ -397,17 +419,17 @@ def tempo_trace(t_http, trace_id):
     if code == 404:
         return None
     if code != 200:
-        raise RuntimeError(f"Tempo trace query failed HTTP {code}: {body[:300]!r}")
+        raise RuntimeError(f"Tempo trace query failed HTTP {code}")
     return json.loads(body)
 
 
 def tempo_counter(t_http, name, reason=None):
     code, body = http(f"http://127.0.0.1:{t_http}/metrics")
     if code != 200:
-        raise RuntimeError(f"Tempo metrics scrape failed HTTP {code}: {body[:300]!r}")
+        raise RuntimeError(f"Tempo metrics scrape failed HTTP {code}")
     total = 0
     for line in body.decode().splitlines():
-        if line.startswith(name):
+        if line.startswith(name + "{") or line.startswith(name + " "):
             if reason is None or f'reason="{reason}"' in line:
                 total += float(line.rsplit(" ", 1)[1])
     return total
@@ -454,28 +476,46 @@ def send_flow(ports, codes):
     codes.append(("mgmt-logs", post_otlp(f"http://127.0.0.1:{ports['a_http']}/v1/logs", logs)[0]))
 
 
+def pinned_version(name, binary):
+    result = subprocess.run([binary, "--version"], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, timeout=10)
+    match = re.search(r"^" + re.escape(name) + r"(?:, version | )v?(\S+)", result.stdout)
+    if result.returncode != 0 or not match or match[1] != EXPECTED_VERSIONS[name]:
+        raise RuntimeError(f"{name} must report exactly {EXPECTED_VERSIONS[name]} with exit code zero")
+    return match[1]
+
+
+def evidence_summary(completed):
+    # Never export backend bodies, generated fixture values, or error/log text,
+    # including on redaction failures. Only fixed check names and booleans leave.
+    return {"completed": completed, "versions": EXPECTED_VERSIONS,
+            "gateway_values_sha256": hashlib.sha256(GATEWAY_VALUES.read_bytes()).hexdigest(),
+            "checks": [{"name": n, "passed": ok} for n, ok, _ in results]}
+
+
 def main():
     missing = [k for k, v in BIN.items() if not v]
     if missing:
         print("missing pinned binaries: " + ", ".join(missing), file=sys.stderr)
         return 2
     for name, binary in BIN.items():
-        version_args = [binary, "--version"]
-        version = subprocess.run(version_args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10).stdout
-        if EXPECTED_VERSIONS[name] not in version:
-            print(f"{name} version mismatch; expected {EXPECTED_VERSIONS[name]}, got {version[:300]!r}", file=sys.stderr)
+        try:
+            pinned_version(name, binary)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            print(f"{name} version check failed; expected {EXPECTED_VERSIONS[name]}", file=sys.stderr)
             return 2
     if not GATEWAY_VALUES.exists():
         print("gateway component not merged: " + str(GATEWAY_VALUES), file=sys.stderr)
         return 2
     ports = {k: free_port() for k in
              ("g_rpc", "g_s3", "g_web", "g_admin", "loki", "loki_grpc", "loki_ml",
-              "t_http", "t_grpc", "t_otlp_grpc", "t_otlp_http", "prom", "a_grpc", "a_http", "a_tenant",
+              "t_http", "t_grpc", "t_memberlist", "t_otlp_grpc", "t_otlp_http", "prom", "a_grpc", "a_http", "a_tenant",
               "a_host", "a_status")}
     procs = PROCS
     procs.clear()
     tmp = tempfile.TemporaryDirectory(prefix="vfo78-harness-")
     base = pathlib.Path(tmp.name)
+    completed = False
     try:
         garage, key_id, secret = start_garage(base, ports)
         # Start helpers register processes before readiness waits, so cleanup also covers startup failure.
@@ -519,9 +559,9 @@ def main():
         code, old_body = post_otlp(
             f"http://127.0.0.1:{ports['prom']}/api/v1/otlp/v1/metrics", old)
         check("Prometheus rejects too-old OTLP with expected rejection response",
-              code in (400, 500) and bool(old_body), f"HTTP {code}: {old_body[:300]!r}")
+              code == 500, f"HTTP {code}")
         check("too-old rejection identifies timestamp/age policy",
-              any(term in old_body.decode(errors="replace").lower() for term in ("out of bounds", "too old", "out-of-order")), old_body[:300].decode(errors="replace"))
+              old_body.strip() == b"too old sample")
 
         check("gateway accepts all four synthetic signal submissions",
               len(send_codes) == 4 and all(code == 200 for _, code in send_codes), str(send_codes))
@@ -541,8 +581,7 @@ def main():
             res_attrs = batch.get("resource", {}).get("attributes", [])
             res_map = {a["key"]: a["value"] for a in res_attrs}
             check("gateway overwrote spoofed k8s.cluster.name",
-                  res_map.get("k8s.cluster.name", {}).get("stringValue") == "management",
-                  str(res_map.get("k8s.cluster.name")))
+                  res_map.get("k8s.cluster.name", {}).get("stringValue") == "management")
             check("gateway removed host.name on management route",
                   "host.name" not in res_map)
             check("opaque payload reference preserved (does not prove an object exists or is retrievable)", PAYLOAD_REF in blob)
@@ -574,29 +613,31 @@ def main():
               any(LOG_MARKER in v["body"] for v in lines))
         body = next((v["body"] for v in lines if LOG_MARKER in v["body"]), "")
         check("bearer token masked in Loki body",
-              "supersecret" not in body and "FAKEBEARER" not in body
-              and "[REDACTED]" in body, body[:120])
+              FAKE_BEARER not in body and "FAKEBEARER" not in body
+              and "[REDACTED]" in body)
         check("credential attribute dropped from Loki record", FAKE_KEY not in body)
         log_record_result = next((v for v in lines if LOG_MARKER in v["body"]), {})
-        fields_blob = json.dumps({"labels": log_record_result.get("labels", {}), "structuredMetadata": log_record_result.get("structuredMetadata", [])})
+        fields_blob = json.dumps({"queryFields": log_record_result.get("queryFields", {}), "structuredMetadata": log_record_result.get("structuredMetadata", [])})
         check("credential absent from Loki labels and structured metadata", FAKE_KEY not in fields_blob and "token" not in fields_blob.lower())
-        check("trace correlation metadata is not an index label", "trace_id" not in log_record_result.get("labels", {}))
+        indexed = loki_series(ports["loki"], '{service_name="' + SERVICE + '"}')
+        check("Loki indexed series lookup returns the fixture stream",
+              len(indexed) == 1 and indexed[0].get("service_name") == SERVICE)
         meta = loki_query(ports["loki"],
                           '{service_name="' + SERVICE + '"} | trace_id="' + TRACE_ID + '"')
         check("trace_id structured-metadata lookup finds the log (correlation)",
               any(LOG_MARKER in v["body"] for v in meta))
-        check("trace_id is absent from Loki indexed stream labels",
-              "trace_id" not in log_record_result.get("labels", {}))
+        check("correlation IDs and payload refs are absent from Loki index labels",
+              bool(indexed) and all(not {"trace_id", "span_id", "request_id", "llm_payload_ref"}.intersection(labels)
+                                    for labels in indexed))
 
         # --- Prometheus assertions
         series = prom_query(ports["prom"], f'{{__name__="vfo78_requests_total", service_name="{SERVICE}"}}')
         check("OTLP counter promoted to Prometheus with service_name label",
-              len(series) == 1, json.dumps(series)[:200])
+              len(series) == 1)
         if series:
             labels = series[0]["metric"]
             check("forbidden datapoint labels absent (api_key/request_id)",
-                  "api_key" not in labels and "request_id" not in labels,
-                  json.dumps(labels))
+                  "api_key" not in labels and "request_id" not in labels)
             check("allowed datapoint labels present (http_route)",
                   labels.get("http_route") == "/v1/chat")
         ex = prom_query_exemplars(ports["prom"], "vfo78_requests_total")
@@ -605,15 +646,13 @@ def main():
               TRACE_ID in ex_blob)
         old_range_url = f"http://127.0.0.1:{ports['prom']}/api/v1/query_range?" + urllib.parse.urlencode({"query": '{__name__="vfo78_old_total"}', "start": now_s - 7300, "end": now_s - 7100, "step": 30})
         old_code, old_range_body = http(old_range_url)
-        if old_code != 200: raise RuntimeError(f"historical Prometheus query failed HTTP {old_code}: {old_range_body[:300]!r}")
-        old_data = json.loads(old_range_body)
-        if old_data.get("status") != "success": raise RuntimeError(f"historical Prometheus query error: {old_data!r}")
+        old_data = query_json(old_code, old_range_body, "historical Prometheus query")
         old_series = old_data.get("data", {}).get("result", [])
         check("too-old sample absent at historical timestamp range", not old_series)
 
         # --- running retention configuration echo
         code, body = http(f"http://127.0.0.1:{ports['prom']}/api/v1/status/flags")
-        flags = json.loads(body).get("data", {})
+        flags = query_json(code, body, "Prometheus runtime flags")["data"]
         check("Prometheus running with 30d retention flag",
               flags.get("storage.tsdb.retention.time") == "30d")
         loki_cfg = (base / "loki.yaml").read_text()
@@ -625,8 +664,12 @@ def main():
 
 
         failed = [n for n, ok, _ in results if not ok]
+        completed = True
         print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
         return 1 if failed else 0
+    except Exception as error:
+        check("composition completed without runtime errors", False, type(error).__name__)
+        return 2
     finally:
         for p in procs:
             try:
@@ -644,11 +687,10 @@ def main():
             dest = pathlib.Path(os.environ["KEEP_DIR"])
             dest.mkdir(parents=True, exist_ok=True)
             # Export only sanitized summary. Generated configs contain ephemeral Garage credentials.
-            summary = {"checks": [{"name": n, "passed": ok, "detail": d[:240]} for n, ok, d in results]}
+            summary = evidence_summary(completed)
             (dest / "summary.json").write_text(json.dumps(summary, indent=2))
-            print("logs kept in " + str(dest))
-        else:
-            tmp.cleanup()
+            print("sanitized summary kept in " + str(dest))
+        tmp.cleanup()
 
 
 if __name__ == "__main__":

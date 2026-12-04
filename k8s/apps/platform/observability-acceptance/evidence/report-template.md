@@ -22,14 +22,14 @@ Record OTLP transport, auth, TLS verification, route, target response and query 
 | Window | Input rate/bytes | Prometheus TSDB growth (exclude snapshots) | Loki/Garage growth | Tempo/Garage growth | CPU/RAM/iSCSI latency | Headroom | Alerts/noise |
 |---|---|---|---|---|---|---|---|
 
-Forecast against 30d metrics, 14d logs, 7d traces and 7d payloads with at least 30% headroom. State measured interval and assumptions; no monthly claim without a month of elapsed observation. Record if 200 GiB Prometheus starting size is adequate; never silently shorten retention.
+Forecast against 30d metrics, 14d logs, 7d traces and 7d payloads. Record the capacity reserve and who accepted it; 30% is a provisional planning assumption until measured rates, compaction peaks and shared TrueNAS capacity are reviewed. State measured interval and assumptions; no monthly claim without a month of elapsed observation. Record if 200 GiB Prometheus starting size is adequate; never silently shorten retention.
 
 ## Failure and recovery
 
 | Drill / dependency | Start/end UTC | Expected | Observed | Drop/gap/delay visibility | App usable? | Recovery time | Evidence |
 |---|---|---|---|---|---|---|---|
 
-Cover collector restart/queue overflow, Tailscale interruption, each backend, Garage and TrueNAS, management outage/VPS watchdog. Retain checksums and fencing evidence. Record actual backup method and restore RTO/RPO. Velero staging alone is not backup evidence.
+Cover collector restart/queue overflow, Tailscale interruption, each backend, Garage and TrueNAS, management outage/VPS watchdog. Retain checksums and fencing evidence. Distinguish retained-volume recovery from backup restore: both Garage PVCs are excluded from automatic snapshots/replication/backups. Record an actual approved backup method and measured RTO/RPO only where one exists. Velero staging alone is not backup evidence. Record irreversible Garage data loss if its retained volumes are lost; no backup recovery is promised.
 
 ## Retention and access
 
