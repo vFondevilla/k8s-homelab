@@ -45,12 +45,18 @@ class AppTelemetryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.telemetry = _load("app_telemetry", COMPONENT / "app_telemetry.py")
-        cls.exporter = _shared.EXPORTER
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        cls.exporter = InMemorySpanExporter()
         cls.handle = cls.telemetry.configure(
             "lab-canary", "9.9.9", env={"LAB_OTEL_ENABLED": "true",
-                                        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:1"})
+                                        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:1/v1/traces"})
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
         cls.handle.provider.add_span_processor(SimpleSpanProcessor(cls.exporter))
+        cls.telemetry.configure_routes(["/items/{id}", "/fixed", "/agent"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.handle.shutdown()
 
     def setUp(self):
         self.exporter.clear()
@@ -177,12 +183,12 @@ class AppTelemetryTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
-        body = exposition.generate_latest().decode()
+        body = exposition.generate_latest(self.handle.registry).decode()
         series = [line for line in body.splitlines()
                   if line.startswith("canarym_http_requests_total")]
         self.assertEqual(len(series), 1, "one bounded series regardless of query strings")
         self.assertIn('route="/fixed"', series[0])
-        openmetrics = exposition.openmetrics.generate_latest(exposition.REGISTRY).decode()
+        openmetrics = exposition.openmetrics.generate_latest(self.handle.registry).decode()
         exemplar_lines = [line for line in openmetrics.splitlines()
                           if line.startswith("canarym_http_requests_total") and "# {" in line]
         self.assertTrue(exemplar_lines, "exemplars exported in OpenMetrics")
@@ -223,6 +229,79 @@ class AppTelemetryTests(unittest.TestCase):
         span = next(s for s in self.exporter.get_finished_spans() if s.name == "llm.call")
         self.assertEqual(span.attributes["gen_ai.usage.input_tokens"], 4)
         self.assertEqual(span.attributes["gen_ai.request.model"], "mock-model")
+
+    def test_lazy_wsgi_iteration_close_and_original_exception_survive(self):
+        telemetry = self.telemetry
+        seen = []
+        error = ValueError("private error body")
+        class Body:
+            def __iter__(self):
+                seen.append(trace.get_current_span().get_span_context())
+                yield b"first"
+                raise error
+            def close(self):
+                seen.append(trace.get_current_span().get_span_context())
+                raise RuntimeError("private close error")
+        app = telemetry.TracingWSGIMiddleware(lambda env, start: Body(), "lazy")
+        response = app({"REQUEST_METHOD":"GET"}, lambda *args:None)
+        iterator=iter(response)
+        self.assertEqual(next(iterator),b"first")
+        with self.assertRaises(ValueError) as caught: next(iterator)
+        self.assertIs(caught.exception,error)
+        response.close()
+        span = next(s for s in self.exporter.get_finished_spans() if s.name == "GET unmatched")
+        self.assertEqual([x.span_id for x in seen], [span.context.span_id]*2)
+        self.assertEqual(span.events,())
+        self.assertIsNone(span.status.description)
+        self.assertEqual(span.attributes["error.type"],"ValueError")
+
+    def test_asgi_cancellation_preserves_exception_and_scrape_failure_is_inert(self):
+        telemetry=self.telemetry
+        async def handler(scope,receive,send):
+            raise asyncio.CancelledError("private cancellation body")
+        app=telemetry.TracingASGIMiddleware(handler,"cancel",route_template=lambda _:"/raw/123")
+        async def run():
+            with self.assertRaises(asyncio.CancelledError):
+                await app({"type":"http","method":"unbounded-value","headers":[]},None,None)
+        asyncio.run(run())
+        span=next(s for s in self.exporter.get_finished_spans() if s.name=="OTHER unmatched")
+        self.assertEqual(span.events,()); self.assertIsNone(span.status.description)
+        self.assertEqual(span.attributes["error.type"],"CancelledError")
+        from unittest.mock import patch
+        with patch.object(telemetry,"request_metrics",side_effect=RuntimeError("fixture")):
+            app=telemetry.TracingWSGIMiddleware(lambda e,s:[b"still works"],"bad")
+            self.assertEqual(list(app({},lambda *args:None)),[b"still works"])
+
+    def test_disable_ignores_global_provider_and_enabled_payload_flag(self):
+        fresh=_load("completely_disabled", COMPONENT/"app_telemetry.py")
+        before=set(threading.enumerate())
+        fresh.configure("disabled","0",env={})
+        capture=fresh.ToolCapture(env={"LLM_PAYLOAD_CAPTURE_ENABLED":"true"})
+        self.assertFalse(capture.enabled)
+        from unittest.mock import Mock
+        supplied=Mock()
+        with fresh.tool_execution("disabled",{"body":"private"},capture=supplied): pass
+        supplied.capture.assert_not_called()
+        self.assertIsNone(fresh.correlate_logs("disabled.logger"))
+        self.assertEqual(set(threading.enumerate()),before)
+        self.assertIs(trace.get_tracer_provider(), _shared.PROVIDER)
+
+    def test_unknown_routes_methods_and_statuses_collapse(self):
+        metrics=self.telemetry.request_metrics("cardinality")
+        for i in range(25): metrics.observe("/private/"+str(i), "method-"+str(i), 700+i, 0.1)
+        body=exposition.generate_latest(self.handle.registry).decode()
+        rows=[r for r in body.splitlines() if r.startswith("cardinality_http_requests_total{")]
+        self.assertEqual(len(rows),1)
+        self.assertIn('method="OTHER",route="unmatched",status="other"',rows[0])
+
+    def test_header_decoding_endpoint_rejection_and_resource_isolation(self):
+        self.assertEqual(self.telemetry._parse_headers("Authorization=Basic%20YWJj%3D%3D"),
+                         {"Authorization":"Basic YWJj=="})
+        with self.assertRaises(ValueError): self.telemetry._parse_headers("x=value%0d%0aevil")
+        fresh=_load("bad_endpoint",COMPONENT/"app_telemetry.py")
+        self.assertFalse(fresh.configure("bad","0",enabled=True,env={
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT":"https://user:pass@127.0.0.1/v1/traces"}).enabled)
+        self.assertEqual(set(self.handle.identity), {"service.name","service.version","deployment.environment.name"})
 
 
 if __name__ == "__main__":

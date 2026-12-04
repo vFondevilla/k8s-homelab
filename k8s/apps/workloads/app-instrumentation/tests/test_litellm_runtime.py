@@ -141,7 +141,9 @@ class LiteLLMRuntimeContractTests(unittest.TestCase):
         self.telemetry = _load("app_telemetry_runtime", COMPONENT / "app_telemetry.py")
         handle = self.telemetry.configure("harness-app", "0.0-test")
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        handle.provider.add_span_processor(SimpleSpanProcessor(self.exporter))
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        self.local_exporter = InMemorySpanExporter()
+        handle.provider.add_span_processor(SimpleSpanProcessor(self.local_exporter))
         self.adapter = _load("llm_payload_capture_runtime", ADAPTER_PATH)
         self.callback = self.adapter.LiteLLMPayloadCapture(
             self.adapter.CaptureConfig(env=dict(os.environ)))
@@ -165,6 +167,7 @@ class LiteLLMRuntimeContractTests(unittest.TestCase):
             MockProvider.fail_once = False
 
     def tearDown(self):
+        self.telemetry.current_handle().shutdown()
         self.callback.core.drain(5)
         self.capture.core.drain(5)
         litellm.callbacks = []
@@ -193,8 +196,11 @@ class LiteLLMRuntimeContractTests(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"expected {count} captures, got {len(self.captures)}")
 
+    def _finished(self):
+        return self.exporter.get_finished_spans() + self.local_exporter.get_finished_spans()
+
     def _spans(self):
-        return {s.name: s for s in self.exporter.get_finished_spans()}
+        return {s.name: s for s in self._finished()}
 
     def test_sync_turn_connected_trace_with_tool_payloads(self):
         import canary_harness
@@ -214,7 +220,7 @@ class LiteLLMRuntimeContractTests(unittest.TestCase):
         # The pinned LiteLLM logging callback runs off the caller thread, so
         # the VFO-73 adapter records the reference on its documented fallback
         # span parented to the llm.call span (metadata traceparent contract).
-        capture_span = next(s for s in self.exporter.get_finished_spans()
+        capture_span = next(s for s in self._finished()
                             if s.name == "llm.payload.capture")
         self.assertEqual(capture_span.parent.span_id, llm.context.span_id)
         self.assertIn("llm.payload.ref", capture_span.attributes)
@@ -229,7 +235,7 @@ class LiteLLMRuntimeContractTests(unittest.TestCase):
         llm_payload = next(p for p in payloads if "messages" in p["request"])
         self.assertEqual(llm_payload["correlation"]["span_id"],
                          format(llm.context.span_id, "016x"))
-        dumped = json.dumps([dict(s.attributes) for s in self.exporter.get_finished_spans()])
+        dumped = json.dumps([dict(s.attributes) for s in self._finished()])
         self.assertNotIn("ordinary prompt", dumped)
         self.assertNotIn("tool-result-ordinary", dumped)
 
@@ -271,7 +277,7 @@ class LiteLLMRuntimeContractTests(unittest.TestCase):
         self._wait_captures(1)
         failure = next(p for _, p in self.captures if p["status"] == "failure")
         self.assertNotIn("message", failure["error"])
-        dumped = json.dumps([dict(s.attributes) for s in self.exporter.get_finished_spans()])
+        dumped = json.dumps([dict(s.attributes) for s in self._finished()])
         self.assertNotIn("sk-leakleakleakleak123", dumped)
         self.assertNotIn("sk-leakleakleakleak123", json.dumps(self.captures))
 

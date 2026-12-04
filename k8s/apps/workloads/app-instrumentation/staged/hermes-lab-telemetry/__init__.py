@@ -1,42 +1,22 @@
-"""lab-telemetry: opt-in OpenTelemetry + payload capture for the Hermes agent (VFO-74).
+"""Opt-in Hermes telemetry using supported middleware, observers and unload.
 
-Verified against hermes-agent @ 17c691fd7b95c605639c41a37aeb86be576ac7a5 using the
-supported plugin surface only (no core edits):
-
-- ``llm_request`` middleware starts one ``llm.call`` span per provider API
-  request and injects W3C ``traceparent``/``tracestate`` into ``extra_headers``
-  so an upstream LiteLLM proxy joins the same trace.
-- ``post_api_request`` ends that span with client-observed duration, TTFB,
-  finish reason and token usage (never prompt/response content).
-- ``api_request_error`` ends it with ``error.type`` and status code only —
-  provider error messages can embed request bodies and are never stored.
-- ``post_tool_call`` (the core's every-tool terminal observer) creates the
-  ``tool.execute`` child span with the core's own status/error_type/duration
-  and submits full redacted arguments/results through the VFO-73
-  ``CaptureCore`` (opaque ``llm.payload.ref`` on the span; content never
-  enters span attributes or logs).
-- ``on_session_end`` closes the per-turn root span.
-
-Everything is bounded and fail-open: a telemetry error can never change tool
-results or agent behavior, and no callback blocks on network I/O. Disabled
-unless ``LAB_OTEL_ENABLED=true``.
-
-Deployment composes two reviewed files by path (no vendored copies):
-``LAB_APP_TELEMETRY_PATH`` -> ``app_telemetry.py`` (this repo) and
-``LLM_PAYLOAD_ADAPTER_PATH`` -> ``llm_payload_capture.py`` (VFO-73 PR).
+Profile configuration comes from ctx; scoped credentials are snapshotted once
+at registration. No core edits, process environment mutation or global SDK.
 """
-
 from __future__ import annotations
 
 import atexit
+import functools
 import importlib.util
+import ipaddress
 import logging
-import os
+import math
+import re
 import threading
 import time
 from collections import OrderedDict
-
-logger = logging.getLogger("lab_telemetry")
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 _MAX_TURNS = 64
 _MAX_LLM_SPANS = 256
@@ -44,301 +24,375 @@ _TURN_TTL_SECONDS = 300.0
 _LLM_TTL_SECONDS = 300.0
 
 
-def _load_module(name: str, path: str):
+def _load_module(name, path, *, core_only=False):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    if core_only:
+        module.CORE_ONLY = True
     spec.loader.exec_module(module)
     return module
 
 
-class _Hub:
-    """Bounded span bookkeeping keyed by Hermes call ids."""
+def _token(value, default="unknown"):
+    return value if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9._:/-]{1,128}", value) else default
 
-    def __init__(self, telemetry, adapter, core):
-        self.telemetry = telemetry
-        self.adapter = adapter
-        self.core = core
+
+def _seconds(value):
+    value = float(value or 0)
+    return max(0.0, min(value, 86400.0)) if math.isfinite(value) else 0.0
+
+
+def _observer(callback):
+    @functools.wraps(callback)
+    def safe(self, *args, **kwargs):
+        if self.stopping.is_set():
+            return None
         try:
-            self.metrics = telemetry.request_metrics("hermes_agent")
+            return callback(self, *args, **kwargs)
         except Exception:
-            self.metrics = None
-        self.lock = threading.Lock()
-        self.turns: OrderedDict = OrderedDict()
-        self.llm_spans: OrderedDict = OrderedDict()
+            # Never log hook payloads, exception text or alter an agent result.
+            self.failures.inc()
+            return None
+    return safe
 
-    # -- bounded registries ----------------------------------------------------
 
-    def _turn_span(self, session_id: str, turn_id: str):
-        key = (session_id, turn_id)
-        now = time.monotonic()
+class _PayloadMetrics:
+    def __init__(self, core):
+        self.core = core
+
+    def collect(self):
+        from prometheus_client.core import CounterMetricFamily
+        metric = CounterMetricFamily("hermes_tool_payload_capture", "Tool capture outcomes", labels=["outcome"])
+        with self.core._lock:
+            counts = dict(self.core.counters)
+        for name, count in counts.items():
+            metric.add_metric([name], count)
+        yield metric
+
+
+class _Hub:
+    def __init__(self, telemetry, adapter, core):
+        from prometheus_client import Counter, Histogram
+        self.telemetry, self.adapter, self.core = telemetry, adapter, core
+        self.handle = telemetry.current_handle()
+        self.operations = Counter("hermes_agent_operations_total", "Observed agent operations",
+            ["operation", "outcome"], registry=self.handle.registry)
+        self.duration = Histogram("hermes_agent_operation_duration_seconds", "Observed operation duration",
+            ["operation"], buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300),
+            registry=self.handle.registry)
+        self.failures = Counter("hermes_telemetry_observer_failures_total", "Failed telemetry callbacks",
+                                registry=self.handle.registry)
+        if core is not None:
+            self.handle.registry.register(_PayloadMetrics(core))
+        self.lock = threading.RLock()
+        self.turns, self.llm_spans = OrderedDict(), OrderedDict()
+        self.stopping = threading.Event()
+        self.sweeper = self.httpd = self.http_thread = None
+        # Unique instance logger, removed on unload; no root-handler changes.
+        self.logger = logging.getLogger("lab_telemetry." + str(id(self)))
+        self.logger.setLevel(logging.INFO)
+        self.logger.propagate = False
+        self.log_handler = telemetry.correlate_logs(self.logger.name)
+
+    def start(self, metrics_host, metrics_port):
+        from agent.memory_provider import spawn_context_thread
+        from wsgiref.simple_server import make_server, WSGIRequestHandler
+        if not ipaddress.ip_address(metrics_host).is_loopback:
+            raise ValueError("metrics must bind loopback; the host collector owns remote forwarding")
+        class QuietHandler(WSGIRequestHandler):
+            def log_message(self, *_):
+                pass
+        app = self.telemetry.metrics_wsgi_app()
+        def metrics_app(environ, start_response):
+            if environ.get("PATH_INFO") != "/metrics" or environ.get("REQUEST_METHOD") != "GET":
+                start_response("404 Not Found", [("Content-Length", "0")])
+                return []
+            return app(environ, start_response)
+        self.httpd = make_server(metrics_host, int(metrics_port), metrics_app, handler_class=QuietHandler)
+        self.httpd.timeout = 0.2
+        # Bound accepted connections too: a local incomplete request cannot pin
+        # the only scrape worker indefinitely or prevent unload.
+        self.httpd.socket.settimeout(0.2)
+        original_get_request = self.httpd.get_request
+        def get_request():
+            sock, address = original_get_request()
+            sock.settimeout(1.0)
+            return sock, address
+        self.httpd.get_request = get_request
+        def serve():
+            while not self.stopping.is_set():
+                self.httpd.handle_request()
+        self.http_thread = spawn_context_thread(serve, name="lab-telemetry-metrics")
+        self.http_thread.start()
+        self.sweeper = spawn_context_thread(self._sweep, name="lab-telemetry-expiry")
+        self.sweeper.start()
+
+    def _sweep(self):
+        while not self.stopping.wait(1.0):
+            self.expire()
+
+    def expire(self):
+        with self.lock:
+            now = time.monotonic()
+            for key, entry in list(self.turns.items()):
+                if now - entry["touched"] >= _TURN_TTL_SECONDS:
+                    self._close_turn(key, "expired")
+            for key, entry in list(self.llm_spans.items()):
+                if now - entry["touched"] >= _LLM_TTL_SECONDS:
+                    self._end(entry["span"], "expired")
+                    self.llm_spans.pop(key)
+
+    @staticmethod
+    def _end(span, reason=None):
+        if span.is_recording():
+            if reason:
+                span.set_attribute("lab.telemetry.completion", reason)
+            span.end()
+
+    def _event(self, event, span):
+        from opentelemetry.trace import use_span
+        with use_span(span, record_exception=False, set_status_on_exception=False):
+            self.logger.info("", extra={"telemetry_event": event})
+
+    def _turn(self, key):
         with self.lock:
             entry = self.turns.get(key)
             if entry is not None:
-                self.turns[key] = (entry[0], now)
+                entry["touched"] = time.monotonic()
                 self.turns.move_to_end(key)
-                return entry[0]
-            # A different Hermes turn in the same session is the real
-            # completion boundary for the preceding turn (tool requests within
-            # one turn share turn_id). Expired spans still retain parent ids.
-            completed = [old_key for old_key in self.turns
-                         if old_key[0] == session_id and old_key[1] != turn_id]
-            for old_key in completed:
-                old_span, _ = self.turns.pop(old_key)
-                self._end_quietly(old_span)
-            while self.turns and (len(self.turns) >= _MAX_TURNS
-                                  or now - next(iter(self.turns.values()))[1] > _TURN_TTL_SECONDS):
-                _, (span, _) = self.turns.popitem(last=False)
-                self._end_quietly(span)
-            # Expire idle request contexts by span completion/arrival time, not
-            # span start time. Ended SpanContext remains usable for later tools.
-            for request_id, (span, touched) in list(self.llm_spans.items()):
-                if now - touched > _LLM_TTL_SECONDS:
-                    self.llm_spans.pop(request_id, None)
-                    self._end_quietly(span)
-            span = self.telemetry.current_handle().tracer.start_span(
-                "hermes.turn", attributes={"hermes.turn_id": turn_id,
-                                           "hermes.session_id": session_id})
-            self.turns[key] = (span, now)
+                return entry["span"]
+            while len(self.turns) >= _MAX_TURNS:
+                self._close_turn(next(iter(self.turns)), "evicted")
+            # A turn root must not accidentally inherit another profile's span.
+            from opentelemetry.context import Context
+            span = self.handle.tracer.start_span("hermes.turn", context=Context())
+            self.turns[key] = {"span": span, "touched": time.monotonic(), "started": time.monotonic()}
             return span
 
-    def _put_llm(self, api_request_id: str, span) -> None:
-        with self.lock:
-            self.llm_spans[api_request_id] = (span, time.monotonic())
-            while len(self.llm_spans) > _MAX_LLM_SPANS:
-                _, (evicted, _) = self.llm_spans.popitem(last=False)
-                self._end_quietly(evicted)
+    def _close_turn(self, key, reason):
+        entry = self.turns.pop(key, None)
+        if entry is None:
+            return
+        for rid, request in list(self.llm_spans.items()):
+            if request["turn"] == key:
+                self._end(request["span"], reason)
+                self.llm_spans.pop(rid)
+        span = entry["span"]
+        self._observe("turn", "completed" if reason == "completed" else "abandoned", time.monotonic() - entry["started"], span)
+        self._event("turn_completed", span)
+        self._end(span, reason)
 
-    def _pop_llm(self, api_request_id: str):
-        # Hermes emits post_api_request before it executes the returned tool
-        # calls. Keep the ended span's context until the bounded TTL/eviction
-        # so those later tool spans retain their real request parent.
-        with self.lock:
-            entry = self.llm_spans.get(api_request_id)
-            if entry is None:
-                return None
-            self.llm_spans[api_request_id] = (entry[0], time.monotonic())
-            self.llm_spans.move_to_end(api_request_id)
-            return entry[0]
-
-    def _llm_context(self, api_request_id: str | None):
-        if not api_request_id:
-            return None
-        span = self._pop_llm(api_request_id)
-        if span is None:
-            return None
-        from opentelemetry.trace import set_span_in_context
-        return set_span_in_context(span)
-
-    @staticmethod
-    def _end_quietly(span) -> None:
-        try:
-            if span.is_recording():
-                span.end()
-        except Exception:
-            pass
-
-    # -- middleware / hooks ------------------------------------------------------
-
+    @_observer
     def llm_request_middleware(self, request=None, *, api_request_id=None, turn_id=None,
                                session_id="", model=None, provider=None, api_mode=None,
-                               api_call_count=0, **_kwargs):
-        try:
-            if request is None or not api_request_id:
-                return None
-            parent = self._turn_span(session_id, turn_id or api_request_id)
-            from opentelemetry.trace import set_span_in_context
-            context = set_span_in_context(parent)
-            span = self.telemetry.current_handle().tracer.start_span(
-                "llm.call", context=context,
-                attributes={"gen_ai.operation.name": "chat",
-                            "gen_ai.request.model": model or "unknown",
-                            "gen_ai.provider.name": provider or "unknown",
-                            "hermes.api_mode": api_mode or "",
-                            "hermes.api_call_count": int(api_call_count or 0)})
-            self._put_llm(api_request_id, span)
-            from opentelemetry.propagate import inject
-            headers = dict(request.get("extra_headers") or {})
-            inject(headers, context=set_span_in_context(span))
-            updated = dict(request)
-            updated["extra_headers"] = headers
-            return {"request": updated, "source": "lab-telemetry"}
-        except Exception:
-            logger.debug("lab-telemetry llm_request middleware failed", exc_info=False)
+                               api_call_count=0, **_):
+        if not isinstance(request, dict) or not api_request_id:
             return None
-
-    def on_post_api_request(self, *, api_request_id=None, api_duration=None,
-                            first_chunk_at=None, started_at=None, finish_reason=None,
-                            usage=None, response_model=None, **_kwargs):
-        span = self._pop_llm(api_request_id)
-        if span is None:
-            return
-        try:
-            if api_duration is not None:
-                span.set_attribute("llm.api.duration_seconds", float(api_duration))
-            if first_chunk_at is not None and started_at is not None:
-                span.set_attribute("llm.api.ttfb_seconds", float(first_chunk_at) - float(started_at))
-            if finish_reason:
-                span.set_attribute("gen_ai.response.finish_reason", str(finish_reason))
-            if response_model:
-                span.set_attribute("gen_ai.response.model", str(response_model))
-            for attribute, key in (("gen_ai.usage.input_tokens", "prompt_tokens"),
-                                   ("gen_ai.usage.output_tokens", "completion_tokens"),
-                                   ("gen_ai.usage.cache_read_tokens", "cache_read_tokens")):
-                value = (usage or {}).get(key)
-                if isinstance(value, int):
-                    span.set_attribute(attribute, value)
-        finally:
-            self._observe("llm", 200, api_duration, span)
-            self._end_quietly(span)
-
-    def on_api_request_error(self, *, api_request_id=None, status_code=None, error=None,
-                             retryable=None, **_kwargs):
-        span = self._pop_llm(api_request_id)
-        if span is None:
-            return
-        try:
-            # error["message"] may embed request content: type name only.
-            span.set_attribute("error.type", str((error or {}).get("type") or "unknown"))
-            if status_code:
-                span.set_attribute("http.response.status_code", int(status_code))
-            if retryable is not None:
-                span.set_attribute("llm.api.retryable", bool(retryable))
-            from opentelemetry.trace import Status, StatusCode
-            span.set_status(Status(StatusCode.ERROR, "api_error"))
-        finally:
-            self._observe("llm", status_code or 500, None, span)
-            self._end_quietly(span)
-
-    def on_post_tool_call(self, *, tool_name=None, args=None, result=None,
-                          tool_call_id=None, api_request_id=None, turn_id=None,
-                          session_id="", duration_ms=0, status=None,
-                          error_type=None, **_kwargs):
-        try:
-            from opentelemetry.trace import set_span_in_context
-            tracer = self.telemetry.current_handle().tracer
-            context = self._llm_context(api_request_id)
-            parent_kind = "llm_call" if context is not None else "turn"
-            if context is None:
-                parent = self._turn_span(session_id, turn_id or "unknown")
-                context = set_span_in_context(parent)
-            duration_s = max(0.0, float(duration_ms or 0)) / 1000.0
-            start_time_ns = time.time_ns() - int(duration_s * 1e9)
-            span = tracer.start_span(
-                f"tool.execute {tool_name}", context=context, start_time=start_time_ns,
-                attributes={"tool.name": str(tool_name),
-                            "tool.status": str(status or "ok"),
-                            "lab.telemetry.parent": parent_kind})
-            if error_type:
-                span.set_attribute("error.type", str(error_type))
-            ctx = span.get_span_context()
-            self._observe("tool", 500 if error_type else 200,
-                          max(0.0, float(duration_ms or 0)) / 1000.0, span)
-            payload = self._tool_payload(
-                tool_name=tool_name, args=args, result=result, error_type=error_type,
-                tool_call_id=tool_call_id, span=span, span_ctx=ctx)
-            self._end_quietly(span)
-        except Exception:
-            logger.debug("lab-telemetry post_tool_call failed", exc_info=False)
-
-    def _observe(self, route, status, seconds, span):
-        if self.metrics is None:
-            return
-        try:
-            context = span.get_span_context()
-            self.metrics.observe(route, "POST", int(status), max(0.0, float(seconds or 0)),
-                format(context.trace_id, "032x") if context.is_valid else None)
-        except Exception:
-            pass
-
-    def _tool_payload(self, *, tool_name, args, result, error_type, tool_call_id, span, span_ctx):
-        if self.core is None or self.adapter is None:
-            return None
-        adapter = self.adapter
-        payload = {
-            "schema_version": adapter.SCHEMA_VERSION,
-            "payload_id": adapter.uuid.uuid4().hex,
-            "captured_at": self.telemetry.datetime.now(self.telemetry.timezone.utc).isoformat(
-                timespec="seconds"),
-            "source": self.core.config.service_identity,
-            "correlation": {
-                "trace_id": format(span_ctx.trace_id, "032x"),
-                "span_id": format(span_ctx.span_id, "016x"),
-                "request_id": None,
-                "litellm_call_id": None,
-                "tool_call_ids": [str(tool_call_id)] if tool_call_id else [],
-            },
-            "request": {"tool": str(tool_name), "arguments": args},
-            "response": {"result": result},
-            # The core's own error_type is already a type name; messages never
-            # reach this payload.
-            "error": None if error_type is None else {"type": str(error_type)},
-            "status": "failure" if error_type else "success",
-            "_span": span,
-        }
-        self.core.submit_async(payload)
-        return payload
-
-    def on_session_end(self, *, session_id=None, **_kwargs):
+        from opentelemetry.trace import set_span_in_context, SpanKind
+        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
         with self.lock:
-            stale = [key for key in self.turns if not session_id or key[0] == session_id]
-            evicted = [self.turns.pop(key) for key in stale]
-        for span, _ in evicted:
-            self._end_quietly(span)
+            key = (session_id, turn_id or api_request_id)
+            parent = self._turn(key)
+            old = self.llm_spans.pop(api_request_id, None)
+            if old:
+                self._end(old["span"], "replaced")
+            while len(self.llm_spans) >= _MAX_LLM_SPANS:
+                _, evicted = self.llm_spans.popitem(last=False)
+                self._end(evicted["span"], "evicted")
+            span = self.handle.tracer.start_span("llm.call", context=set_span_in_context(parent),
+                kind=SpanKind.CLIENT, attributes={"gen_ai.operation.name": "chat",
+                    "gen_ai.request.model": _token(model), "gen_ai.provider.name": _token(provider),
+                    "hermes.api_mode": _token(api_mode)})
+            self.llm_spans[api_request_id] = {"span": span, "turn": key, "touched": time.monotonic(),
+                                            "started": time.monotonic()}
+            # Replace existing context case-insensitively; never propagate baggage.
+            headers = {k: v for k, v in (request.get("extra_headers") or {}).items()
+                       if k.lower() not in {"traceparent", "tracestate", "baggage"}}
+            TraceContextTextMapPropagator().inject(headers, context=set_span_in_context(span))
+            return {"request": dict(request, extra_headers=headers), "source": "lab-telemetry"}
 
-    def shutdown(self) -> None:
-        self.on_session_end()
+    def _complete_llm(self, request_id, error=None, status_code=None, api_duration=None,
+                      first_chunk_at=None, started_at=None, finish_reason=None, usage=None, response_model=None):
+        from opentelemetry.trace import Status, StatusCode
         with self.lock:
-            spans = [span for span, _ in self.llm_spans.values()]
-            self.llm_spans.clear()
-        for span in spans:
-            self._end_quietly(span)
-        if self.core is not None:
+            entry = self.llm_spans.get(request_id)
+            if entry is None or not entry["span"].is_recording():
+                return
+            span = entry["span"]
             try:
-                self.core.drain(timeout=2.0)
-            except BaseException:
-                pass
+                if error is not None:
+                    span.set_attribute("error.type", _token(error.get("type")))
+                    span.set_status(Status(StatusCode.ERROR))
+                if response_model:
+                    span.set_attribute("gen_ai.response.model", _token(response_model))
+                if finish_reason:
+                    span.set_attribute("gen_ai.response.finish_reason", _token(finish_reason))
+                duration = _seconds(api_duration) if api_duration is not None else time.monotonic() - entry["started"]
+                span.set_attribute("llm.api.duration_seconds", duration)
+                if first_chunk_at is not None and started_at is not None:
+                    span.set_attribute("llm.api.ttfb_seconds", _seconds(float(first_chunk_at) - float(started_at)))
+                self.telemetry.record_llm_usage(span, usage if isinstance(usage, dict) else None)
+                if status_code is not None and 100 <= int(status_code) <= 599:
+                    span.set_attribute("http.response.status_code", int(status_code))
+                self._observe("llm", "error" if error is not None else "ok", duration, span)
+                self._event("llm_completed", span)
+            finally:
+                entry["touched"] = time.monotonic()
+                # Preserve ended context until turn completion: Hermes dispatches
+                # tool calls AFTER this observer.
+                self._end(span)
+
+    @_observer
+    def on_post_api_request(self, *, api_request_id=None, api_duration=None, first_chunk_at=None,
+                            started_at=None, finish_reason=None, usage=None, response_model=None, **_):
+        self._complete_llm(api_request_id, api_duration=api_duration, first_chunk_at=first_chunk_at,
+            started_at=started_at, finish_reason=finish_reason, usage=usage, response_model=response_model)
+
+    @_observer
+    def on_api_request_error(self, *, api_request_id=None, status_code=None, error=None, **_):
+        self._complete_llm(api_request_id, error=error or {}, status_code=status_code)
+
+    @_observer
+    def on_post_tool_call(self, *, tool_name=None, args=None, result=None, tool_call_id=None,
+                          api_request_id=None, turn_id=None, session_id="", duration_ms=0,
+                          status=None, error_type=None, **_):
+        from opentelemetry.trace import set_span_in_context, Status, StatusCode
+        with self.lock:
+            entry = self.llm_spans.get(api_request_id)
+            key = (session_id, turn_id or "unknown")
+            parent = entry["span"] if entry and entry["turn"] == key else self._turn(key)
+            duration = _seconds(float(duration_ms or 0) / 1000)
+            end = time.time_ns()
+            name = _token(tool_name)
+            outcome = status if status in {"ok", "error", "blocked", "cancelled"} else "unknown"
+            failed = bool(error_type) or outcome != "ok"
+            span = self.handle.tracer.start_span("tool.execute " + name, context=set_span_in_context(parent),
+                start_time=end - int(duration * 1e9), attributes={"tool.name": name, "tool.status": outcome})
+            try:
+                if failed:
+                    span.set_status(Status(StatusCode.ERROR))
+                    span.set_attribute("error.type", _token(error_type, "tool_error"))
+                self._observe("tool", outcome, duration, span)
+                self._event("tool_completed", span)
+                self._tool_payload(name, args, result, _token(error_type, "tool_error") if failed else None,
+                                   tool_call_id, span)
+            finally:
+                span.end(end_time=end)
+
+    def _tool_payload(self, name, args, result, error_type, call_id, span):
+        if self.core is None or self.core._uploader is None:
+            span.set_attribute("llm.payload.status", "disabled")
+            return
+        context = span.get_span_context()
+        payload = {"schema_version": self.adapter.SCHEMA_VERSION, "payload_id": self.adapter.uuid.uuid4().hex,
+            "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "source": self.core.config.service_identity,
+            "correlation": {"trace_id": format(context.trace_id, "032x"), "span_id": format(context.span_id, "016x"),
+                "request_id": None, "litellm_call_id": None, "tool_call_ids": [str(call_id)] if call_id else []},
+            "request": {"tool": name, "arguments": args}, "response": {"result": result},
+            "error": {"type": error_type} if error_type else None,
+            "status": "failure" if error_type else "success", "_span": span}
+        try:
+            self.core.submit_async(payload)
+        except BaseException:
+            self.failures.inc()
+            span.set_attribute("llm.payload.status", "failed")
+
+    def _observe(self, operation, outcome, seconds, span):
+        exemplar = {"trace_id": format(span.get_span_context().trace_id, "032x")}
+        self.operations.labels(operation, outcome).inc(exemplar=exemplar)
+        self.duration.labels(operation).observe(_seconds(seconds), exemplar=exemplar)
+
+    @_observer
+    def on_post_llm_call(self, *, session_id=None, turn_id=None, **_):
+        with self.lock:
+            self._close_turn((session_id, turn_id), "completed")
+
+    @_observer
+    def on_session_end(self, *, session_id=None, **_):
+        with self.lock:
+            for key in list(self.turns):
+                if session_id == key[0]:
+                    self._close_turn(key, "session_ended")
+
+    def shutdown(self):
+        if self.stopping.is_set():
+            return
+        self.stopping.set()
+        for worker in (self.sweeper, self.http_thread):
+            if worker:
+                worker.join(timeout=1.5)
+        if self.httpd:
+            self.httpd.server_close()
+        with self.lock:
+            for key in list(self.turns):
+                self._close_turn(key, "unloaded")
+            self.llm_spans.clear()
+        if self.core:
+            self.core.drain(timeout=2.0)
+            atexit.unregister(self.core.drain)
+        self.handle.shutdown()
+        self.logger.removeHandler(self.log_handler)
+        if self.log_handler:
+            self.log_handler.close()
 
 
-_hub: _Hub | None = None
+_hub = None
 
 
-def register(ctx) -> None:
+def register(ctx):
     global _hub
-    if not str(os.environ.get("LAB_OTEL_ENABLED", "")).lower() in ("1", "true", "yes", "on"):
+    if ctx.get_config("enabled", False) is not True:
         return
-    telemetry_path = os.environ.get("LAB_APP_TELEMETRY_PATH", "")
-    adapter_path = os.environ.get("LLM_PAYLOAD_ADAPTER_PATH", "")
-    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-    from urllib.parse import urlparse
-    parsed = urlparse(endpoint)
-    if parsed.scheme != "https" or parsed.path != "/v1/traces" or not parsed.hostname:
-        logger.error("event=lab_telemetry outcome=disabled reason=invalid_remote_otlp_endpoint")
-        return
-    if os.environ.get("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf") != "http/protobuf":
-        logger.error("event=lab_telemetry outcome=disabled reason=invalid_remote_otlp_protocol")
-        return
-    telemetry = _load_module("app_telemetry", telemetry_path)
-    handle = telemetry.configure(
-        service_name=os.environ.get("LAB_OTEL_SERVICE_NAME", "hermes-agent"),
-        service_version=os.environ.get("LAB_OTEL_SERVICE_VERSION", "unknown"))
-    if not handle.enabled:
-        return
-    adapter = None
-    core = None
+    from agent.secret_scope import get_secret
+    telemetry = None
+    hub = None
     try:
-        adapter = _load_module("llm_payload_capture", adapter_path)
-        core = adapter._build_core(adapter.CaptureConfig())
+        endpoint = ctx.get_config("traces.endpoint", "")
+        parsed = urlsplit(endpoint)
+        if parsed.scheme != "https" or parsed.path != "/v1/traces" or not parsed.hostname:
+            raise ValueError("remote OTLP requires HTTPS")
+        env = {"LAB_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": endpoint,
+               "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
+               "OTEL_EXPORTER_OTLP_TRACES_HEADERS": get_secret(ctx.get_config("traces.headers_secret", "LAB_OTEL_TRACES_HEADERS"), ""),
+               "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT": str(ctx.get_config("traces.timeout_seconds", 10))}
+        if not env["OTEL_EXPORTER_OTLP_TRACES_HEADERS"]:
+            raise ValueError("remote OTLP credentials required")
+        ca = ctx.get_config("traces.ca_file", "")
+        if ca:
+            env["OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE"] = ca
+        telemetry = _load_module("lab_app_telemetry", ctx.get_config("telemetry_path", ""))
+        handle = telemetry.configure("hermes-agent", ctx.get_config("service_version", "unknown"), env=env)
+        if not handle.enabled:
+            return
+        adapter = core = None
+        if ctx.get_config("payload.enabled", False) is True:
+            # Explicit profile snapshot: the adapter's workers need no later
+            # access to Hermes scope, settings or process environment.
+            penv = {"LLM_PAYLOAD_CAPTURE_ENABLED": "true", "LLM_PAYLOAD_SERVICE_NAMESPACE": "hermes-agent",
+                    "LLM_PAYLOAD_SERVICE_VERSION": handle.identity["service.version"]}
+            for setting, variable, default in (
+                ("endpoint", "S3_ENDPOINT", ""), ("bucket", "S3_BUCKET", "llm-payloads"),
+                ("region", "S3_REGION", "us-east-1"), ("max_bytes", "MAX_BYTES", 8388608),
+                ("retry_age_seconds", "RETRY_MAX_AGE_SECONDS", 300)):
+                penv["LLM_PAYLOAD_" + variable] = str(ctx.get_config("payload." + setting, default))
+            for key in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY"):
+                penv["LLM_PAYLOAD_S3_" + key] = get_secret(ctx.get_config("payload." + key.lower() + "_secret", "LLM_PAYLOAD_S3_" + key), "")
+            adapter = _load_module("lab_payload_capture", ctx.get_config("payload_adapter_path", ""), core_only=True)
+            core = adapter._build_core(adapter.CaptureConfig(env=penv))
+        hub = _Hub(telemetry, adapter, core)
+        # Acquire cleanup before workers and hooks so partial load also tears down.
+        ctx.on_unload(hub.shutdown)
+        hub.start(ctx.get_config("metrics.host", "127.0.0.1"), ctx.get_config("metrics.port", 9465))
+        ctx.register_middleware("llm_request", hub.llm_request_middleware)
+        for name in ("post_api_request", "api_request_error", "post_tool_call", "post_llm_call", "session_end"):
+            hook = "on_session_end" if name == "session_end" else name
+            ctx.register_hook(hook, getattr(hub, "on_" + name))
+        _hub = hub
     except Exception:
-        logger.error("event=lab_telemetry outcome=payload_capture_disabled")
-    _hub = _Hub(telemetry, adapter, core)
-    ctx.register_middleware("llm_request", _hub.llm_request_middleware)
-    ctx.register_hook("post_api_request", _hub.on_post_api_request)
-    ctx.register_hook("api_request_error", _hub.on_api_request_error)
-    ctx.register_hook("post_tool_call", _hub.on_post_tool_call)
-    ctx.register_hook("on_session_end", _hub.on_session_end)
-    # General Hermes plugins have no shutdown hook; process exit is the
-    # supported lifecycle boundary. drain() itself is deadline bounded.
-    atexit.register(_hub.shutdown)
-    telemetry.correlate_logs("lab_telemetry")
-    logger.info("event=lab_telemetry outcome=registered payload_capture=%s",
-                "enabled" if (core and core._uploader) else "disabled")
+        if hub:
+            hub.shutdown()
+        elif telemetry:
+            telemetry.current_handle().shutdown()
+        # Generic failure only; neither config values nor exceptions can leak.
+        logging.getLogger("lab_telemetry").warning("event=telemetry outcome=disabled")
