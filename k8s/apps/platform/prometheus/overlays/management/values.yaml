@@ -59,11 +59,18 @@ prometheus:
       selector:
         k8s-app: kube-dns
 alertmanager:
-  config:
-    global:
-      resolve_timeout: 5m
-      slack_api_url: https://hooks.slack.com/services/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
-    route:
-      group_by:
-        - job
-      group_wait: 30s
+  alertmanagerSpec:
+    # VFO-76 composes the complete Alertmanager configuration in exactly one
+    # secret-backed config (staged/alertmanager-secret-bootstrap). The
+    # ExternalSecret renders this Secret from 1Password through ESO; it must
+    # be Ready before this values change is ever synced (same switch staged
+    # by PR39/VFO-63; Slack replacement and revocation of the previously
+    # committed webhook remain live gates and are not performed by source).
+    configSecret: alertmanager-slack-config
+    useExistingSecret: true
+    secrets:
+      # PR44/VFO-77 heartbeat bearer token. The Operator mounts the Secret
+      # read-only at /etc/alertmanager/secrets/vps-watchdog-heartbeat/token,
+      # which is the credentials_file referenced by the vps-watchdog
+      # webhook receiver. Provisioned by the staged ExternalSecret.
+      - name: vps-watchdog-heartbeat
