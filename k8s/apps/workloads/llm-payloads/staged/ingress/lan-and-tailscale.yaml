@@ -1,0 +1,47 @@
+# GATED — keep unregistered until the user chooses the reader access mode.
+# The Tailscale Ingress follows the verified 1.102.2 namespace-derived TLS
+# hostname; its tag ownership and ACL still require the tailnet access gate.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-payload-reader-lan
+  namespace: llm-payloads
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: cilium
+  tls:
+    - hosts:
+        - llm-payloads.apps.fondevilla.io
+      secretName: llm-payload-reader-lan-tls
+  rules:
+    - host: llm-payloads.apps.fondevilla.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-payload-reader
+                port:
+                  name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-payload-reader-tailscale
+  namespace: llm-payloads
+  annotations:
+    tailscale.com/tags: tag:llm-payload-reader
+spec:
+  ingressClassName: tailscale
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-payload-reader
+                port:
+                  name: http

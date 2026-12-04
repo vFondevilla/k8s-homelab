@@ -1,0 +1,108 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-payload-reader
+  namespace: llm-payloads
+  annotations:
+    configmap.reloader.stakater.com/auto: "true"
+  labels:
+    app.kubernetes.io/name: llm-payload-reader
+    app.kubernetes.io/component: payload-reader
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llm-payload-reader
+      app.kubernetes.io/component: payload-reader
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llm-payload-reader
+        app.kubernetes.io/component: payload-reader
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: reader
+          image: python:3.13.2-slim-bookworm
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -I
+            - /app/payload_reader.py
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PAYLOAD_READER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: llm-payload-reader-auth
+                  key: token
+            - name: S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: garage-key-payloads-reader
+                  key: accessKeyId
+            - name: S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-key-payloads-reader
+                  key: secretAccessKey
+          envFrom:
+            - configMapRef:
+                name: llm-payload-reader-config
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 12
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: code
+              mountPath: /app/payload_reader.py
+              subPath: payload_reader.py
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: code
+          configMap:
+            name: llm-payload-reader-code
+        - name: tmp
+          emptyDir: {}
