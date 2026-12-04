@@ -11,7 +11,7 @@ Common to both options:
 - The reader enforces its own bearer/session auth; the ingress adds no secret.
 - HTTPS with a valid certificate on every path.
 - No public/WAN exposure. No Garage port (3900/3901/3903) is ever routed.
-- Grafana span links point at `https://<reader-host>/payloads/${payload_ref}`
+- Grafana trace-to-logs payload links point at `https://<reader-host>/payloads/${payload_ref}`
   after a one-time in-browser reader sign-in (`/login`).
 - The reader NetworkPolicy admits the Prometheus scraper, same-namespace
   health/maintenance traffic, and only the verified Tailscale Operator pod

@@ -106,9 +106,18 @@ reader before any byte is returned.
   1.96.2 OTel integration's supported no-content mode. This prevents a
   separate LiteLLM OTel callback from recording prompt/response bodies in
   Tempo while the payload adapter stores the redacted full bodies in Garage.
-- Grafana span link (VFO-75 wires this): regex-extract `llm.payload.ref` from
-  the trace and link `https://<reader-host>/payloads/${payload_ref}`. The
-  link embeds no S3 secret and no signed URL.
+- Grafana 11.4.1 navigation (VFO-75/PR61): trace → correlated logs →
+  authenticated `https://<reader-host>/payloads/<opaque-ref>`. The shared
+  `CaptureCore` emits a dedicated body-free JSON `payload_capture` event on
+  admission and terminal upload outcome. Fields are `llm.payload.ref`,
+  `llm.payload.status`, byte count and validated W3C `trace_id`/`span_id` when
+  available. This works for both LiteLLM and PR56 tool capture; span attributes
+  do not automatically become log fields. Events go to stdout through a
+  private logger without changing application/root logging. The owning
+  Kubernetes or host collector must explicitly collect that stream. These
+  identifiers remain log fields, never indexed labels. Invalid/missing trace
+  context cannot yield a correlated trace link. Reader results remain
+  authoritative after outages or callback/span completion races.
 - Tool executions outside the proxy (VFO-74) must upload the same schema and
   set the same attributes; see
   [vfo74_tool_capture_example.py](examples/vfo74_tool_capture_example.py).
@@ -257,7 +266,8 @@ python3 -m unittest discover -s k8s/apps/workloads/llm-payloads/tests -v
 
 Offline tests cover redaction (including JSON-encoded tool values and nested
 credential variants), explicit depth/size rejection, schema and correlation,
-queue bytes and retry age, real loopback HTTP malformed/slow-client behavior,
+queue bytes and retry age, actual body-free capture-event correlation,
+real loopback HTTP malformed/slow-client behavior,
 trickling S3 responses, shared counter export and native preparation shutdown,
 secure cookies, redirect rejection, expiry/skew/integrity, and the staged
 LiteLLM activation render. The optional runtime proof below runs LiteLLM's

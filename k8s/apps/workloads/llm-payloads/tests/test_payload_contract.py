@@ -196,6 +196,27 @@ class CaptureCoreTests(unittest.TestCase):
         self.assertEqual(len(uploaded), 1)
         self.assertEqual(core.counters["uploaded"], 1)
 
+    def test_capture_emits_body_free_correlated_json_for_reader_navigation(self):
+        stream = io.StringIO()
+        core = self._core(uploader=lambda *_: None)
+        core._event_logger.handlers[0].setStream(stream)
+        payload = self._payload()
+        payload['correlation'] = {'trace_id': 'b' * 32, 'span_id': 'c' * 16,
+                                  'request_id': 'must-not-log'}
+        payload['request'] = {'messages': [{'content': 'private body'}]}
+        core.submit_async(payload)
+        core.drain()
+        rows = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertTrue(any(row['llm.payload.status'] == 'available' for row in rows))
+        self.assertTrue(all(row['trace_id'] == 'b' * 32 and row['span_id'] == 'c' * 16 for row in rows))
+        self.assertTrue(all(row['llm.payload.ref'] == 'a' * 32 for row in rows))
+        self.assertNotIn('private body', stream.getvalue())
+        self.assertNotIn('must-not-log', stream.getvalue())
+        stream.seek(0); stream.truncate()
+        core._safe_log('upload', 'a' * 32, 'available', correlation={'trace_id': 'evil\nbody', 'span_id': '0' * 16})
+        self.assertNotIn('trace_id', json.loads(stream.getvalue()))
+        self.assertNotIn('span_id', json.loads(stream.getvalue()))
+
     def test_oversize_rejected_explicitly(self):
         calls = []
         core = self._core(uploader=lambda pid, body: calls.append(pid),
@@ -242,7 +263,7 @@ class CaptureCoreTests(unittest.TestCase):
                           LLM_PAYLOAD_RETRY_MAX_AGE_SECONDS=1)
         pid = "9" * 32
         body = writer.canonical_json(self._payload())
-        core._queue.put_nowait((pid, body, len(body), time.monotonic() - 60, None))
+        core._queue.put_nowait((pid, body, len(body), time.monotonic() - 60, None, {}))
         core._ensure_started()
         deadline = time.time() + 5
         while time.time() < deadline and core.counters.get("expired", 0) == 0:

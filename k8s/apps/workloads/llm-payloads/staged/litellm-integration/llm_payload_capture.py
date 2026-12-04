@@ -32,6 +32,7 @@ import atexit
 import hashlib
 import json
 import logging
+import sys
 import os
 import queue
 import re
@@ -439,8 +440,13 @@ class CaptureConfig:
 class CaptureCore:
     """Bounded asynchronous uploader. Never raises into the caller."""
 
-    def __init__(self, config: CaptureConfig, uploader=None):
+    def __init__(self, config: CaptureConfig, uploader=None, event_stream=None):
         self.config = config
+        # Dedicated body-free JSON stream; do not change the application's
+        # root logger/formatters. Core-only tool runners use the same event.
+        self._event_logger = logging.Logger("llm_payload_capture.events", logging.INFO)
+        self._event_logger.propagate = False
+        self._event_logger.addHandler(logging.StreamHandler(event_stream if event_stream is not None else sys.stdout))
         self._queue: queue.Queue = queue.Queue(maxsize=config.queue_max)
         self._prepare_queue: queue.Queue = queue.Queue(maxsize=1)
         self._lock = threading.Lock()
@@ -489,11 +495,34 @@ class CaptureCore:
             metric.inc()
 
     @staticmethod
-    def _safe_log(event: str, payload_id: str = "-", outcome: str = "-",
-                  reason: str = "-", size: int = 0) -> None:
-        # Fixed fields only. Never log payload content, credentials or headers.
+    def _correlation(payload: dict) -> dict:
+        raw = payload.get("correlation")
+        if not isinstance(raw, dict):
+            return {}
+        result = {}
+        for key, width in (("trace_id", 32), ("span_id", 16)):
+            value = raw.get(key)
+            if isinstance(value, str) and re.fullmatch("[0-9a-f]{" + str(width) + "}", value) and int(value, 16):
+                result[key] = value
+        return result
+
+    def _safe_log(self, event: str, payload_id: str = "-", outcome: str = "-",
+                  reason: str = "-", size: int = 0, correlation=None) -> None:
+        # Fixed fields only. Never copy payload content, source names, headers,
+        # request ids or exception text into a log line. The IDs are validated
+        # independently; they remain log fields, never indexed labels.
         logger.info("event=payload_capture id=%s outcome=%s reason=%s bytes=%d",
                     payload_id, outcome, reason, size)
+        if not re.fullmatch(r"[0-9a-f]{32}", str(payload_id)):
+            return
+        status = {"queued": "pending", "available": "available", "failed": "failed",
+                  "rejected": "failed", "dropped": "failed", "expired": "failed"}.get(outcome)
+        if not status or not self.config.enabled:
+            return
+        row = {"event": "payload_capture", "llm.payload.ref": payload_id,
+               "llm.payload.status": status, "bytes": max(0, int(size))}
+        row.update(self._correlation({"correlation": correlation}))
+        self._event_logger.info(json.dumps(row, separators=(",", ":")))
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -533,6 +562,7 @@ class CaptureCore:
         """Admit preparation off the caller thread with one queued item."""
         payload_id = payload.get("payload_id", "-")
         span = payload.get("_span")
+        correlation = self._correlation(payload)
         if self._uploader is None:
             self._safe_log("submit", payload_id, "skipped", "disabled")
             return "disabled", payload_id
@@ -546,7 +576,7 @@ class CaptureCore:
         except queue.Full:
             self._count("dropped_prepare_busy")
             _set_span_attributes(span, payload_id, "failed", "prepare_queue_full")
-            self._safe_log("prepare", payload_id, "dropped", "prepare_queue_full")
+            self._safe_log("prepare", payload_id, "dropped", "prepare_queue_full", correlation=correlation)
             return "dropped_prepare_busy", payload_id
         _set_span_attributes(span, payload_id, "pending")
         return "queued", payload_id
@@ -583,6 +613,7 @@ class CaptureCore:
         Statuses: queued | rejected_oversize | dropped_queue_full | disabled.
         """
         span = payload.pop("_span", None)
+        correlation = self._correlation(payload)
         payload_id = payload.get("payload_id", "-")
         if self._uploader is None:
             self._safe_log("submit", payload_id, "skipped", "disabled")
@@ -595,13 +626,13 @@ class CaptureCore:
             reason = "oversize" if oversized else "unsupported_structure"
             self._count("rejected_oversize" if oversized else "rejected_structure")
             _set_span_attributes(span, payload_id, "failed", reason)
-            self._safe_log("submit", payload_id, "rejected", reason)
+            self._safe_log("submit", payload_id, "rejected", reason, correlation=correlation)
             return ("rejected_oversize" if oversized else "rejected_structure"), payload_id
         size = len(body)
         if size > self.config.max_bytes:
             # Explicit admission rejection. No truncation, no upload.
             self._count("rejected_oversize")
-            self._safe_log("submit", payload_id, "rejected", "oversize", size)
+            self._safe_log("submit", payload_id, "rejected", "oversize", size, correlation)
             _set_span_attributes(span, payload_id, "failed", "oversize")
             return "rejected_oversize", payload_id
         _set_span_attributes(span, payload_id, "pending")
@@ -609,14 +640,15 @@ class CaptureCore:
             with self._lock:
                 if self._queued_bytes + size > self.config.queue_bytes:
                     raise queue.Full
-                self._queue.put_nowait((payload_id, body, size, time.monotonic(), span))
+                self._queue.put_nowait((payload_id, body, size, time.monotonic(), span, correlation))
                 self._queued_bytes += size
         except queue.Full:
             self._count("dropped_queue_full")
-            self._safe_log("submit", payload_id, "dropped", "queue_full", size)
+            self._safe_log("submit", payload_id, "dropped", "queue_full", size, correlation)
             _set_span_attributes(span, payload_id, "failed", "queue_full")
             return "dropped_queue_full", payload_id
         self._count("queued")
+        self._safe_log("submit", payload_id, "queued", size=size, correlation=correlation)
         self._ensure_started()
         return "queued", payload_id
 
@@ -633,7 +665,7 @@ class CaptureCore:
             if item is None:
                 self._queue.task_done()
                 return
-            payload_id, body, size, enqueued_at, span = item
+            payload_id, body, size, enqueued_at, span, correlation = item
             with self._lock:
                 self._queued_bytes = max(0, self._queued_bytes - size)
             attempt = 0
@@ -641,7 +673,7 @@ class CaptureCore:
                 age = time.monotonic() - enqueued_at
                 if age >= self.config.retry_max_age_s:
                     self._count("expired")
-                    self._safe_log("upload", payload_id, "expired", "retry_age", size)
+                    self._safe_log("upload", payload_id, "expired", "retry_age", size, correlation)
                     _set_span_attributes(span, payload_id, "failed", "retry_age_expired")
                     break
                 remaining = self.config.retry_max_age_s - age
@@ -654,11 +686,11 @@ class CaptureCore:
                         self._uploader(payload_id, body)
                     if time.monotonic() - enqueued_at >= self.config.retry_max_age_s:
                         self._count("expired")
-                        self._safe_log("upload", payload_id, "expired", "retry_age", size)
+                        self._safe_log("upload", payload_id, "expired", "retry_age", size, correlation)
                         _set_span_attributes(span, payload_id, "failed", "retry_age_expired")
                         break
                     self._count("uploaded")
-                    self._safe_log("upload", payload_id, "available", "-", size)
+                    self._safe_log("upload", payload_id, "available", "-", size, correlation)
                     _set_span_attributes(span, payload_id, "available")
                     break
                 except Exception as exc:
@@ -678,7 +710,7 @@ class CaptureCore:
                     # no durable failure manifest is claimed while S3 is down.
                     self._count("failed")
                     self._safe_log("upload", payload_id, "failed",
-                                   type(exc).__name__, size)
+                                   type(exc).__name__, size, correlation)
                     _set_span_attributes(span, payload_id, "failed", "upload_error")
                     break
             self._queue.task_done()
