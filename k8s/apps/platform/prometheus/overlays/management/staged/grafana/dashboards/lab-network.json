@@ -1,0 +1,422 @@
+{
+ "panels": [
+  {
+   "gridPos": {
+    "h": 5,
+    "w": 24,
+    "x": 0,
+    "y": 0
+   },
+   "id": 1,
+   "options": {
+    "content": "SNMP via `job=snmp-devices` (device label comes from target relabeling so `up` carries it), blackbox probes via `job=~\"blackbox-.*\"`, syslog via the network-telemetry Alloy into Loki. **All PR54 overlays are staged: panels stay empty until activation gates pass** (community rotation, v3 evidence, syslog TLS, Cilium enforcement). Unpoller remains the sole UniFi API poll owner.",
+    "mode": "markdown"
+   },
+   "title": "Network scope (PR54 staged)",
+   "type": "text"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 5
+   },
+   "id": 2,
+   "title": "SNMP devices",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 6
+   },
+   "id": 3,
+   "options": {
+    "showHeader": true
+   },
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "up{job=\"snmp-devices\"}",
+     "format": "table",
+     "instant": true,
+     "refId": "A"
+    }
+   ],
+   "title": "Device up",
+   "type": "table"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "s"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 6
+   },
+   "id": 4,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "snmp_scrape_duration_seconds",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "title": "SNMP scrape duration",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 6
+   },
+   "id": 5,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "sysUpTime",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "title": "sysUpTime (centiseconds)",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": false
+     },
+     "unit": "bps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 14
+   },
+   "id": 6,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "rate(ifHCInOctets[5m]) * 8",
+     "legendFormat": "in {{ifName}}",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "expr": "rate(ifHCOutOctets[5m]) * 8",
+     "legendFormat": "out {{ifName}}",
+     "refId": "B"
+    }
+   ],
+   "title": "Interface bits/s (if_mib, gated)",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 14
+   },
+   "id": 7,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "ifOperStatus",
+     "legendFormat": "{{ifName}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Interface oper status",
+   "type": "timeseries"
+  },
+  {
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 14
+   },
+   "id": 8,
+   "options": {
+    "content": "Interface metrics depend on the staged if_mib walk and the PR54 inventory gates; empty means not yet activated, not zero traffic.",
+    "mode": "markdown"
+   },
+   "title": "if_mib gating",
+   "type": "text"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 22
+   },
+   "id": 9,
+   "title": "Probes",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 23
+   },
+   "id": 10,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "probe_success{job=~\"blackbox-.*\"}",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Probe success",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "s"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 23
+   },
+   "id": 11,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "probe_duration_seconds{job=~\"blackbox-.*\"}",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Probe duration",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 23
+   },
+   "id": 12,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "probe_http_status_code",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "title": "HTTP probe status",
+   "type": "timeseries"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 31
+   },
+   "id": 13,
+   "title": "Collectors and syslog",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 32
+   },
+   "id": 14,
+   "options": {
+    "showHeader": true
+   },
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "up{job=~\"prometheus-snmp-exporter|prometheus-blackbox-exporter|alloy|unpoller\"}",
+     "format": "table",
+     "instant": true,
+     "refId": "A"
+    }
+   ],
+   "title": "Collector up",
+   "type": "table"
+  },
+  {
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 16,
+    "x": 8,
+    "y": 32
+   },
+   "id": 15,
+   "targets": [
+    {
+     "expr": "sum by (service)(count_over_time({service=~\"$log_service\"}[5m]))",
+     "legendFormat": "{{service}}",
+     "queryType": "range",
+     "refId": "A"
+    }
+   ],
+   "title": "Log volume by service (includes syslog senders)",
+   "type": "timeseries"
+  }
+ ],
+ "refresh": "1m",
+ "schemaVersion": 39,
+ "tags": [
+  "lab",
+  "vfo75"
+ ],
+ "templating": {
+  "list": [
+   {
+    "current": {
+     "text": "All",
+     "value": "$__all"
+    },
+    "datasource": {
+     "type": "loki",
+     "uid": "loki"
+    },
+    "includeAll": true,
+    "label": "Log service",
+    "multi": true,
+    "name": "log_service",
+    "query": {
+     "query": "label_values(service)",
+     "refId": "StandardVariableQuery"
+    },
+    "refresh": 2,
+    "sort": 1,
+    "type": "query"
+   }
+  ]
+ },
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "timezone": "",
+ "title": "Network Devices",
+ "uid": "lab-network",
+ "version": 1
+}

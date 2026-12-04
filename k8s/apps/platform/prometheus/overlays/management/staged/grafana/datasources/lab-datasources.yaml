@@ -1,0 +1,74 @@
+# Staged Grafana datasource provisioning for whole-lab correlation (VFO-75).
+#
+# Delivered as ConfigMap `grafana-datasource-lab` with label
+# `grafana_datasource: "1"`; the kube-prometheus-stack 68.4.5 datasources
+# sidecar (enabled by default) writes this file into
+# /etc/grafana/provisioning/datasources and reloads. The data key below is
+# deliberately NOT `datasource.yaml` so it cannot collide with the chart's own
+# default Prometheus datasource file.
+#
+# The existing chart-provisioned Prometheus datasource keeps uid `prometheus`
+# and is NOT redefined here (see values-fragment.yaml for the only addition:
+# exemplar trace destinations). Existing dashboards keep resolving.
+#
+# Endpoints follow the reviewed contracts: Loki `loki.loki.svc:3100` (PR47),
+# Tempo query API `tempo.tempo.svc:3200` (PR45). Live Service names/ports are
+# a discovery gate before composition.
+#
+# REPLACE_PAYLOAD_READER_HOST is an intentional unresolved gate: the payload
+# reader ingress decision (LAN+Tailscale vs Tailscale-only) is still pending
+# (PR49 G3). `tests/validate_composition.py` fails any composed render that
+# still contains this placeholder. The link carries only the opaque payload
+# reference in the path; no auth token, signed URL or query-string secret.
+#
+# Grafana 11.4.1 (pinned by chart 68.4.5) has no provisioned Tempo
+# `spanLinks` and correlation file provisioning supports only the `query`
+# type (verified against grafana/grafana v11.4.1 source). The payload link is
+# therefore wired as a Loki derived field: PR52 keeps `llm.payload.ref` in
+# log metadata, so trace -> logs (tracesToLogsV2) -> payload link on the log
+# line is the supported path. Revisit span links on a Grafana upgrade.
+apiVersion: 1
+datasources:
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki.loki.svc.cluster.local:3100
+    isDefault: false
+    editable: false
+    jsonData:
+      maxLines: 1000
+      derivedFields:
+        # Body-free JSON event logs carry trace_id/span_id (PR56 contract).
+        - name: TraceID
+          matcherType: regex
+          matcher: '"trace_id"\s*:\s*"?([0-9a-fA-F]{8,64})'
+          url: "${__value.raw}"
+          datasourceUid: tempo
+        # Opaque payload reference only (PR49/PR52 contract); the reader
+        # enforces authentication and the seven-day cutoff server-side.
+        - name: LLMPayload
+          matcherType: regex
+          matcher: '"llm\.payload\.ref"\s*:\s*"?([0-9a-f]{32})'
+          url: "https://REPLACE_PAYLOAD_READER_HOST/payloads/${__value.raw}"
+          urlDisplayLabel: "Open LLM payload (7-day retention)"
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://tempo.tempo.svc.cluster.local:3200
+    isDefault: false
+    editable: false
+    jsonData:
+      httpMethod: GET
+      tracesToLogsV2:
+        datasourceUid: loki
+        filterByTraceID: true
+        filterBySpanID: false
+        spanStartTimeShift: "-10m"
+        spanEndTimeShift: "10m"
+      lokiSearch:
+        datasourceUid: loki
+      # serviceMap/nodeGraph intentionally omitted: Tempo metrics-generator is
+      # not assumed enabled (PR45 monolithic default), so no span-derived
+      # service metrics exist to back them.

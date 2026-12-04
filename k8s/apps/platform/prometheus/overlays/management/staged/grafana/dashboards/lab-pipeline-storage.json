@@ -1,0 +1,399 @@
+{
+ "panels": [
+  {
+   "gridPos": {
+    "h": 5,
+    "w": 24,
+    "x": 0,
+    "y": 0
+   },
+   "id": 1,
+   "options": {
+    "content": "Retention ownership: Prometheus 30d (PR43 staged), Loki 14d (PR47), Tempo 7d (PR45), payload reader 7d cutoff + Garage async lifecycle (PR49/PR41). **Not assumed:** Tempo metrics-generator, Loki/Tempo compactor internals, Garage internal metrics (not scraped). A 2xx export is not delivery proof: watch discard counters here.",
+    "mode": "markdown"
+   },
+   "title": "Pipeline and storage",
+   "type": "text"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 5
+   },
+   "id": 2,
+   "title": "Gateway (PR52 staged)",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 6
+   },
+   "id": 3,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "otelcol_exporter_queue_size",
+     "legendFormat": "size",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "expr": "otelcol_exporter_queue_capacity",
+     "legendFormat": "capacity",
+     "refId": "B"
+    }
+   ],
+   "title": "Exporter queue",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": false
+     },
+     "unit": "Bps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 6
+   },
+   "id": 4,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "sum by (error_type)(rate(http_client_request_body_size_bytes_count[5m]))",
+     "legendFormat": "{{error_type}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Export request bodies/s",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "s"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 6
+   },
+   "id": 5,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "lab_otel_queue_oldest_age_seconds",
+     "legendFormat": "{{job}}",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "expr": "lab_otel_queue_spans",
+     "legendFormat": "spans {{job}}",
+     "refId": "B"
+    }
+   ],
+   "title": "Sender queue age (per app)",
+   "type": "timeseries"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 14
+   },
+   "id": 6,
+   "title": "Backend ingestion",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 15
+   },
+   "id": 7,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "sum by (reason)(rate(tempo_discarded_spans_total[5m]))",
+     "legendFormat": "{{reason}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Tempo discarded spans/s",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 15
+   },
+   "id": 8,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "sum by (reason)(rate(loki_discarded_samples_total[5m]))",
+     "legendFormat": "{{reason}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Loki discarded samples/s",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 15
+   },
+   "id": 9,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "sum by (result)(rate(lab_otel_export_batches_total[5m]))",
+     "legendFormat": "{{result}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Export batches/s by result",
+   "type": "timeseries"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 23
+   },
+   "id": 10,
+   "title": "Storage and expiry",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": false
+     },
+     "unit": "percent"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 24
+   },
+   "id": 11,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "100 * sum by (namespace, persistentvolumeclaim)(kubelet_volume_stats_used_bytes{namespace=~\"prom|loki|tempo|garage|llm-payloads\"}) / sum by (namespace, persistentvolumeclaim)(kubelet_volume_stats_capacity_bytes{namespace=~\"prom|loki|tempo|garage|llm-payloads\"})",
+     "legendFormat": "{{namespace}}/{{persistentvolumeclaim}}",
+     "refId": "A"
+    }
+   ],
+   "title": "PVC used % (telemetry namespaces)",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 24
+   },
+   "id": 12,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "prometheus_tsdb_head_series",
+     "legendFormat": "head series",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "expr": "prometheus_tsdb_storage_blocks_bytes",
+     "legendFormat": "block bytes",
+     "refId": "B"
+    }
+   ],
+   "title": "Prometheus TSDB",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "showExemplars": true
+     },
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 24
+   },
+   "id": 13,
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "rate(llm_payload_reader_expired[15m])",
+     "legendFormat": "reader 410/s",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "expr": "rate(llm_payload_reader_served_bytes[15m])",
+     "legendFormat": "served bytes/s",
+     "refId": "B"
+    }
+   ],
+   "title": "Payload expiry signals/s",
+   "type": "timeseries"
+  },
+  {
+   "gridPos": {
+    "h": 5,
+    "w": 24,
+    "x": 0,
+    "y": 32
+   },
+   "id": 14,
+   "options": {
+    "content": "- Payload 410 rate should track capture volume after 7 days; a flat zero with active capture means the reader is not being exercised.\n- Garage physical deletion is asynchronous (PR41 lifecycle); reader denial at 7 days is authoritative, not disk reclamation.\n- Prometheus/Loki/Tempo retention activation itself is gated by PR43/PR47/PR45 live acceptance; PVC growth is the interim proxy.",
+    "mode": "markdown"
+   },
+   "title": "Expiry health",
+   "type": "text"
+  }
+ ],
+ "refresh": "1m",
+ "schemaVersion": 39,
+ "tags": [
+  "lab",
+  "vfo75"
+ ],
+ "templating": {
+  "list": []
+ },
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "timezone": "",
+ "title": "Telemetry Pipeline & Storage",
+ "uid": "lab-pipeline-storage",
+ "version": 1
+}

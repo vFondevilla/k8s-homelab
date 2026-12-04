@@ -1,0 +1,79 @@
+# Staged kustomization fragment (VFO-75). NOT referenced by the live overlay.
+#
+# Composition: append the entries below to the existing `configMapGenerator`
+# list in ../../kustomization.yaml (paths are relative to
+# k8s/apps/platform/prometheus/overlays/management) and merge
+# values-fragment.yaml into values.yaml. Then run
+# `tests/validate_composition.py` against the built overlay: it fails if any
+# REPLACE_ placeholder survived or an existing dashboard ConfigMap was
+# removed. Existing generators (grafana-dashboard-litellm-gateway,
+# grafana-dashboard-local-llm) must remain untouched.
+configMapGenerator:
+  - name: grafana-datasource-lab
+    namespace: prom
+    files:
+      - lab-datasources.yaml=staged/grafana/datasources/lab-datasources.yaml
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_datasource: "1"
+  - name: grafana-dashboard-lab-overview
+    namespace: prom
+    files:
+      - lab-overview.json=staged/grafana/dashboards/lab-overview.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "Whole Lab"
+  - name: grafana-dashboard-lab-fleet-kubernetes
+    namespace: prom
+    files:
+      - lab-fleet-kubernetes.json=staged/grafana/dashboards/lab-fleet-kubernetes.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "Whole Lab"
+  - name: grafana-dashboard-lab-linux-inference
+    namespace: prom
+    files:
+      - lab-linux-inference.json=staged/grafana/dashboards/lab-linux-inference.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "Whole Lab"
+  - name: grafana-dashboard-lab-network
+    namespace: prom
+    files:
+      - lab-network.json=staged/grafana/dashboards/lab-network.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "Whole Lab"
+  - name: grafana-dashboard-lab-app-llm
+    namespace: prom
+    files:
+      - lab-app-llm.json=staged/grafana/dashboards/lab-app-llm.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "Whole Lab"
+  - name: grafana-dashboard-lab-pipeline-storage
+    namespace: prom
+    files:
+      - lab-pipeline-storage.json=staged/grafana/dashboards/lab-pipeline-storage.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "Whole Lab"
