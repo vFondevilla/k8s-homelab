@@ -1,0 +1,38 @@
+# COPY INTO A HOST-SPECIFIC OVERLAY ONLY AFTER THAT HOST'S PR59 ONBOARDING
+# IS ACCEPTED. Replace <accepted-host-name> using the accepted inventory.
+# This template is intentionally outside rules/ and is never loaded by run.sh.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: expected-host-node-template
+  namespace: prom
+  labels:
+    prometheus: kube-prometheus
+spec:
+  groups:
+    - name: expected-host-node
+      rules:
+        - alert: ExpectedHostNodeAbsent
+          expr: absent(up{job="host-node", host_name="<accepted-host-name>"})
+          for: 30m
+          labels:
+            severity: warning
+            team: observability
+            basis: provisional
+            component: host-collection
+          annotations:
+            summary: An accepted standalone Linux host stopped reporting node metrics.
+            runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#expectedhostnodeabsent
+        # Optional per-node Alloy DaemonSet absence rule. Use only if the
+        # accepted PR57 scrape exposes a verified node identity label.
+        - alert: ManagementLogCollectorNodeTargetMissing
+          expr: absent(up{namespace="alloy", service="alloy-logs", node="<accepted-kubernetes-node>"})
+          for: 15m
+          labels:
+            severity: critical
+            team: observability
+            basis: provisional
+            component: alloy-logs
+          annotations:
+            summary: An accepted management node no longer has an Alloy log collector scrape target.
+            runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#managementlogcollectornodetargetmissing

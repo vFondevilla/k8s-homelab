@@ -1,0 +1,368 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: vfo76-telemetry-pipeline
+  namespace: prom
+  labels:
+    prometheus: kube-prometheus
+    app.kubernetes.io/part-of: vfo76-alerting
+spec:
+  groups:
+  - name: vfo76-telemetry-pipeline
+    rules:
+    - alert: TelemetryGatewayDown
+      expr: up{namespace="alloy", service="alloy-otlp-gateway"} == 0
+      for: 5m
+      labels:
+        severity: critical
+        team: observability
+        basis: provisional
+        component: alloy-otlp-gateway
+      annotations:
+        summary: OTLP gateway self-scrape is failing; OTLP ingestion is degraded or
+          stopped.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetrygatewaydown
+    - alert: TelemetryGatewayTargetMissing
+      expr: absent(up{namespace="alloy", service="alloy-otlp-gateway"})
+      for: 10m
+      labels:
+        severity: critical
+        team: observability
+        basis: provisional
+        component: alloy-otlp-gateway
+      annotations:
+        summary: OTLP gateway self-scrape target is absent; the collector or its ServiceMonitor
+          is gone.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetrygatewaytargetmissing
+    - alert: ManagementLogCollectorDown
+      expr: up{namespace="alloy", service="alloy-logs"} == 0
+      for: 10m
+      labels:
+        severity: critical
+        team: observability
+        basis: provisional
+        component: alloy-logs
+      annotations:
+        summary: Management node log collector self-scrape is failing on at least
+          one node.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#managementlogcollectordown
+    - alert: ManagementEventsCollectorTargetMissing
+      expr: absent(up{namespace="alloy", service="alloy-events"})
+      for: 15m
+      labels:
+        severity: critical
+        team: observability
+        basis: provisional
+        component: alloy-events
+      annotations:
+        summary: Management Kubernetes events collector target is absent; the cluster
+          watcher or ServiceMonitor is gone.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#managementeventcollectortargetmissing
+    - alert: ManagementEventsCollectorDown
+      expr: up{namespace="alloy", service="alloy-events"} == 0
+      for: 10m
+      labels:
+        severity: critical
+        team: observability
+        basis: provisional
+        component: alloy-events
+      annotations:
+        summary: Management Kubernetes events collector singleton self-scrape is failing.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#managementeventscollectordown
+    - alert: ManagementLogCollectorTargetMissing
+      expr: absent(up{namespace="alloy", service="alloy-logs"})
+      for: 15m
+      labels:
+        severity: critical
+        team: observability
+        basis: provisional
+        component: alloy-logs
+      annotations:
+        summary: No management log collector self-scrape series exist; log collection
+          ownership is lost.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#managementlogcollectortargetmissing
+    - alert: AlloyLogWriteDrops
+      expr: increase(loki_write_dropped_entries_total{namespace="alloy"}[10m]) > 0
+      labels:
+        severity: warning
+        team: observability
+        basis: invariant
+        component: alloy-logs
+      annotations:
+        summary: Alloy log pipeline dropped entries in the last 10m on {{ $labels.instance
+          }}.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#alloylogwritedrops
+    - alert: TelemetryGatewayQueueSaturated
+      expr: 'otelcol_exporter_queue_size{namespace="alloy"} / otelcol_exporter_queue_capacity{namespace="alloy"}
+        > 0.8
+
+        '
+      for: 10m
+      labels:
+        severity: warning
+        team: observability
+        basis: provisional
+        component: alloy-otlp-gateway
+      annotations:
+        summary: OTLP exporter queue above the provisional 80% threshold for 10m on
+          {{ $labels.instance }}; verify delivery and failure counters.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetrygatewayqueuesaturated
+    - alert: TelemetryGatewayExportFailures
+      expr: increase(http_client_request_body_size_bytes_count{namespace="alloy",
+        error_type!=""}[10m]) > 0
+      labels:
+        severity: warning
+        team: observability
+        basis: invariant
+        component: alloy-otlp-gateway
+      annotations:
+        summary: OTLP gateway observed failed backend HTTP requests ({{ $labels.error_type
+          }}) in the last 10m.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetrygatewayexportfailures
+    - alert: TempoTraceDrops
+      expr: increase(tempo_discarded_spans_total{reason="trace_too_large"}[15m]) >
+        0
+      labels:
+        severity: warning
+        team: observability
+        basis: invariant
+        component: tempo
+      annotations:
+        summary: Tempo discarded oversized traces in the last 15m; a 200 from the
+          gateway hides this.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#tempotracedrops
+    - alert: LokiDiscardedSamples
+      expr: increase(loki_discarded_samples_total[15m]) > 0
+      labels:
+        severity: warning
+        team: observability
+        basis: invariant
+        component: loki
+      annotations:
+        summary: Loki discarded log samples in the last 15m (over-age or over-limit).
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#lokidiscardedsamples
+    - alert: PayloadCaptureFailures
+      expr: increase(litellm_payload_capture_failed_total[15m]) > 0
+      labels:
+        severity: warning
+        team: observability
+        basis: invariant
+        component: llm-payload-capture
+      annotations:
+        summary: LLM payload capture failed uploads in the last 15m; traces may show
+          pending refs.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#payloadcapturefailures
+    - alert: PayloadCaptureQueueDrops
+      expr: increase(litellm_payload_capture_dropped_queue_full_total[15m]) > 0
+      labels:
+        severity: warning
+        team: observability
+        basis: invariant
+        component: llm-payload-capture
+      annotations:
+        summary: LLM payload capture dropped payloads on a full bounded queue in the
+          last 15m.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#payloadcapturequeuedrops
+    - alert: PayloadReaderIntegrityFailure
+      expr: increase(llm_payload_reader_integrity_failure[15m]) > 0
+      labels:
+        severity: critical
+        team: observability
+        basis: invariant
+        component: llm-payload-reader
+      annotations:
+        summary: Payload reader detected stored-object integrity failures in the last
+          15m.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#payloadreaderintegrityfailure
+    - alert: PayloadReaderUpstreamErrors
+      expr: increase(llm_payload_reader_upstream_error[10m]) > 10
+      labels:
+        severity: warning
+        team: observability
+        basis: provisional
+        component: llm-payload-reader
+      annotations:
+        summary: Payload reader upstream (Garage/S3) errors above the provisional
+          bound in the last 10m.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#payloadreaderupstreamerrors
+    - alert: AlertmanagerNotificationFailures
+      expr: increase(alertmanager_notifications_failed_total{namespace="prom", integration=~".+"}[10m])
+        > 0
+      labels:
+        severity: critical
+        team: observability
+        basis: invariant
+        component: alertmanager
+      annotations:
+        summary: Alertmanager failed to deliver {{ $labels.integration }} notifications
+          in the last 10m.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#alertmanagernotificationfailures
+    - alert: AlertmanagerConfigReloadFailed
+      expr: alertmanager_config_last_reload_successful{namespace="prom"} == 0
+      for: 5m
+      labels:
+        severity: critical
+        team: observability
+        basis: provisional
+        component: alertmanager
+      annotations:
+        summary: Alertmanager is running with a rejected configuration.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#alertmanagerconfigreloadfailed
+  - name: vfo76-vps-watchdog-observer
+    rules:
+    - alert: VpsWatchdogScrapeDown
+      expr: up{job="vps-watchdog"} == 0
+      for: 5m
+      labels:
+        severity: warning
+        team: observability
+        basis: provisional
+        component: vps-watchdog
+      annotations:
+        summary: Central Prometheus cannot scrape the independent VPS watchdog.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#vpswatchdogscrapedown
+    - alert: VpsWatchdogHeartbeatStale
+      expr: time() - vfo77_watchdog_last_heartbeat_timestamp_seconds > 300
+      labels:
+        severity: warning
+        team: observability
+        basis: contract
+        component: vps-watchdog
+      annotations:
+        summary: VPS watchdog has not received a central heartbeat within its 5m PR44
+          receive-age bound.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#vpswatchdogheartbeatstale
+    - alert: VpsWatchdogTickStale
+      expr: time() - vfo77_watchdog_last_tick_timestamp_seconds > 180
+      for: 5m
+      labels:
+        severity: warning
+        team: observability
+        basis: contract
+        component: vps-watchdog
+      annotations:
+        summary: VPS watchdog observation cycles are stale; a live process alone is
+          not proof.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#vpswatchdogtickstale
+    - alert: VpsWatchdogPendingNotifications
+      expr: vfo77_watchdog_pending_notifications > 0
+      for: 10m
+      labels:
+        severity: warning
+        team: observability
+        basis: provisional
+        component: vps-watchdog
+      annotations:
+        summary: VPS watchdog has queued notifications for over 10m; its Slack path
+          may be failing.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#vpswatchdogpendingnotifications
+  - name: vfo76-expected-targets
+    rules:
+    - alert: VpsWatchdogTargetMissing
+      expr: absent(up{job="vps-watchdog"})
+      for: 15m
+      labels:
+        severity: warning
+        team: observability
+        basis: provisional
+        component: vps-watchdog
+      annotations:
+        summary: The VPS watchdog scrape target is absent; the tailnet scrape path
+          or the VPS is gone.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#vpswatchdogtargetmissing
+  - name: vfo76-storage
+    rules:
+    - alert: TelemetryVolumeSpaceLow
+      expr: "(\n  kubelet_volume_stats_available_bytes{namespace=~\"prom|garage|loki|tempo\"\
+        }\n  / kubelet_volume_stats_capacity_bytes{namespace=~\"prom|garage|loki|tempo\"\
+        }\n) < 0.10\n"
+      for: 30m
+      labels:
+        severity: warning
+        team: observability
+        basis: provisional
+        component: storage
+      annotations:
+        summary: Telemetry volume {{ $labels.persistentvolumeclaim }} is below 10%
+          free.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetryvolumespacelow
+    - alert: TelemetryVolumeSpaceCritical
+      expr: "(\n  kubelet_volume_stats_available_bytes{namespace=~\"prom|garage|loki|tempo\"\
+        }\n  / kubelet_volume_stats_capacity_bytes{namespace=~\"prom|garage|loki|tempo\"\
+        }\n) < 0.05\n"
+      for: 10m
+      labels:
+        severity: critical
+        team: observability
+        basis: provisional
+        component: storage
+      annotations:
+        summary: Telemetry volume {{ $labels.persistentvolumeclaim }} is below 5%
+          free.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetryvolumespacecritical
+    - alert: TelemetryVolumeForecastFull
+      expr: "predict_linear(\n  kubelet_volume_stats_available_bytes{namespace=~\"\
+        prom|garage|loki|tempo\"}[6h],\n  86400\n) < 0\n"
+      for: 1h
+      labels:
+        severity: warning
+        team: observability
+        basis: provisional
+        component: storage
+      annotations:
+        summary: Telemetry volume {{ $labels.persistentvolumeclaim }} is forecast
+          full within 24h.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetryvolumeforecastfull
+  - name: vfo76-applications-provisional
+    rules:
+    - alert: HermesAgentOperationErrorRate
+      expr: 'sum by (operation, cluster, host_name, instance, job) (rate(hermes_agent_operations_total{operation!="turn",
+        outcome=~"error|blocked|cancelled|unknown"}[15m])) / sum by (operation, cluster,
+        host_name, instance, job) (rate(hermes_agent_operations_total{operation!="turn"}[15m]))
+        > 0.5
+
+        '
+      for: 30m
+      labels:
+        severity: warning
+        team: observability
+        basis: provisional
+        component: hermes
+      annotations:
+        summary: Hermes {{ $labels.operation }} operations on {{ $labels.host_name
+          }} above the provisional 50% error-like rate.
+        dashboard_url: https://grafana.prod.fondevilla.io/d/local-llm-inference
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#hermesagentoperationerrorrate
+    - alert: HermesOtelQueueAged
+      expr: lab_otel_queue_oldest_age_seconds > 300
+      for: 5m
+      labels:
+        severity: warning
+        team: observability
+        basis: contract
+        component: hermes
+      annotations:
+        summary: Hermes OTLP export queue holds spans beyond the 5m freshness contract
+          bound.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#hermesotelqueueaged
+    - alert: HermesOtelSpansDropped
+      expr: increase(lab_otel_spans_dropped_total[15m]) > 0
+      labels:
+        severity: warning
+        team: observability
+        basis: invariant
+        component: hermes
+      annotations:
+        summary: Hermes OTLP pipeline dropped spans in the last 15m.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#hermesotelspansdropped
+    - alert: HermesTelemetryObserverFailures
+      expr: increase(hermes_telemetry_observer_failures_total[15m]) > 0
+      labels:
+        severity: warning
+        team: observability
+        basis: invariant
+        component: hermes
+      annotations:
+        summary: Hermes telemetry observer failures in the last 15m; instrumentation
+          must not change outcomes.
+        runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#hermestelemetryobserverfailures

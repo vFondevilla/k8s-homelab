@@ -1,0 +1,29 @@
+# GATED SOURCE ARTIFACT: do not add to a live Kustomize target until VFO-77
+# supplies the verified Tailscale DNS name and trusted CA/certificate path.
+# The hostname placeholder is intentionally rejected by tests/run.sh.
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: vps-watchdog-gated
+  namespace: prom
+  labels:
+    prometheus: kube-prometheus
+spec:
+  jobName: vps-watchdog
+  scrapeInterval: 30s
+  scrapeTimeout: 10s
+  metricsPath: /metrics
+  scheme: HTTPS
+  staticConfigs:
+    - targets:
+        - vps-watchdog.tailnet-placeholder.ts.net:9787
+      labels:
+        host_name: vps
+        source: vps-watchdog
+  tlsConfig:
+    ca:
+      secret:
+        name: vps-watchdog-server-ca
+        key: ca.crt
+    serverName: vps-watchdog.tailnet-placeholder.ts.net
+    minVersion: TLS12

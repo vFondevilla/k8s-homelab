@@ -1,0 +1,383 @@
+# promtool test rules for the VFO-76 staged rule set.
+# run.sh extracts spec.groups from the PrometheusRule manifests into
+# rules.generated.yaml (plain promtool format) and runs this file against
+# the pinned promtool 3.1.0.
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # gateway self-scrape failure fires and resolves
+  - input_series:
+      - series: 'up{namespace="alloy", service="alloy-otlp-gateway"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: TelemetryGatewayDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: TelemetryGatewayDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: observability
+              basis: provisional
+              component: alloy-otlp-gateway
+              alertname: TelemetryGatewayDown
+              namespace: alloy
+              service: alloy-otlp-gateway
+            exp_annotations:
+              summary: OTLP gateway self-scrape is failing; OTLP ingestion is degraded or stopped.
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetrygatewaydown
+
+  # gateway self-scrape recovery clears the alert
+  - input_series:
+      - series: 'up{namespace="alloy", service="alloy-otlp-gateway"}'
+        values: '0 0 0 0 0 0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TelemetryGatewayDown
+        exp_alerts: []
+
+  # absent gateway target fires only when the series is gone
+  - input_series: []
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: TelemetryGatewayTargetMissing
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: TelemetryGatewayTargetMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: observability
+              basis: provisional
+              component: alloy-otlp-gateway
+              alertname: TelemetryGatewayTargetMissing
+              namespace: alloy
+              service: alloy-otlp-gateway
+            exp_annotations:
+              summary: OTLP gateway self-scrape target is absent; the collector or its ServiceMonitor is gone.
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetrygatewaytargetmissing
+
+  # present gateway target does not fire the absence rule
+  - input_series:
+      - series: 'up{namespace="alloy", service="alloy-otlp-gateway"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TelemetryGatewayTargetMissing
+        exp_alerts: []
+
+  # events target absence differs from a known up=0 scrape failure
+  - input_series: []
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: ManagementEventsCollectorTargetMissing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ManagementEventsCollectorTargetMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: observability
+              basis: provisional
+              component: alloy-events
+              alertname: ManagementEventsCollectorTargetMissing
+              namespace: alloy
+              service: alloy-events
+            exp_annotations:
+              summary: Management Kubernetes events collector target is absent; the cluster watcher or ServiceMonitor is gone.
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#managementeventcollectortargetmissing
+
+  - input_series:
+      - series: 'up{namespace="alloy", service="alloy-events"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ManagementEventsCollectorDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: observability
+              basis: provisional
+              component: alloy-events
+              alertname: ManagementEventsCollectorDown
+              namespace: alloy
+              service: alloy-events
+            exp_annotations:
+              summary: Management Kubernetes events collector singleton self-scrape is failing.
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#managementeventscollectordown
+      - eval_time: 15m
+        alertname: ManagementEventsCollectorTargetMissing
+        exp_alerts: []
+
+  # healthy zero drop counter does not fire but drops do
+  - input_series:
+      - series: 'loki_write_dropped_entries_total{namespace="alloy", instance="node-a:12345"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AlloyLogWriteDrops
+        exp_alerts: []
+
+  # dropped log entries fire immediately
+  - input_series:
+      - series: 'loki_write_dropped_entries_total{namespace="alloy", instance="node-a:12345"}'
+        values: '0 0 0 0 0 4'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AlloyLogWriteDrops
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: observability
+              basis: invariant
+              component: alloy-logs
+              alertname: AlloyLogWriteDrops
+              namespace: alloy
+              instance: node-a:12345
+            exp_annotations:
+              summary: "Alloy log pipeline dropped entries in the last 10m on node-a:12345."
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#alloylogwritedrops
+
+  # volume below ten percent free fires the low alert
+  - input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="prom", persistentvolumeclaim="db-prom", node="n1"}'
+        values: '90x60'
+      - series: 'kubelet_volume_stats_capacity_bytes{namespace="prom", persistentvolumeclaim="db-prom", node="n1"}'
+        values: '1000x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: TelemetryVolumeSpaceLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: observability
+              basis: provisional
+              component: storage
+              alertname: TelemetryVolumeSpaceLow
+              namespace: prom
+              persistentvolumeclaim: db-prom
+              node: n1
+            exp_annotations:
+              summary: "Telemetry volume db-prom is below 10% free."
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetryvolumespacelow
+
+  # healthy volume headroom does not fire
+  - input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="prom", persistentvolumeclaim="db-prom", node="n1"}'
+        values: '500x60'
+      - series: 'kubelet_volume_stats_capacity_bytes{namespace="prom", persistentvolumeclaim="db-prom", node="n1"}'
+        values: '1000x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: TelemetryVolumeSpaceLow
+        exp_alerts: []
+
+  # stale watchdog tick fires and a fresh tick does not
+  - input_series:
+      - series: 'vfo77_watchdog_last_tick_timestamp_seconds{job="vps-watchdog"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: VpsWatchdogTickStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: observability
+              basis: contract
+              component: vps-watchdog
+              alertname: VpsWatchdogTickStale
+              job: vps-watchdog
+            exp_annotations:
+              summary: VPS watchdog observation cycles are stale; a live process alone is not proof.
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#vpswatchdogtickstale
+
+  # gateway queue saturation above eighty percent fires
+  - input_series:
+      - series: 'otelcol_exporter_queue_size{namespace="alloy", instance="gw:4320", component="otlphttp/export"}'
+        values: '90x30'
+      - series: 'otelcol_exporter_queue_capacity{namespace="alloy", instance="gw:4320", component="otlphttp/export"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TelemetryGatewayQueueSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: observability
+              basis: provisional
+              component: alloy-otlp-gateway
+              alertname: TelemetryGatewayQueueSaturated
+              namespace: alloy
+              instance: gw:4320
+            exp_annotations:
+              summary: "OTLP exporter queue above the provisional 80% threshold for 10m on gw:4320; verify delivery and failure counters."
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#telemetrygatewayqueuesaturated
+
+  # oversized trace drops fire
+  - input_series:
+      - series: 'tempo_discarded_spans_total{reason="trace_too_large", instance="tempo-0"}'
+        values: '0 0 0 0 0 3'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TempoTraceDrops
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: observability
+              basis: invariant
+              component: tempo
+              alertname: TempoTraceDrops
+              instance: tempo-0
+              reason: trace_too_large
+            exp_annotations:
+              summary: Tempo discarded oversized traces in the last 15m; a 200 from the gateway hides this.
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#tempotracedrops
+
+  # aged hermes otel queue fires on the contract bound
+  - input_series:
+      - series: 'lab_otel_queue_oldest_age_seconds{job="local-llm", host_name="llm01"}'
+        values: '310x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HermesOtelQueueAged
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: observability
+              basis: contract
+              component: hermes
+              alertname: HermesOtelQueueAged
+              job: local-llm
+              host_name: llm01
+            exp_annotations:
+              summary: Hermes OTLP export queue holds spans beyond the 5m freshness contract bound.
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#hermesotelqueueaged
+
+  # Hermes tool error ratio fires per source above the provisional bound
+  - input_series:
+      - series: 'hermes_agent_operations_total{operation="tool", outcome="ok", cluster="lab", host_name="llm01", instance="llm01:9100", job="local-llm"}'
+        values: '100x60'
+      - series: 'hermes_agent_operations_total{operation="tool", outcome="error", cluster="lab", host_name="llm01", instance="llm01:9100", job="local-llm"}'
+        values: '0+10x60'
+    alert_rule_test:
+      - eval_time: 32m
+        alertname: HermesAgentOperationErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: observability
+              basis: provisional
+              component: hermes
+              alertname: HermesAgentOperationErrorRate
+              operation: tool
+              cluster: lab
+              host_name: llm01
+              instance: llm01:9100
+              job: local-llm
+            exp_annotations:
+              summary: "Hermes tool operations on llm01 above the provisional 50% error-like rate."
+              dashboard_url: https://grafana.prod.fondevilla.io/d/local-llm-inference
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#hermesagentoperationerrorrate
+
+  # alertmanager notification failures fire
+  - input_series:
+      - series: 'alertmanager_notifications_failed_total{namespace="prom", integration="webhook"}'
+        values: '0 0 0 0 0 1'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AlertmanagerNotificationFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: observability
+              basis: invariant
+              component: alertmanager
+              alertname: AlertmanagerNotificationFailures
+              namespace: prom
+              integration: webhook
+            exp_annotations:
+              summary: "Alertmanager failed to deliver webhook notifications in the last 10m."
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#alertmanagernotificationfailures
+
+  # completed turns are lifecycle events, never operational errors
+  - input_series:
+      - series: 'hermes_agent_operations_total{operation="turn", outcome="completed", host_name="healthy-canary"}'
+        values: '0+10x70'
+      - series: 'hermes_agent_operations_total{operation="tool", outcome="ok", host_name="healthy-canary"}'
+        values: '0+10x70'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: HermesAgentOperationErrorRate
+        exp_alerts: []
+
+  # healthy zeros and absent operation samples do not create an error rate
+  - input_series:
+      - series: 'hermes_agent_operations_total{operation="tool", outcome="error", host_name="zero-canary"}'
+        values: '0x70'
+      - series: 'hermes_agent_operations_total{operation="tool", outcome="ok", host_name="zero-canary"}'
+        values: '0x70'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: HermesAgentOperationErrorRate
+        exp_alerts: []
+
+  # two Hermes sources retain separate identity and one error cannot be averaged away
+  - input_series:
+      - series: 'hermes_agent_operations_total{operation="tool", outcome="ok", host_name="good", instance="good:1"}'
+        values: '0+10x70'
+      - series: 'hermes_agent_operations_total{operation="tool", outcome="ok", host_name="bad", instance="bad:1"}'
+        values: '0x70'
+      - series: 'hermes_agent_operations_total{operation="tool", outcome="error", host_name="bad", instance="bad:1"}'
+        values: '0+10x70'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: HermesAgentOperationErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: observability
+              basis: provisional
+              component: hermes
+              alertname: HermesAgentOperationErrorRate
+              operation: tool
+              host_name: bad
+              instance: bad:1
+            exp_annotations:
+              summary: "Hermes tool operations on bad above the provisional 50% error-like rate."
+              dashboard_url: https://grafana.prod.fondevilla.io/d/local-llm-inference
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#hermesagentoperationerrorrate
+
+  # PR44 receiver heartbeat-age visibility uses its actual exported gauge
+  - input_series:
+      - series: 'vfo77_watchdog_last_heartbeat_timestamp_seconds{job="vps-watchdog", host_name="vps"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: VpsWatchdogHeartbeatStale
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: VpsWatchdogHeartbeatStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: observability
+              basis: contract
+              component: vps-watchdog
+              alertname: VpsWatchdogHeartbeatStale
+              job: vps-watchdog
+              host_name: vps
+            exp_annotations:
+              summary: VPS watchdog has not received a central heartbeat within its 5m PR44 receive-age bound.
+              runbook_url: https://github.com/vFondevilla/k8s-homelab/blob/main/k8s/apps/platform/prometheus/staged/alerting/RUNBOOK.md#vpswatchdogheartbeatstale
+
+  - input_series:
+      - series: 'vfo77_watchdog_last_heartbeat_timestamp_seconds{job="vps-watchdog", host_name="vps"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VpsWatchdogHeartbeatStale
+        exp_alerts: []
