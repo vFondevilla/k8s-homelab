@@ -1,0 +1,7 @@
+# GATED VALUES PATCH: apply only after the sender-side token Secret exists
+# and the private HTTPS heartbeat endpoint is verified. Keep this patch out
+# of the active values composition until the PR44 endpoint and Secret gates pass.
+alertmanager:
+  alertmanagerSpec:
+    secrets:
+      - vps-watchdog-heartbeat
