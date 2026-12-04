@@ -1,0 +1,113 @@
+# Garage single-node deployment on truenas-iscsi (ext4, Retain).
+# Chart: garage 0.10.7 (appVersion v2.6.0), repo https://garagehq.deuxfleurs.fr/_helm
+
+garage:
+  # Single-node mode: StatefulSet replica 1, `garage server --single-node`,
+  # replication_factor = 1 in the rendered garage.toml.
+  singleNode: true
+  replicationFactor: "1"
+
+  # sqlite is the durability-first engine choice. On a single iSCSI zvol behind
+  # a shared TrueNAS, metadata durability after unclean detach wins over the
+  # raw speed of lmdb.
+  dbEngine: "sqlite"
+  consistencyMode: "consistent"
+
+  # Small objects can be stored inline in the metadata database. Avoid
+  # snapshot copies of expiring payloads in the initial disposable-data
+  # rollout; both PVCs remain durable through ordinary pod restarts.
+  metadataAutoSnapshotInterval: ""
+
+  # RPC secret comes from External Secrets (base/external-secrets.yaml).
+  existingRpcSecret: garage-rpc-secret
+  # Garage's admin API is bearer-token authenticated; this root token is
+  # supplied through ESO and is never placed in the generated config map.
+  # Bootstrap uses a separately scoped token stored in garage-admin-token.
+
+  s3:
+    api:
+      # Path-style access is the supported contract. root_domain is only used
+      # for vhost-style buckets and the /check endpoint, neither of which is
+      # enabled here. The value is an inert placeholder; VFO-63 owns any real
+      # private DNS name.
+      region: us-east-1
+      rootDomain: ".s3.garage.internal"
+    web:
+      # Website exposure is not used. No bucket is ever made public.
+      rootDomain: ".web.garage.internal"
+
+deployment:
+  replicaCount: 1
+
+environment:
+  - name: GARAGE_ADMIN_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: garage-root-admin-token
+        key: adminToken
+
+persistence:
+  enabled: true
+  meta:
+    storageClass: truenas-iscsi
+    # DEPLOYMENT GATE: placeholder from the planning envelope, not a measured
+    # value. Replace with the VFO-62 baseline capacity before activation.
+    size: 10Gi
+  data:
+    storageClass: truenas-iscsi
+    # DEPLOYMENT GATE: placeholder from the planning envelope, not a measured
+    # value. Must cover (stored bytes/day x retention x RF1) plus compaction,
+    # metadata and at least 30% headroom per VFO-12. Replace with the VFO-62
+    # measured capacity before activation.
+    size: 100Gi
+
+image:
+  repository: dxflrs/amd64_garage
+  tag: v2.6.0
+
+initImage:
+  repository: busybox
+  tag: "1.37"
+
+service:
+  admin:
+    # ClusterIP only. The admin API serves /health, /metrics and the v2
+    # administration API and must never leave the cluster network.
+    enabled: true
+
+livenessProbe:
+  httpGet:
+    path: /health
+    port: 3903
+  initialDelaySeconds: 15
+  periodSeconds: 30
+
+readinessProbe:
+  httpGet:
+    path: /health
+    port: 3903
+  initialDelaySeconds: 5
+  periodSeconds: 10
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 2Gi
+
+monitoring:
+  metrics:
+    enabled: true
+    serviceMonitor:
+      enabled: true
+      interval: 30s
+      scrapeTimeout: 10s
+
+ingress:
+  s3:
+    api:
+      enabled: false
+    web:
+      enabled: false
