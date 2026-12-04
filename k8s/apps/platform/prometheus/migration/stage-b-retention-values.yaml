@@ -1,0 +1,7 @@
+# Staged only. Activate with destination storage after measured capacity proof.
+prometheus:
+  prometheusSpec:
+    retention: 30d
+    # Recalculate to <=70% of verified destination capacity, with logical
+    # 30d footprint + head/WAL/compaction headroom and >=30% remaining.
+    retentionSize: __MEASURED_RETENTION_CAP__

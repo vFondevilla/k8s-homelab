@@ -1,0 +1,17 @@
+# Separate operator worksheet. Rebind the preserved old PV only after verifying
+# it is Released, reclaimPolicy=Retain, and claimRef has been cleared safely.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: __VERIFIED_STATEFULSET_PVC__
+  namespace: prom
+  labels:
+    app.kubernetes.io/instance: kube-prometheus-stack
+    vfondevilla.io/stage: vfo65-rollback
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: __VERIFIED_OLD_STORAGE_CLASS__
+  volumeName: __VERIFIED_OLD_PV__
+  resources:
+    requests:
+      storage: __VERIFIED_OLD_CAPACITY__

@@ -1,0 +1,18 @@
+# Deliberately NOT part of migration/kustomization.yaml. This template is an
+# operator worksheet, not an apply-ready claim. Replace every token only after
+# inventory and stop-writer gates. No apply/guard script is supplied.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: __VERIFIED_STATEFULSET_PVC__
+  namespace: prom
+  labels:
+    app.kubernetes.io/instance: kube-prometheus-stack
+    vfondevilla.io/stage: vfo65-cutover
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: truenas-iscsi
+  volumeName: __VERIFIED_NEW_PV__
+  resources:
+    requests:
+      storage: __MEASURED_CAPACITY__

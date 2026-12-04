@@ -1,0 +1,23 @@
+# Executable Helm values overlay. Apply only after private ingress/policy,
+# gateway and cumulative temporality acceptance. This file is not Argo-discovered.
+prometheus:
+  prometheusSpec:
+    enableRemoteWriteReceiver: true
+    enableFeatures:
+      - exemplar-storage
+    exemplars:
+      maxSize: 100000
+    tsdb:
+      outOfOrderTimeWindow: 1h
+    additionalConfig:
+      enableOTLPReceiver: true
+      otlp:
+        translationStrategy: UnderscoreEscapingWithSuffixes
+        promoteResourceAttributes:
+          - service.name
+          - service.namespace
+          - service.instance.id
+          - service.version
+          - deployment.environment.name
+          - k8s.cluster.name
+          - host.name
