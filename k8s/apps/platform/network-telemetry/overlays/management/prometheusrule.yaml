@@ -1,0 +1,83 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: network-telemetry
+  namespace: network-telemetry
+  labels:
+    app.kubernetes.io/part-of: network-telemetry
+spec:
+  groups:
+    - name: network-telemetry-availability
+      rules:
+        # Exporter/collector failure, not device-down: every probe target
+        # scrape is failing at once. NetworkDeviceUnreachable on a single
+        # device while this does not fire means the device path is down.
+        - alert: BlackboxExporterDown
+          expr: >
+            count(up{job=~"blackbox-.*"}) > 0
+            and count(up{job=~"blackbox-.*"} == 0) == count(up{job=~"blackbox-.*"})
+          for: 5m
+          labels:
+            severity: critical
+            component: blackbox-exporter
+          annotations:
+            summary: >
+              All blackbox probe targets are failing. Treat as collector
+              failure, not as every device being down.
+        - alert: NetworkDeviceUnreachable
+          expr: probe_success{job=~"blackbox-.*"} == 0
+          for: 3m
+          labels:
+            severity: warning
+            component: blackbox-exporter
+          annotations:
+            summary: >
+              Probe {{ $labels.module }} against {{ $labels.device }}
+              ({{ $labels.instance }}) is failing. Ignore while
+              BlackboxExporterDown is firing. The
+              device=test-disabled-target instance is expected to fire and
+              is the standing pipeline check.
+        - alert: SnmpExporterDown
+          expr: >
+            count(up{job=~".*snmp.*"}) > 0
+            and count(up{job=~".*snmp.*"} == 0) == count(up{job=~".*snmp.*"})
+          for: 5m
+          labels:
+            severity: critical
+            component: snmp-exporter
+          annotations:
+            summary: >
+              All SNMP scrape targets are failing. Treat as exporter or
+              auth failure, not as every device being down.
+        - alert: SnmpDeviceUnreachable
+          expr: up{job=~".*snmp.*"} == 0
+          for: 5m
+          labels:
+            severity: warning
+            component: snmp-exporter
+          annotations:
+            summary: >
+              SNMP scrape of {{ $labels.target }} ({{ $labels.instance }})
+              is failing. Ignore while SnmpExporterDown is firing.
+        - alert: SnmpScrapeSlow
+          expr: snmp_scrape_duration_seconds > 10
+          for: 15m
+          labels:
+            severity: warning
+            component: snmp-exporter
+          annotations:
+            summary: >
+              SNMP walk of {{ $labels.target }} takes
+              {{ $value | humanizeDuration }}; check device CPU or widen the
+              scrape budget deliberately.
+        # sysUpTime is TimeTicks since agent start; a low value means the
+        # device (or its SNMP agent) restarted recently.
+        - alert: NetworkDeviceRecentlyRebooted
+          expr: sysUpTime < 600
+          for: 1m
+          labels:
+            severity: info
+            component: snmp-exporter
+          annotations:
+            summary: >
+              {{ $labels.device }} reports sysUpTime below 10 minutes.

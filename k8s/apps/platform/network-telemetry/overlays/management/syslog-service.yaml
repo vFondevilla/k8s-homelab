@@ -1,0 +1,47 @@
+# LAN-reachable syslog ingress (staged). The LoadBalancer IP is allocated
+# from the staged network-telemetry pool below. Activation gates (README):
+# verify the pool block is free, verify how existing pool IPs are announced
+# on the LAN (BGP advertisement vs ARP), and confirm the gateway/switches
+# can route to it before pointing devices at it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: syslog-lan
+  namespace: network-telemetry
+  labels:
+    app.kubernetes.io/name: syslog-lan
+    telemetry.fondevilla.io/syslog: lan
+spec:
+  type: LoadBalancer
+  # Preserves the true device source address for the NetworkPolicy allowlist
+  # and for spoofing triage.
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/instance: network-syslog
+  ports:
+    - name: syslog-rfc3164-tcp
+      protocol: TCP
+      port: 514
+      targetPort: 60514
+    - name: syslog-rfc3164-udp
+      protocol: UDP
+      port: 514
+      targetPort: 60514
+    - name: syslog-rfc5424-tcp
+      protocol: TCP
+      port: 6514
+      targetPort: 60614
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: network-telemetry-lb-ip-pool
+  namespace: network-telemetry
+spec:
+  blocks:
+    - start: 10.253.0.150
+      stop: 10.253.0.155
+  serviceSelector:
+    matchLabels:
+      telemetry.fondevilla.io/syslog: lan

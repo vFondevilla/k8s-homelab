@@ -1,0 +1,175 @@
+# Staged syslog collector for network devices (VFO-72).
+# Chart pin matches the existing platform Alloy (chart 0.12.0, Alloy v1.7.0).
+crds:
+  create: false
+
+controller:
+  type: deployment
+  replicas: 1
+
+alloy:
+  configMap:
+    content: |
+      // Network device syslog collector (VFO-72). Staged: not registered for sync.
+      // Receives syslog from allowlisted LAN devices. The transport allowlist is
+      // enforced by the staged NetworkPolicy and the LoadBalancer source policy,
+      // not by this config (see README rollout gates).
+
+      // Promote parsed syslog fields (internal __syslog_message_* labels) to real
+      // labels. severity and facility arrive as normalized names.
+      prometheus.relabel "syslog_fields" {
+        forward_to = []
+
+        rule {
+          source_labels = ["__syslog_message_hostname"]
+          target_label  = "host"
+        }
+        rule {
+          source_labels = ["__syslog_message_severity"]
+          target_label  = "severity"
+        }
+        rule {
+          source_labels = ["__syslog_message_facility"]
+          target_label  = "facility"
+        }
+        rule {
+          source_labels = ["__syslog_message_app_name"]
+          target_label  = "appname"
+        }
+        rule {
+          source_labels = ["__syslog_message_proc_id"]
+          target_label  = "procid"
+        }
+        rule {
+          source_labels = ["__syslog_message_msg_id"]
+          target_label  = "msgid"
+        }
+      }
+
+      loki.source.syslog "devices" {
+        forward_to    = [loki.process.devices.receiver]
+        relabel_rules = prometheus.relabel.syslog_fields.rules
+
+        // Legacy BSD (RFC 3164) devices. Assign each device to a listener only
+        // after its syslog format is verified live (see README rollout gates).
+        listener {
+          address                = "0.0.0.0:60514"
+          protocol               = "tcp"
+          syslog_format          = "rfc3164"
+          idle_timeout           = "5m"
+          // RFC 3164 timestamps carry no year; with the pinned Alloy 1.7 the
+          // incoming-timestamp path yields year-zero entries that Loki rejects.
+          // Receive time is used instead (trusted, monotonic). Revisit on Alloy
+          // upgrade (rfc3164_default_to_current_year exists in newer releases).
+          use_incoming_timestamp = false
+          labels = {
+            service     = "syslog",
+            cluster     = "management",
+            environment = "lab",
+          }
+          // Staged TLS: enable per device only after device-side TLS syslog
+          // support is verified live (see README rollout gates).
+          // tls_config {
+          //   cert_file      = "/etc/syslog-tls/tls.crt"
+          //   key_file       = "/etc/syslog-tls/tls.key"
+          //   client_ca_file = "/etc/syslog-tls/ca.crt"
+          // }
+        }
+
+        // UDP fallback for legacy devices only. UDP syslog is spoofable and
+        // unacknowledged; identity from UDP sources is untrusted (see README).
+        listener {
+          address                = "0.0.0.0:60514"
+          protocol               = "udp"
+          syslog_format          = "rfc3164"
+          max_message_length     = 4096
+          use_incoming_timestamp = false
+          labels = {
+            service     = "syslog",
+            cluster     = "management",
+            environment = "lab",
+          }
+        }
+
+        // RFC 5424 devices (preferred where the device supports it).
+        listener {
+          address                = "0.0.0.0:60614"
+          protocol               = "tcp"
+          syslog_format          = "rfc5424"
+          idle_timeout           = "5m"
+          use_incoming_timestamp = true
+          labels = {
+            service     = "syslog",
+            cluster     = "management",
+            environment = "lab",
+          }
+        }
+      }
+
+      loki.process "devices" {
+        forward_to = [loki.write.loki.receiver]
+
+        // Trusted device identity: canonical names only, from the allowlisted
+        // hostname mapping. Anything unmapped or spoofed becomes "unknown" so it
+        // cannot create unbounded Loki streams. The real transport control is the
+        // source-address allowlist (NetworkPolicy + LB source policy).
+        stage.match {
+          selector = "{host=\"udm.home\"}"
+          stage.static_labels {
+            values = {
+              device = "unifi-gateway",
+            }
+          }
+        }
+        stage.match {
+          selector = "{host=\"USW-Pro-Max-48\"}"
+          stage.static_labels {
+            values = {
+              device = "unifi-core-switch",
+            }
+          }
+        }
+        stage.match {
+          selector = "{host=\"mikrotik-crs305\"}"
+          stage.static_labels {
+            values = {
+              device = "mikrotik-storage-switch",
+            }
+          }
+        }
+        stage.match {
+          selector = "{host=\"truenas\"}"
+          stage.static_labels {
+            values = {
+              device = "truenas",
+            }
+          }
+        }
+        stage.match {
+          selector = "{device=\"\"}"
+          stage.static_labels {
+            values = {
+              device = "unknown",
+            }
+          }
+        }
+
+        // Keep only bounded, low-cardinality labels indexed (VFO-66 contract:
+        // service, cluster, environment, device, severity). structured_metadata
+        // moves the listed source labels out of the index.
+        stage.structured_metadata {
+          values = {
+            syslog_host     = "host",
+            syslog_facility = "facility",
+            syslog_appname  = "appname",
+            syslog_procid   = "procid",
+            syslog_msgid    = "msgid",
+          }
+        }
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url = "http://loki.loki.svc.cluster.local:3100/loki/api/v1/push"
+        }
+      }

@@ -1,0 +1,320 @@
+# Private availability probes (VFO-72). Vantage point: the management
+# cluster network (Cilium pods on the LAN). WAN-path monitoring is owned by
+# the VPS watchdog (VFO-77), not by these probes.
+#
+# Failure attribution: BlackboxExporterDown fires only when every probe
+# target is down (exporter/collector failure). NetworkDeviceUnreachable
+# fires per target and is meaningful only while the exporter is up.
+#
+# Target evidence is recorded per probe. "measured" = read-only probe from
+# the VFO-72 work session; "documented" = repo evidence, verify at gate.
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: icmp-unifi-gateway
+  namespace: network-telemetry
+  labels:
+    device: unifi-gateway
+spec:
+  jobName: blackbox-icmp
+  module: icmp_ping
+  interval: 30s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 10.1.0.1
+      labels:
+        device: unifi-gateway
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: icmp-unifi-core-switch
+  namespace: network-telemetry
+  labels:
+    device: unifi-core-switch
+spec:
+  jobName: blackbox-icmp
+  module: icmp_ping
+  interval: 30s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 10.1.0.147
+      labels:
+        device: unifi-core-switch
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: icmp-mikrotik-storage-switch
+  namespace: network-telemetry
+  labels:
+    device: mikrotik-storage-switch
+spec:
+  jobName: blackbox-icmp
+  module: icmp_ping
+  interval: 30s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 10.1.0.254
+      labels:
+        device: mikrotik-storage-switch
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: icmp-truenas
+  namespace: network-telemetry
+  labels:
+    device: truenas
+spec:
+  jobName: blackbox-icmp
+  module: icmp_ping
+  interval: 30s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 10.1.0.3
+      labels:
+        device: truenas
+---
+# Disabled test target (RFC 5737 TEST-NET-1, unroutable). Expected steady
+# state: probe_success == 0 with the exporter up. This is the standing
+# "clear availability signal" check required by the VFO-72 validation list.
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: icmp-disabled-test-target
+  namespace: network-telemetry
+  labels:
+    device: test-disabled-target
+spec:
+  jobName: blackbox-icmp
+  module: icmp_ping
+  interval: 30s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 192.0.2.10
+      labels:
+        device: test-disabled-target
+---
+# TCP service probes. 443 endpoints measured open during VFO-72 staging.
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: tcp-unifi-gateway-https
+  namespace: network-telemetry
+  labels:
+    device: unifi-gateway
+spec:
+  jobName: blackbox-tcp
+  module: tcp_connect
+  interval: 30s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 10.1.0.1:443
+      labels:
+        device: unifi-gateway
+        service: unifi-controller-api
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: tcp-truenas-api
+  namespace: network-telemetry
+  labels:
+    device: truenas
+spec:
+  jobName: blackbox-tcp
+  module: tcp_connect
+  interval: 30s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 10.1.0.3:443
+      labels:
+        device: truenas
+        service: truenas-api
+---
+# RouterOS native API port documented in infra/stacks/mikrotik/README.md.
+# Verify live at the rollout gate before keeping this probe enabled.
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: tcp-mikrotik-api
+  namespace: network-telemetry
+  labels:
+    device: mikrotik-storage-switch
+spec:
+  jobName: blackbox-tcp
+  module: tcp_connect
+  interval: 30s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 10.1.0.254:8728
+      labels:
+        device: mikrotik-storage-switch
+        service: routeros-api
+---
+# HTTP probes for lab dependencies measured HTTP 200 in the VFO-62 baseline.
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: http-grafana-health
+  namespace: network-telemetry
+  labels:
+    device: grafana
+spec:
+  jobName: blackbox-http
+  module: http_2xx
+  interval: 60s
+  scrapeTimeout: 15s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - https://grafana.prod.fondevilla.io/api/health
+      labels:
+        device: grafana
+        service: grafana
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: http-litellm-liveliness
+  namespace: network-telemetry
+  labels:
+    device: litellm
+spec:
+  jobName: blackbox-http
+  module: http_2xx
+  interval: 60s
+  scrapeTimeout: 15s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - https://litellm.apps.fondevilla.io/health/liveliness
+      labels:
+        device: litellm
+        service: litellm
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: http-argocd-healthz
+  namespace: network-telemetry
+  labels:
+    device: argocd
+spec:
+  jobName: blackbox-http
+  module: http_2xx
+  interval: 60s
+  scrapeTimeout: 15s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - https://argo.cp.fondevilla.io/healthz
+      labels:
+        device: argocd
+        service: argocd
+---
+# DNS probes through the in-cluster resolver (kube-dns service).
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: dns-grafana-name
+  namespace: network-telemetry
+  labels:
+    device: dns
+spec:
+  jobName: blackbox-dns
+  module: dns_resolve_grafana
+  interval: 60s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - kube-dns.kube-system.svc.cluster.local:53
+      labels:
+        device: dns
+        service: kube-dns
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: dns-argo-name
+  namespace: network-telemetry
+  labels:
+    device: dns
+spec:
+  jobName: blackbox-dns
+  module: dns_resolve_argo
+  interval: 60s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - kube-dns.kube-system.svc.cluster.local:53
+      labels:
+        device: dns
+        service: kube-dns
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: dns-litellm-name
+  namespace: network-telemetry
+  labels:
+    device: dns
+spec:
+  jobName: blackbox-dns
+  module: dns_resolve_litellm
+  interval: 60s
+  scrapeTimeout: 10s
+  prober:
+    url: blackbox-exporter.network-telemetry.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - kube-dns.kube-system.svc.cluster.local:53
+      labels:
+        device: dns
+        service: kube-dns

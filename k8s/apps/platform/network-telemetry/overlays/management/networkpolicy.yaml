@@ -1,0 +1,95 @@
+# Staged NetworkPolicies for the network-telemetry namespace (VFO-72).
+# Concrete allowlists; live enforcement verification (Cilium policy enable
+# mode, LAN source preservation through the LoadBalancer) is an explicit
+# rollout gate in the README.
+#
+# Source allowlist rationale: every inventoried network device lives in
+# 10.1.0.0/24 (gateway .1, TrueNAS .3, core switch .147, storage switch
+# .254). Widen only with a reviewed device inventory change.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: syslog-collector
+  namespace: network-telemetry
+  labels:
+    app.kubernetes.io/name: network-syslog
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: alloy
+      app.kubernetes.io/instance: network-syslog
+  ingress:
+    # Allowlisted device LAN. Unauthorized sources are rejected here
+    # (transport-level control; the app additionally maps unknown
+    # hostnames to device="unknown").
+    - fromCIDRSet:
+        - cidr: 10.1.0.0/24
+      toPorts:
+        - ports:
+            - port: "60514"
+              protocol: TCP
+            - port: "60514"
+              protocol: UDP
+            - port: "60614"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: loki
+            app.kubernetes.io/name: loki
+      toPorts:
+        - ports:
+            - port: "3100"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: blackbox-exporter
+  namespace: network-telemetry
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus-blackbox-exporter
+      app.kubernetes.io/instance: blackbox
+  ingress:
+    # Prometheus (prom namespace) scrapes the prober.
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: prom
+            app.kubernetes.io/name: prometheus
+  egress:
+    # Probe targets: management LAN, lab LoadBalancer range, storage VLAN.
+    - toCIDRSet:
+        - cidr: 10.1.0.0/24
+        - cidr: 10.253.0.0/24
+        - cidr: 10.254.0.0/24
+        - cidr: 192.0.2.10/32
+    # DNS probes to kube-dns and resolver forwarding upstream.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: default-deny-network-telemetry
+  namespace: network-telemetry
+spec:
+  endpointSelector: {}
+  enableDefaultDeny:
+    ingress: true
+    egress: true
