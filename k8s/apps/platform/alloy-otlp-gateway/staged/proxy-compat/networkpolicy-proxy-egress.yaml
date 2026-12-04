@@ -1,0 +1,25 @@
+# Additive to PR39's egress policy; does not replace native write/DNS flows.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: telemetry-proxy-otlp-sources-egress
+  namespace: observability-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: telemetry-proxy
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: alloy
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
+              app.kubernetes.io/instance: alloy-otlp-gateway
+      ports:
+        - port: 4328
+          protocol: TCP
+        - port: 4338
+          protocol: TCP

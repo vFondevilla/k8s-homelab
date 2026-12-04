@@ -1,0 +1,483 @@
+alloy:
+  configMap:
+    create: true
+    # tests/check-render.py extracts this content from the rendered ConfigMap
+    # and validates it with the pinned Alloy executable.
+    content: |
+      // alloy-otlp-gateway: central OTLP intake and routing for the management
+      // cluster (VFO-68). This role receives OTLP only. It never scrapes, never
+      // tails files, and never owns a log or metric collection source. See
+      // TELEMETRY_CONTRACT.md for the shared contract used by VFO-69..VFO-74.
+      //
+      // Durability: all queues below are bounded in memory. A process restart,
+      // queue overflow, or retry expiry loses telemetry. No persistent OTLP queue
+      // is promised and no preview/experimental persistence component (for example
+      // a file storage extension) is used. Scrape-owning roles (tenant/VPS cluster
+      // collectors, VFO-70) keep their separate native remote-write WAL; that WAL
+      // is deliberately not used here.
+      //
+      // Every component and attribute name below was validated against the pinned
+      // Grafana Alloy v1.22.0 executable (`alloy validate`).
+
+      // ---------------------------------------------------------------------------
+      // Intake
+      // ---------------------------------------------------------------------------
+      // In-cluster senders reach this Service directly (alloy-otlp-gateway.alloy.svc
+      // :4317 gRPC, :4318 HTTP/protobuf). Remote senders arrive through the
+      // authenticated observability-ingress write proxy (PR39/VFO-63), which
+      // terminates Basic auth, strips the Authorization header, and proxies only
+      // POST /v1/{traces,metrics,logs} to :4318. No public receiver exists.
+
+      // Standard ports are management-only. Remote sources are mapped by the
+      // authenticated PR39 proxy to distinct receiver ports below.
+      otelcol.receiver.otlp "management" {
+        grpc {
+          endpoint          = "0.0.0.0:4317"
+          max_recv_msg_size = "16MiB"
+        }
+
+        http {
+          endpoint              = "0.0.0.0:4318"
+          max_request_body_size = "16MiB"
+        }
+
+        output {
+          traces  = [otelcol.processor.transform.identity_management.input]
+          metrics = [otelcol.processor.transform.identity_management.input]
+          logs    = [otelcol.processor.transform.identity_management.input]
+        }
+      }
+
+      // Synthetic fixtures only. Replace these IDs from the accepted inventory
+      // before activation; unmapped credentials have no proxy route and fail closed.
+      otelcol.receiver.otlp "tenant_fixture_a" {
+        http {
+          endpoint = "0.0.0.0:4328"
+          max_request_body_size = "16MiB"
+        }
+        output {
+          traces = [otelcol.processor.transform.identity_tenant_fixture_a.input]
+          metrics = [otelcol.processor.transform.identity_tenant_fixture_a.input]
+          logs = [otelcol.processor.transform.identity_tenant_fixture_a.input]
+        }
+      }
+
+      otelcol.receiver.otlp "standalone_linux_fixture" {
+        http {
+          endpoint = "0.0.0.0:4338"
+          max_request_body_size = "16MiB"
+        }
+        output {
+          traces = [otelcol.processor.transform.identity_standalone_linux_fixture.input]
+          metrics = [otelcol.processor.transform.identity_standalone_linux_fixture.input]
+          logs = [otelcol.processor.transform.identity_standalone_linux_fixture.input]
+        }
+      }
+
+      // Backpressure guard: shed load before the container memory limit instead of
+      // being OOM-killed with the whole process.
+      otelcol.processor.memory_limiter "main" {
+        check_interval         = "1s"
+        limit                  = "384MiB"
+        spike_limit_percentage = 25
+
+        output {
+          traces  = [otelcol.processor.transform.redact.input]
+          metrics = [otelcol.processor.transform.redact.input]
+          logs    = [otelcol.processor.transform.redact.input]
+        }
+      }
+
+      // ---------------------------------------------------------------------------
+      // Authoritative identity stamping
+      // ---------------------------------------------------------------------------
+      // The management route is trusted by its in-cluster boundary. Remote
+      // identity is selected by the authenticated proxy's credential-to-port
+      // map; no default remote route exists. Each receiver is wired to one static
+      // identity transform and client attributes/headers cannot choose it.
+      // service.* remains sender metadata only.
+      //
+      // OTTL v1.22 does not expose span-link attributes. Source onboarding that
+      // emits span links with attributes is gated until its SDK strips them.
+
+      otelcol.processor.transform "identity_management" {
+        trace_statements {
+          context = "resource"
+          statements = [
+            "set(attributes[\"k8s.cluster.name\"], \"management\")",
+            "delete_key(attributes, \"host.name\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        metric_statements {
+          context = "resource"
+          statements = [
+            "set(attributes[\"k8s.cluster.name\"], \"management\")",
+            "delete_key(attributes, \"host.name\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        log_statements {
+          context = "resource"
+          statements = [
+            "set(attributes[\"k8s.cluster.name\"], \"management\")",
+            "delete_key(attributes, \"host.name\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        output {
+          traces = [otelcol.processor.memory_limiter.main.input]
+          metrics = [otelcol.processor.memory_limiter.main.input]
+          logs = [otelcol.processor.memory_limiter.main.input]
+        }
+      }
+
+      otelcol.processor.transform "identity_tenant_fixture_a" {
+        trace_statements {
+          context = "resource"
+          statements = [
+            "set(attributes[\"k8s.cluster.name\"], \"tenant-fixture-a\")",
+            "delete_key(attributes, \"host.name\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        metric_statements {
+          context = "resource"
+          statements = [
+            "set(attributes[\"k8s.cluster.name\"], \"tenant-fixture-a\")",
+            "delete_key(attributes, \"host.name\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        log_statements {
+          context = "resource"
+          statements = [
+            "set(attributes[\"k8s.cluster.name\"], \"tenant-fixture-a\")",
+            "delete_key(attributes, \"host.name\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        output {
+          traces = [otelcol.processor.memory_limiter.main.input]
+          metrics = [otelcol.processor.memory_limiter.main.input]
+          logs = [otelcol.processor.memory_limiter.main.input]
+        }
+      }
+
+      otelcol.processor.transform "identity_standalone_linux_fixture" {
+        trace_statements {
+          context = "resource"
+          statements = [
+            "delete_key(attributes, \"k8s.cluster.name\")",
+            "set(attributes[\"host.name\"], \"linux-fixture\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        metric_statements {
+          context = "resource"
+          statements = [
+            "delete_key(attributes, \"k8s.cluster.name\")",
+            "set(attributes[\"host.name\"], \"linux-fixture\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        log_statements {
+          context = "resource"
+          statements = [
+            "delete_key(attributes, \"k8s.cluster.name\")",
+            "set(attributes[\"host.name\"], \"linux-fixture\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        output {
+          traces = [otelcol.processor.memory_limiter.main.input]
+          metrics = [otelcol.processor.memory_limiter.main.input]
+          logs = [otelcol.processor.memory_limiter.main.input]
+        }
+      }
+
+      // OTTL v1.22 covers resource/scope/span/event and metric datapoint
+      // contexts. Span-link attributes are not transformable here; any source
+      // producing links with attributes is gated until its SDK strips them.
+      otelcol.processor.transform "redact" {
+        trace_statements {
+          context = "resource"
+          statements = [
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+          ]
+        }
+
+        trace_statements {
+          context = "scope"
+          statements = [
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+          ]
+        }
+
+        trace_statements {
+          context = "span"
+          statements = [
+            "set(status.message, \"\")",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+          ]
+        }
+
+        trace_statements {
+          context = "spanevent"
+          statements = [
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+          ]
+        }
+
+        metric_statements {
+          context = "resource"
+          statements = [
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+            "keep_keys(attributes, [\"service.name\", \"service.namespace\", \"service.instance.id\", \"service.version\", \"deployment.environment.name\", \"k8s.cluster.name\", \"k8s.namespace.name\", \"host.name\"])",
+          ]
+        }
+
+        metric_statements {
+          context = "scope"
+          statements = [
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+            "keep_keys(attributes, [])",
+          ]
+        }
+
+        log_statements {
+          context = "resource"
+          statements = [
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+          ]
+        }
+
+        log_statements {
+          context = "scope"
+          statements = [
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+          ]
+        }
+
+        metric_statements {
+          context = "datapoint"
+          statements = [
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+            "keep_keys(attributes, [\"http.request.method\", \"http.route\", \"gen_ai.tool.name\", \"http.response.status_code\", \"error.type\", \"gen_ai.operation.name\", \"gen_ai.provider.name\", \"gen_ai.request.model\", \"gen_ai.response.model\", \"gen_ai.token.type\", \"llm.token.type\"])",
+          ]
+        }
+
+        log_statements {
+          context = "log"
+          statements = [
+            "set(body, \"[REDACTED structured log body]\") where not IsString(body)",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+            "replace_pattern(body, \"(?i)(bearer|basic)[^A-Za-z0-9]{1,3}[A-Za-z0-9._~+/=-]+\", \"$1=[REDACTED]\")",
+            "replace_pattern(body, \"(?i)(authorization|api[_-]?key|password|passwd|secret|access[_-]?token|token|cookie|set.cookie)[^A-Za-z0-9]{1,3}[A-Za-z0-9._~+/=-]+\", \"$1=[REDACTED]\")",
+          ]
+        }
+        output {
+          traces = [otelcol.processor.batch.main.input]
+          metrics = [otelcol.processor.batch.main.input]
+          logs = [otelcol.processor.batch.main.input]
+        }
+      }
+
+      otelcol.processor.batch "main" {
+        send_batch_size = 512
+        send_batch_max_size = 1024
+        timeout = "1s"
+        output {
+          traces = [otelcol.exporter.otlp.tempo.input]
+          metrics = [otelcol.exporter.otlphttp.prometheus.input]
+          logs = [otelcol.exporter.otlphttp.loki.input]
+        }
+      }
+
+      // ---------------------------------------------------------------------------
+      // Routing
+      // ---------------------------------------------------------------------------
+      // Endpoint contract (field names and suffix behavior verified against the
+      // pinned Alloy v1.22.0 build; end-to-end delivery verified against the
+      // pinned backends in tests/integration-gateway.py):
+      //
+      //   traces  -> Tempo 2.9.0 monolithic, OTLP/gRPC tempo.tempo.svc:4317
+      //   logs    -> Loki 3.6.7 native OTLP/HTTP POST
+      //              http://loki.loki.svc.cluster.local:3100/otlp/v1/logs
+      //   metrics -> Prometheus 3.1.0 (kube-prometheus-stack 68.4.5, release
+      //              kube-prometheus-stack in namespace prom; operator-generated
+      //              Service kube-prometheus-stack-prometheus.prom.svc:9090)
+      //              native OTLP/HTTP POST
+      //              http://kube-prometheus-stack-prometheus.prom.svc:9090/api/v1/otlp/v1/metrics
+      //
+      // The otlphttp exporter appends /v1/{signal} to client.endpoint by default;
+      // *_endpoint below are absolute full-URL overrides for the non-default
+      // backend paths. Receiver activation on Prometheus (PR43 stage-c) and the
+      // Loki Garage overlay (PR47) are independently staged; until they are
+      // accepted, the matching exporter queues, retries, then drops with visible
+      // metrics. That is expected and does not affect the other signals.
+      //
+      // Export budget: one active + one queued batch, one consumer, 3s
+      // request timeout and 10s retry give 32s nominal export budget plus 1s
+      // batching. CPU/scheduling latency is additional. Senders must separately
+      // enforce five-minute freshness; generic SDK timeout knobs are not proof.
+      // The pinned OTLP exporter treats Prometheus stale-sample HTTP 500 as
+      // permanent; transport/availability errors use the finite retry budget.
+      //
+      // Delivery proof: OTLP backends can accept a batch (HTTP 200 / gRPC OK) and
+      // still discard it (Tempo trace_too_large, Loki max-sample-age). Exporter
+      // success alone is not delivery proof; the contract requires watching
+      // tempo_discarded_spans_total{reason="trace_too_large"},
+      // loki_discarded_samples_total, and the exporter drop/error metrics listed
+      // in TELEMETRY_CONTRACT.md.
+
+      otelcol.exporter.otlp "tempo" {
+        client {
+          endpoint = "tempo.tempo.svc:4317"
+
+          tls {
+            insecure = true
+          }
+        }
+        timeout = "3s"
+
+        debug_metrics {
+          level = "normal"
+        }
+
+        retry_on_failure {
+          enabled          = true
+          initial_interval = "1s"
+          max_interval     = "2s"
+          max_elapsed_time = "10s"
+        }
+
+        sending_queue {
+          enabled       = true
+          queue_size    = 1
+          num_consumers = 1
+        }
+      }
+
+      otelcol.exporter.otlphttp "loki" {
+        client {
+          endpoint = "http://loki.loki.svc.cluster.local:3100"
+          timeout = "3s"
+        }
+
+        logs_endpoint = "http://loki.loki.svc.cluster.local:3100/otlp/v1/logs"
+
+        debug_metrics {
+          level = "normal"
+        }
+
+        retry_on_failure {
+          enabled          = true
+          initial_interval = "1s"
+          max_interval     = "2s"
+          max_elapsed_time = "10s"
+        }
+
+        sending_queue {
+          enabled       = true
+          queue_size    = 1
+          num_consumers = 1
+        }
+      }
+
+      otelcol.exporter.otlphttp "prometheus" {
+        client {
+          endpoint = "http://kube-prometheus-stack-prometheus.prom.svc:9090"
+          timeout = "3s"
+        }
+
+        metrics_endpoint = "http://kube-prometheus-stack-prometheus.prom.svc:9090/api/v1/otlp/v1/metrics"
+
+        debug_metrics {
+          level = "normal"
+        }
+
+        retry_on_failure {
+          enabled          = true
+          initial_interval = "1s"
+          max_interval     = "2s"
+          max_elapsed_time = "10s"
+        }
+
+        sending_queue {
+          enabled       = true
+          queue_size    = 1
+          num_consumers = 1
+        }
+      }
+
+  clustering:
+    enabled: false
+
+  # In-memory only by design. No persistence component is enabled; see README.
+  storagePath: /tmp/alloy
+
+  enableReporting: false
+
+  extraEnv:
+    - name: GOMEMLIMIT
+      value: "450MiB"
+
+  extraPorts:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+      appProtocol: http
+    - name: otlp-tenant-a
+      port: 4328
+      targetPort: 4328
+      protocol: TCP
+      appProtocol: http
+    - name: otlp-linux
+      port: 4338
+      targetPort: 4338
+      protocol: TCP
+      appProtocol: http
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+
+controller:
+  type: deployment
+  replicas: 1
+
+# The gateway performs no Kubernetes discovery; it only routes OTLP.
+rbac:
+  create: false
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+
+# CRDs (monitoring.grafana.com) are not used by this role and are already
+# owned by the existing `alloy` release in this namespace.
+crds:
+  create: false
