@@ -1,0 +1,39 @@
+---
+- name: Validate supported host, ownership and loopback listeners
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.system == 'Linux'
+      - alloy_arch_map[ansible_facts.architecture] is defined
+      - alloy_service_scope in ['system', 'user']
+      - alloy_node_collection in ['builtin', 'scrape', 'none']
+      - alloy_http_listen is match('^127[.]0[.]0[.]1:[0-9]+$')
+      - alloy_node_exporter_target is match('^127[.]0[.]0[.]1:[0-9]+$')
+      - not alloy_otlp_receiver | bool
+    fail_msg: >-
+      Check the host architecture, ownership and loopback settings. Local OTLP
+      forwarding is not deployable: finite retries do not bound queue residence.
+      Use the PR56 direct sender until an age-bounded host forwarder is verified.
+
+- name: Require authenticated HTTPS endpoints with their exact ingestion paths
+  ansible.builtin.assert:
+    that:
+      - alloy_remote_write_url == '' or alloy_remote_write_url is match('^https://[a-zA-Z0-9.:-]+/api/v1/write$')
+      - alloy_loki_push_url == '' or alloy_loki_push_url is match('^https://[a-zA-Z0-9.:-]+/loki/api/v1/push$')
+      - alloy_otlp_endpoint == ''
+      - (alloy_remote_write_url == '' and alloy_loki_push_url == '') or alloy_telemetry_auth_header is match('^(Basic|Bearer) [A-Za-z0-9._~+/=-]+$')
+      - "'\n' not in alloy_telemetry_auth_header and '\r' not in alloy_telemetry_auth_header"
+    fail_msg: Private HTTPS endpoints and a single-line per-host credential are required.
+  no_log: true
+
+- name: Limit extra scrapes to declared loopback endpoints
+  ansible.builtin.assert:
+    that:
+      - item.target is match('^127[.]0[.]0[.]1:[0-9]+$')
+      - item.job is match('^[a-zA-Z0-9_-]+$')
+      - item.scheme | default('http') in ['http', 'https']
+  loop: '{{ alloy_extra_scrape_jobs }}'
+
+- name: Validate exact journal unit matches
+  ansible.builtin.assert:
+    that: item is match('^[a-zA-Z0-9_.@:-]+[.]service$')
+  loop: '{{ alloy_journal_units }}'

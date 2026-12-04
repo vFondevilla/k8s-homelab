@@ -8,12 +8,12 @@ ansible_python_interpreter: /usr/bin/python3
 # journal. The actual address 10.1.1.230 is used above; the stale
 # 10.1.0.112 DNS record is deliberately not touched here.
 alloy_service_scope: user
+# Journal discovery uses system directories and the current user UID.
 alloy_node_collection: builtin
-alloy_journal_path: "/run/user/{{ ansible_facts.user_uid }}/journal"
 alloy_journal_units:
   - ds4-server.service
 alloy_extra_scrape_jobs:
-  - job: ds4
+  - job: local-llm
     target: 127.0.0.1:8000
     labels:
       instance: gx10

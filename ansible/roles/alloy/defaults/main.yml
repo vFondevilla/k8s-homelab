@@ -1,6 +1,6 @@
 ---
 # Opt-in gate. Hosts only receive the agent when explicitly enabled
-# (the observability group enables it; role default is inert).
+# Inventory membership only marks eligibility; explicit per-host opt-in is required.
 alloy_enabled: false
 
 # Identity stamped on every exported signal. Standalone hosts carry
@@ -14,12 +14,11 @@ alloy_service_scope: system
 alloy_service_user: alloy
 alloy_service_group: alloy
 # Least-required supplementary groups for the system service.
-# systemd-journal: read the system journal; adm: classic log files.
+# systemd-journal grants journal access. Add existing groups/ACLs only for
+# explicitly selected files; adm is not present on every supported distro.
 alloy_supplementary_groups:
   - systemd-journal
-  - adm
 
-alloy_tmp_dir: /var/tmp
 alloy_config_dir: "{{ '/etc/alloy' if alloy_service_scope == 'system' else ansible_env.HOME ~ '/.config/alloy' }}"
 alloy_state_dir: "{{ '/var/lib/alloy' if alloy_service_scope == 'system' else ansible_env.HOME ~ '/.local/state/alloy' }}"
 alloy_install_prefix: "{{ '/usr/local' if alloy_service_scope == 'system' else ansible_env.HOME ~ '/.local/opt' }}"
@@ -40,7 +39,7 @@ alloy_otlp_endpoint: ""
 # Full value of the Authorization header, e.g. "Basic <base64(user:pass)>".
 # Injected through the root:alloy 0640 EnvironmentFile, never into the
 # world-readable config file and never into Ansible output. Empty disables
-# authenticated export; the role then renders no authenticated endpoints.
+# authenticated export: preflight rejects any configured endpoint without it.
 alloy_telemetry_auth_header: ""
 
 # Node resource collection: builtin (Alloy's embedded unix exporter),
@@ -49,8 +48,7 @@ alloy_telemetry_auth_header: ""
 alloy_node_collection: none
 alloy_node_exporter_target: 127.0.0.1:9100
 
-# Additional loopback scrape jobs: list of
-# { job, url, labels: {..} }. url must be an http(s) URL on this host.
+# Additional loopback scrape jobs: {job, target: "127.0.0.1:port", labels: {..}}.
 alloy_extra_scrape_jobs: []
 
 # Scrape Alloy's own operational metrics when remote-write is configured.
@@ -59,8 +57,8 @@ alloy_self_scrape: true
 # Journal units collected explicitly, one source per unit. No broad
 # journal scraping by default.
 alloy_journal_units: []
-# Empty uses the system journal. For user-scope services set the user
-# journal path, e.g. /run/user/1000/journal.
+# Empty discovers /var/log/journal and /run/log/journal. User scope filters
+# by _SYSTEMD_USER_UNIT and _UID; it does not invent a per-user journal path.
 alloy_journal_path: ""
 
 # Explicitly selected container/application log files: list of
@@ -80,12 +78,17 @@ alloy_wal_min_keepalive_time: 5m
 # Bounds WAL disk and replay age: samples older than this are dropped.
 alloy_wal_max_keepalive_time: 60m
 
-# Local application OTLP receiver (loopback only) and its export.
+# Candidate local OTLP forwarding. The role rejects activation until queue
+# residency/expiry is implemented: exporter retry time does not bound age.
+# PR56 applications send directly using their deadline-aware transport.
 alloy_otlp_receiver: false
 alloy_otlp_grpc_listen: 127.0.0.1:4317
 alloy_otlp_http_listen: 127.0.0.1:4318
 alloy_otlp_export_timeout: 10s
-# Finite retry budget kept below the contract's five-minute replay age.
+# Retry duration applies after dequeue, NOT to total queue residence.
 alloy_otlp_retry_max_interval: 30s
 alloy_otlp_retry_max_elapsed: 240s
 alloy_otlp_queue_size: 256
+
+alloy_service_name: alloy
+alloy_unit_path: "{{ '/etc/systemd/system/' ~ alloy_service_name ~ '.service' if alloy_service_scope == 'system' else ansible_env.HOME ~ '/.config/systemd/user/' ~ alloy_service_name ~ '.service' }}"

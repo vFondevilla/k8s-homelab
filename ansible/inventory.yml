@@ -40,8 +40,8 @@ all:
           ansible_host: 10.1.0.19
           ansible_user: root
     # VFO-71: standalone Linux hosts eligible for the Alloy telemetry agent.
-    # Membership is the opt-in; pipelines stay inert until remote endpoints
-    # and per-host credentials are configured (see group_vars/observability).
+    # Set alloy_enabled=true per host after gates; pipelines need endpoints
+    # and per-host credentials are configured (see group_vars/observability_hosts).
     observability_hosts:
       children:
         llm_servers:

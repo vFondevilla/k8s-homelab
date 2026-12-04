@@ -43,9 +43,17 @@ prometheus.exporter.unix "host" {
   // installs; see the role README for per-host caveats.
 }
 
+discovery.relabel "node" {
+  targets = prometheus.exporter.unix.host.targets
+  rule {
+    target_label = "instance"
+    replacement  = "{{ alloy_host_name }}"
+  }
+}
+
 prometheus.scrape "node" {
   job_name        = "host-node"
-  targets         = prometheus.exporter.unix.host.targets
+  targets         = discovery.relabel.node.output
   scrape_interval = "{{ alloy_scrape_interval }}"
   forward_to      = [prometheus.remote_write.central.receiver]
 }
@@ -111,28 +119,34 @@ loki.process "host" {
     }
   }
 {% if alloy_redact_credentials %}
-  // Credential redaction before the native Loki push (contract requirement).
-  // Pinned Alloy replaces the whole match with a literal value (no group
-  // expansion), so each pattern matches the full key-and-secret span.
-  // Bounded known-shape patterns only; sources must still not log secrets.
+  // Redact known credential values while preserving JSON keys/quoting.
   stage.replace {
-    expression  = "(?i)(authorization\\s*[:=]\\s*[\"']?(?:bearer\\s+)?[^\\s\"',;]+)"
-    replace     = "[REDACTED]"
+    expression = "(?i)Bearer\\s+([^\\s\"\\x27,;]+)"
+    replace    = "[REDACTED]"
   }
   stage.replace {
-    expression  = "(?i)(bearer\\s+[A-Za-z0-9._~\\+/=-]{8,})"
-    replace     = "[REDACTED]"
+    expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)\"?\\s*[:=]\\s*\"((?:\\\\.|[^\"\\\\])*)\""
+    replace    = "[REDACTED]"
   }
   stage.replace {
-    expression  = "(?i)((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)[\"']?\\s*[:=]\\s*[\"']?[^\\s\"',;&]{4,})"
-    replace     = "[REDACTED]"
+    expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)'?\\s*[:=]\\s*'([^']*)'"
+    replace    = "[REDACTED]"
+  }
+  stage.replace {
+    expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)[\"\\x27]?\\s*[:=]\\s*([^\\s\"\\x27,;]+)"
+    replace    = "[REDACTED]"
+  }
+  stage.replace {
+    expression = "(sk-[A-Za-z0-9_-]+)"
+    replace    = "[REDACTED]"
   }
 {% endif %}
 }
 {% for unit in alloy_journal_units %}
 
 loki.source.journal "unit_{{ loop.index }}" {
-  matches    = "unit={{ unit }}"
+  matches    = "{{ '_SYSTEMD_UNIT' if alloy_service_scope == 'system' else '_SYSTEMD_USER_UNIT' }}={{ unit }}{% if alloy_service_scope == 'user' %} _UID={{ ansible_facts.user_uid }}{% endif %}"
+  labels     = { service_name = "{{ unit }}", unit = "{{ unit }}" }
 {% if alloy_journal_path != "" %}
   path       = "{{ alloy_journal_path }}"
 {% endif %}

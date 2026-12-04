@@ -1,8 +1,8 @@
 ---
-# VFO-71 host telemetry agents. Membership here is the opt-in; the role
+# VFO-71 host telemetry agents. Eligibility is not activation; the role
 # defaults keep every pipeline inert until remote endpoints and per-host
 # credentials are configured from the accepted PR39 proxy inventory.
-alloy_enabled: true
+alloy_enabled: false
 
 # Remote destinations stay empty until the PR39 proxy and the per-host
 # credential/listener mapping are accepted (VFO-63/VFO-68 gates).

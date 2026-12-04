@@ -1,4 +1,8 @@
 ---
+- name: Validate the activation contract before changing the host
+  ansible.builtin.import_tasks: preflight.yml
+  when: alloy_enabled | bool
+
 - name: Reconcile the Ansible-managed Alloy host telemetry agent
   ansible.builtin.import_tasks: install.yml
   when: alloy_enabled | bool

@@ -16,6 +16,12 @@ import struct
 import subprocess
 import sys
 import threading
+import tempfile
+import socket
+import secrets
+import base64
+import shutil
+import yaml
 import time
 import urllib.request
 import zlib
@@ -25,12 +31,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROLE = HERE.parent
 ALLOY = os.environ.get("ALLOY_BIN", "/tmp/vfo68-tools/alloy/alloy-linux-amd64")
-WORK = Path("/tmp/opencode/vfo71/e2e")
-MOCK_PORT = 19123
-ALLOY_HTTP = "127.0.0.1:12399"
-AUTH = "Basic Zm9vOmJhcg=="
-SECRET_A = "SUPERSECRET12345678"
-SECRET_B = "hunter2passphrase"
+WORK = Path(tempfile.mkdtemp(prefix="vfo71-loopback-"))
+def free_port():
+    sock = socket.socket(); sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]; sock.close(); return port
+MOCK_PORT = free_port()
+GRPC_PORT = free_port()
+OTLP_PORT = free_port()
+ALLOY_HTTP = f"127.0.0.1:{free_port()}"
+AUTH = "Basic " + base64.b64encode(secrets.token_bytes(24)).decode()
+SECRET_A = secrets.token_hex(12)
+SECRET_B = secrets.token_hex(12)
 SPOOF = "spoof-cluster"
 
 requests_seen = []
@@ -165,7 +175,7 @@ def otlp_trace(name):
                         {
                             "spans": [
                                 {
-                                    "traceId": "0af7651916cd43dd8448eb211c80319c",
+                                    "traceId": "0af7651916cd43dd8448eb211c9ad6d7",
                                     "spanId": "b7ad6b7169203331",
                                     "name": name,
                                     "kind": 1,
@@ -194,12 +204,20 @@ def main():
         if stale.is_file():
             stale.unlink()
     config = WORK / "config.alloy"
+    values = yaml.safe_load((HERE / 'fixtures/loopback.yml').read_text())
+    values.update(alloy_remote_write_url=f'http://127.0.0.1:{MOCK_PORT}/api/v1/write',
+        alloy_loki_push_url=f'http://127.0.0.1:{MOCK_PORT}/loki/api/v1/push',
+        alloy_otlp_endpoint=f'http://127.0.0.1:{MOCK_PORT}',
+        alloy_http_listen=ALLOY_HTTP, alloy_otlp_grpc_listen=f'127.0.0.1:{GRPC_PORT}',
+        alloy_otlp_http_listen=f'127.0.0.1:{OTLP_PORT}', alloy_telemetry_auth_header=AUTH,
+        alloy_container_log_targets=[{'path':str(WORK/'app.log'),'labels':{'service_name':'fixture-app'}}])
+    vars_file = WORK / 'vars.json'; vars_file.write_text(json.dumps(values)); vars_file.chmod(0o600)
     subprocess.run(
         [
             os.environ.get("ANSIBLE", "ansible"),
             "localhost", "-c", "local",
             "-e", f"@{ROLE / 'defaults/main.yml'}",
-            "-e", f"@{HERE / 'fixtures/loopback.yml'}",
+            "-e", f"@{vars_file}",
             "-m", "ansible.builtin.template",
             "-a", f"src={ROLE / 'templates/config.alloy.j2'} dest={config} mode=0644",
         ],
@@ -255,9 +273,19 @@ def main():
             check("credential password redacted", SECRET_B.encode() not in body)
             check("host_name label stamped", b"host_name" in body and b"fixture-host" in body)
 
-        # 2. Local OTLP forwarding with identity rewrite.
+        # Short/escaped JSON credentials must be removed without corrupting JSON.
+        expected = json.dumps({'password':'[REDACTED]', 'secret':'[REDACTED]',
+            'authorization':'[REDACTED]', 'trace_id':'a'*32})
+        with app_log.open('a') as fh:
+            fh.write(json.dumps({'password':'q', 'secret':'a"b c',
+                'authorization':'Bearer '+SECRET_A, 'trace_id':'a'*32})+'\n')
+        check('JSON remains valid with short and escaped credentials redacted',
+            wait_for(lambda: find('/loki/api/v1/push', expected.encode())) is not None)
+
+        # 2. Candidate OTLP routing only: the role blocks activation because
+        # finite per-request retries do not prove queue-age compliance.
         post(
-            f"http://127.0.0.1:14318/v1/traces",
+            f"http://127.0.0.1:{OTLP_PORT}/v1/traces",
             otlp_trace("probe-span"),
             "application/json",
         )
@@ -285,14 +313,14 @@ def main():
         with app_log.open("a") as fh:
             fh.write("during-outage line token=Bearer outageTOKEN12345678\n")
             fh.flush()
-        post("http://127.0.0.1:14318/v1/traces", otlp_trace("outage-span"), "application/json")
+        post(f"http://127.0.0.1:{OTLP_PORT}/v1/traces", otlp_trace("outage-span"), "application/json")
         time.sleep(9)  # > alloy_otlp_retry_max_elapsed (5s)
         server.start()
         drained = wait_for(lambda: find("/loki/api/v1/push", b"during-outage"), timeout=30)
         check("log tail drains after outage", drained is not None)
         if drained:
             check("outage line redacted", b"outageTOKEN12345678" not in decode_body(drained))
-        post("http://127.0.0.1:14318/v1/traces", otlp_trace("recovered-span"), "application/json")
+        post(f"http://127.0.0.1:{OTLP_PORT}/v1/traces", otlp_trace("recovered-span"), "application/json")
         recovered = wait_for(lambda: find("/v1/traces", b"recovered-span"), timeout=30)
         check("otlp resumes after outage", recovered is not None)
         alloy_log.flush()
@@ -306,6 +334,7 @@ def main():
         alloy.wait(timeout=15)
         server.stop()
         alloy_log.close()
+        shutil.rmtree(WORK)
 
     if failures:
         print(f"{len(failures)} fixture(s) failed")

@@ -7,12 +7,12 @@ alloy_otlp_endpoint: https://telemetry.invalid.example
 alloy_otlp_receiver: true
 alloy_telemetry_auth_header: Basic ZmFrZTpmYWtl
 alloy_service_scope: user
+ansible_facts: {user_uid: 1000}
 alloy_node_collection: builtin
-alloy_journal_path: /run/user/1000/journal
 alloy_journal_units:
   - ds4-server.service
 alloy_extra_scrape_jobs:
-  - job: ds4
+  - job: local-llm
     target: 127.0.0.1:8000
     labels:
       instance: gx10

@@ -23,7 +23,7 @@ llm01_kernel_args:
 # stay authoritative until this replacement is verified live.
 alloy_node_collection: scrape
 alloy_extra_scrape_jobs:
-  - job: halogen
+  - job: local-llm
     target: 127.0.0.1:8731
     labels:
       instance: llm01

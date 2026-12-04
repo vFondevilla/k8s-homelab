@@ -31,6 +31,7 @@
     path: '{{ alloy_config_dir }}/telemetry.env'
     state: absent
   when: alloy_telemetry_auth_header | length == 0
+  notify: Restart Alloy
 
 - name: Render and validate the Alloy configuration
   ansible.builtin.template:
