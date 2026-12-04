@@ -32,14 +32,17 @@ Datasources (stable UIDs):
 - `prometheus` — **unchanged** chart-provisioned datasource (uid `prometheus`,
   the one existing `litellm-gateway` and `local-llm-inference` dashboards
   already resolve). The values fragment only adds
-  `exemplarTraceIdDestinations: trace_id → tempo`, so exemplar points open
+  chart `exemplarTraceIdDestinations.traceIdLabelName: trace_id` and its
+  destination UID `tempo`, so exemplar points open
   traces. Prometheus exemplar **storage** is the PR43 stage-c activation gate;
   without it panels still work, just without exemplar buttons.
 - `loki` (new) — `http://loki.loki.svc.cluster.local:3100` (PR47 contract).
-  Derived fields: `trace_id` → Tempo (log→trace) and `llm.payload.ref` →
-  authenticated payload reader (opaque reference only).
+  Derived fields use Grafana's `matcherRegex`: `trace_id` → Tempo and
+  `llm.payload.ref` → authenticated reader. Provisioning escapes client-side
+  dollar variables (`$${__value.raw}`) so Grafana does not expand them as env.
 - `tempo` (new) — `http://tempo.tempo.svc.cluster.local:3200` (PR45 query
-  API). `tracesToLogsV2` (filter by trace ID) and `lokiSearch` point at
+  API). `tracesToLogsV2` uses an explicit cross-service trace-ID query and
+  `lokiSearch` points at
   `loki`. `serviceMap`/`tracesToMetrics` are deliberately absent: Tempo's
   metrics-generator is not assumed enabled, so no span-derived service
   metrics exist.
@@ -51,20 +54,32 @@ Linux/GPU/inference, network, application RED + LLM timing/tokens/errors,
 and telemetry-pipeline/storage/expiry views. Existing dashboards are
 retained and unmodified; new UIDs do not collide.
 
-Payload link (pinned-version finding): Grafana 11.4.1 has **no** provisioned
-Tempo `spanLinks` and correlation file provisioning supports only the
-`query` type (verified against grafana/grafana `v11.4.1` source: no
-`spanLinks` in the tempo plugin types; `public/app/features/correlations/
-types.ts` and the provisioning docs). The accepted PR49/PR52 contract keeps
-`llm.payload.ref` in log metadata, so the link is wired as a Loki derived
-field: **trace → trace-to-logs → payload link on the log line**. The link
-is `https://<reader>/payloads/<opaque-ref>` — path-only, no token, no
-signed URL, no query string. Revisit span-level links on a Grafana upgrade.
+Payload navigation uses **trace → correlated logs → payload link** in pinned
+Grafana 11.4.1. Tempo has no provisioned `spanLinks` option in this version.
+PR49's shared `CaptureCore` now emits a real body-free JSON `payload_capture`
+event containing the opaque ref/status and validated W3C IDs. PR56 uses that
+same core for tools; its separate `tool_completed` event does not carry the
+payload reference. Span attributes alone do not create log fields.
 
-Honest gaps (visible text panels, never zero-filled): tenant/VPS fleet
-(VFO-70 running), standalone Linux + GPU (VFO-71 running), syslog coverage
-(PR54 staged), Garage internal metrics (not scraped), reader scrape/ingress
-(PR49 G4), management Alloy log pipeline (PR57/VFO-69 under review).
+The trace-to-logs query searches `{service_name=~".+"}` for the selected trace
+ID over the bounded span-time window, including other services on that trace.
+Loki 3.6.7 derives `service_name` from native `app`/`service` labels; the
+runtime fixture verifies both cluster and host stream forms. Native collectors
+must collect the payload event stream without indexing IDs or refs. The reader
+link has only `https://<reader>/payloads/<opaque-ref>`; authentication remains
+at the reader. A delayed or failed upload can still yield 404; the reader
+response is authoritative. The reader-host access decision remains pending.
+
+Each Prometheus time-series target explicitly enables `exemplar: true`.
+The sidecar folder annotation and `foldersFromFilesStructure` configuration
+place only the new dashboards in `Whole Lab`; existing dashboards retain their
+root folder. New sources have `prune: true`; chart-owned sources do not inherit
+this flag.
+
+Visible gaps remain: tenant/VPS fleet (VFO-70), host activation and unsupported
+AMD/GB10 GPU metrics (VFO-71/PR59), syslog activation (PR54), Garage internal
+metrics, payload-reader scrape/ingress (PR49), and management Alloy cutover
+(PR57). These are staged dependencies, not assertions about live data.
 
 ## Validation performed (source-only; no live lab touched)
 
@@ -77,8 +92,8 @@ Honest gaps (visible text panels, never zero-filled): tenant/VPS fleet
   allowlist; unsupported telemetry is explicitly annotated.
 - Datasource provisioning: cross-references (`tempo→loki`, derived field →
   `tempo`), HTTPS path-only payload link, and the derived-field regexes
-  proven against the actual PR56 body-free JSON event-log shape (and
-  refusing to match prompt bodies).
+  tested using events produced by the actual PR49 CaptureCore, without
+  inventing a payload field on a PR56 completion event.
 - Kustomize render of the staged composition (7 ConfigMaps, sidecar labels)
   plus the composition validator: rejects unresolved `REPLACE_` placeholders
   and missing preserved dashboards at render time.
@@ -86,14 +101,24 @@ Honest gaps (visible text panels, never zero-filled): tenant/VPS fleet
   Prometheus 3.1.0 (PR43 pin) scraping a contract-shaped fixture, with core
   contract series returning data and dashboard template variables resolving;
   the LogQL and derived-field matchers execute against Loki 3.6.7 (PR47 pin)
-  with pushed fixture streams, including a trace-ID log lookup.
+  with actual capture-event output and the provisioned cross-service query.
+- Native Grafana 11.4.1 with a disposable SQLite DB: render the real
+  kube-prometheus-stack 68.4.5 datasource/provider templates; confirm the
+  API retains regexes, literal client-side variables and correct exemplar
+  labels; verify both old dashboards and all six new dashboards/folders;
+  reload, restart, then remove the staged files and verify scoped pruning.
 
-**Not proven here** (no container runtime or live access): Grafana
-restart/reload behavior of the provisioned files (the sidecar pattern is the
-same one the two existing dashboards already survive restarts with, but the
-live reload must be observed), live datasource UID discovery, live
-Service DNS/ports, real exemplar rendering, and the end-to-end
-error→exemplar→trace→logs→payload walkthrough.
+The full suite needs the pinned Prometheus/Loki binaries, Helm/chart,
+Kustomize, and a native Grafana 11.4.1 distribution (`GRAFANA_HOME`). The
+Grafana archive used here had SHA256
+`ad9b4ed62d015a56482df6dbf9cf9383fd825bd9c8e11043417db219c454f6c1`.
+Set `PAYLOAD_CAPTURE_ADAPTER` to the reviewed PR49 adapter when testing these
+unmerged component PRs separately; after composition its repo path is used.
+
+**Not proven here:** Kubernetes sidecar deletion/reload behavior, live UID and
+Service discovery, real collector forwarding of capture events, or the browser
+error→exemplar→trace→logs→reader walkthrough. The native API test proves file
+provisioning; it does not claim a browser click or deployed acceptance.
 
 ## Composition / activation procedure (only after prerequisite acceptance)
 
@@ -104,7 +129,8 @@ error→exemplar→trace→logs→payload walkthrough.
 2. **Live UID discovery gate** (no fabricated UIDs): query the running
    Grafana API (`GET /api/datasources`) and confirm the existing Prometheus
    datasource UID is `prometheus` and that no `loki`/`tempo` UID is taken.
-   If the live UID differs, stop and reconcile the mapping in review —
+   Check datasource names as well as UIDs: Grafana also reconciles by name.
+   If any live name or UID differs/collides, stop and reconcile in review —
    provisioning must adopt the discovered UID, never shadow or delete the
    existing datasource.
 3. Resolve the pending payload-reader ingress decision (LAN+Tailscale vs
@@ -119,7 +145,7 @@ error→exemplar→trace→logs→payload walkthrough.
    tests/validate_composition.py -` must exit 0.
 6. Sync via the existing `in-cluster-prometheus` Application (no new Argo
    Application). Verify: datasource UIDs in the API match provisioning;
-   existing dashboards still open; restart the Grafana pod and re-verify
+   existing dashboards and folder assignments still open; restart the Grafana pod and re-verify
    UIDs and links survive; exemplar click opens a Tempo trace; a trace
    reaches Loki logs and a payload link returns 200/401/410 as expected.
 7. Acceptance per VFO-75: from an application error or latency exemplar,
@@ -129,7 +155,12 @@ error→exemplar→trace→logs→payload walkthrough.
 
 ## Rollback
 
-Revert the overlay merge (values + generators). Provisioned `loki`/`tempo`
-datasources and the new dashboard ConfigMaps disappear on next sync; the
-chart-owned `prometheus` datasource and existing dashboards were never
-modified. No data migration is involved.
+Revert the overlay merge (values + generators), including the Prometheus
+exemplar setting. Ensure the sidecar removes the deleted files, then reload
+provisioning or restart Grafana. `prune: true` on the new datasource file
+removes only `loki`/`tempo`; dashboard provider `disableDeletion: false` removes
+the deleted dashboard files. Confirm the API retains the chart-owned
+`prometheus` datasource and both existing dashboards, then remove the now-empty
+`Whole Lab` folder if desired. ConfigMap deletion alone is not proof that the
+sidecar removed its files; native file-removal behavior is tested, live sidecar
+behavior remains a gate. No backend telemetry is deleted by this rollback.

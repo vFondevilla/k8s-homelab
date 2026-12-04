@@ -34,9 +34,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -51,12 +49,14 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "otelcol_exporter_queue_size",
      "legendFormat": "size",
      "refId": "A"
     },
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "otelcol_exporter_queue_capacity",
      "legendFormat": "capacity",
      "refId": "B"
@@ -72,10 +72,8 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
-     "unit": "Bps"
+     "custom": {},
+     "unit": "reqps"
     },
     "overrides": []
    },
@@ -89,6 +87,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (error_type)(rate(http_client_request_body_size_bytes_count[5m]))",
      "legendFormat": "{{error_type}}",
      "refId": "A"
@@ -104,9 +103,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "s"
     },
     "overrides": []
@@ -121,15 +118,10 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "lab_otel_queue_oldest_age_seconds",
      "legendFormat": "{{job}}",
      "refId": "A"
-    },
-    {
-     "editorMode": "code",
-     "expr": "lab_otel_queue_spans",
-     "legendFormat": "spans {{job}}",
-     "refId": "B"
     }
    ],
    "title": "Sender queue age (per app)",
@@ -154,9 +146,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "reqps"
     },
     "overrides": []
@@ -171,6 +161,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (reason)(rate(tempo_discarded_spans_total[5m]))",
      "legendFormat": "{{reason}}",
      "refId": "A"
@@ -186,9 +177,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "reqps"
     },
     "overrides": []
@@ -203,6 +192,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (reason)(rate(loki_discarded_samples_total[5m]))",
      "legendFormat": "{{reason}}",
      "refId": "A"
@@ -218,9 +208,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "reqps"
     },
     "overrides": []
@@ -235,6 +223,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (result)(rate(lab_otel_export_batches_total[5m]))",
      "legendFormat": "{{result}}",
      "refId": "A"
@@ -262,9 +251,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "percent"
     },
     "overrides": []
@@ -279,6 +266,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "100 * sum by (namespace, persistentvolumeclaim)(kubelet_volume_stats_used_bytes{namespace=~\"prom|loki|tempo|garage|llm-payloads\"}) / sum by (namespace, persistentvolumeclaim)(kubelet_volume_stats_capacity_bytes{namespace=~\"prom|loki|tempo|garage|llm-payloads\"})",
      "legendFormat": "{{namespace}}/{{persistentvolumeclaim}}",
      "refId": "A"
@@ -294,10 +282,8 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
-     "unit": "short"
+     "custom": {},
+     "unit": "bytes"
     },
     "overrides": []
    },
@@ -311,15 +297,10 @@
    "targets": [
     {
      "editorMode": "code",
-     "expr": "prometheus_tsdb_head_series",
-     "legendFormat": "head series",
-     "refId": "A"
-    },
-    {
-     "editorMode": "code",
+     "exemplar": true,
      "expr": "prometheus_tsdb_storage_blocks_bytes",
      "legendFormat": "block bytes",
-     "refId": "B"
+     "refId": "A"
     }
    ],
    "title": "Prometheus TSDB",
@@ -332,9 +313,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -349,15 +328,10 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "rate(llm_payload_reader_expired[15m])",
      "legendFormat": "reader 410/s",
      "refId": "A"
-    },
-    {
-     "editorMode": "code",
-     "expr": "rate(llm_payload_reader_served_bytes[15m])",
-     "legendFormat": "served bytes/s",
-     "refId": "B"
     }
    ],
    "title": "Payload expiry signals/s",
@@ -372,7 +346,7 @@
    },
    "id": 14,
    "options": {
-    "content": "- Payload 410 rate should track capture volume after 7 days; a flat zero with active capture means the reader is not being exercised.\n- Garage physical deletion is asynchronous (PR41 lifecycle); reader denial at 7 days is authoritative, not disk reclamation.\n- Prometheus/Loki/Tempo retention activation itself is gated by PR43/PR47/PR45 live acceptance; PVC growth is the interim proxy.",
+    "content": "- Reader 410 counts only retrieval attempts for expired objects. It does not measure capture volume, automatic deletion or retention compliance.\n- Garage physical deletion is asynchronous (PR41 lifecycle); reader denial at 7 days is authoritative, not disk reclamation.\n- Prometheus/Loki/Tempo retention activation itself is gated by PR43/PR47/PR45 live acceptance; PVC growth is the interim proxy.",
     "mode": "markdown"
    },
    "title": "Expiry health",

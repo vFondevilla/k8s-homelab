@@ -21,7 +21,7 @@ configMapGenerator:
       labels:
         grafana_dashboard: "1"
       annotations:
-        grafana_folder: "Whole Lab"
+        grafana_folder: "/tmp/dashboards/Whole Lab"
   - name: grafana-dashboard-lab-fleet-kubernetes
     namespace: prom
     files:
@@ -31,7 +31,7 @@ configMapGenerator:
       labels:
         grafana_dashboard: "1"
       annotations:
-        grafana_folder: "Whole Lab"
+        grafana_folder: "/tmp/dashboards/Whole Lab"
   - name: grafana-dashboard-lab-linux-inference
     namespace: prom
     files:
@@ -41,7 +41,7 @@ configMapGenerator:
       labels:
         grafana_dashboard: "1"
       annotations:
-        grafana_folder: "Whole Lab"
+        grafana_folder: "/tmp/dashboards/Whole Lab"
   - name: grafana-dashboard-lab-network
     namespace: prom
     files:
@@ -51,7 +51,7 @@ configMapGenerator:
       labels:
         grafana_dashboard: "1"
       annotations:
-        grafana_folder: "Whole Lab"
+        grafana_folder: "/tmp/dashboards/Whole Lab"
   - name: grafana-dashboard-lab-app-llm
     namespace: prom
     files:
@@ -61,7 +61,7 @@ configMapGenerator:
       labels:
         grafana_dashboard: "1"
       annotations:
-        grafana_folder: "Whole Lab"
+        grafana_folder: "/tmp/dashboards/Whole Lab"
   - name: grafana-dashboard-lab-pipeline-storage
     namespace: prom
     files:
@@ -71,4 +71,4 @@ configMapGenerator:
       labels:
         grafana_dashboard: "1"
       annotations:
-        grafana_folder: "Whole Lab"
+        grafana_folder: "/tmp/dashboards/Whole Lab"

@@ -132,9 +132,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "percentunit"
     },
     "overrides": []
@@ -149,6 +147,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "1 - avg by (instance)(rate(node_cpu_seconds_total{mode=\"idle\"}[5m]))",
      "legendFormat": "{{instance}}",
      "refId": "A"
@@ -164,9 +163,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "percentunit"
     },
     "overrides": []
@@ -181,6 +178,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)",
      "legendFormat": "{{instance}}",
      "refId": "A"
@@ -196,9 +194,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -213,6 +209,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (phase)(kube_pod_status_phase)",
      "legendFormat": "{{phase}}",
      "refId": "A"
@@ -240,9 +237,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -257,6 +252,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (namespace, pod)(increase(kube_pod_container_status_restarts_total[1h])) > 0",
      "legendFormat": "{{namespace}}/{{pod}}",
      "refId": "A"
@@ -272,9 +268,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -289,6 +283,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (reason)(kube_pod_container_status_waiting_reason > 0)",
      "legendFormat": "{{reason}}",
      "refId": "A"
@@ -331,9 +326,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -348,6 +341,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "topk(10, sum by (namespace, pod)(rate(container_cpu_usage_seconds_total{container!=\"\"}[5m])))",
      "legendFormat": "{{namespace}}/{{pod}}",
      "refId": "A"
@@ -363,9 +357,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "bytes"
     },
     "overrides": []
@@ -380,6 +372,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "topk(10, sum by (namespace, pod)(container_memory_working_set_bytes{container!=\"\"}))",
      "legendFormat": "{{namespace}}/{{pod}}",
      "refId": "A"
@@ -395,9 +388,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "percent"
     },
     "overrides": []
@@ -412,6 +403,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "100 * kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes",
      "legendFormat": "{{namespace}}/{{persistentvolumeclaim}}",
      "refId": "A"

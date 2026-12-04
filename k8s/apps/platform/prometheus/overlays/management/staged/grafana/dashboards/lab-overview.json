@@ -242,9 +242,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "reqps"
     },
     "overrides": []
@@ -259,6 +257,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (requested_model)(rate(litellm_proxy_total_requests_metric_total[5m]))",
      "legendFormat": "{{requested_model}}",
      "refId": "A"
@@ -274,9 +273,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "reqps"
     },
     "overrides": []
@@ -291,6 +288,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum(rate(litellm_proxy_failed_requests_metric_total[5m]))",
      "legendFormat": "failed",
      "refId": "A"
@@ -306,9 +304,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "reqps"
     },
     "overrides": []
@@ -323,6 +319,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (operation, outcome)(rate(hermes_agent_operations_total[5m]))",
      "legendFormat": "{{operation}}/{{outcome}}",
      "refId": "A"
@@ -350,9 +347,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "reqps"
     },
     "overrides": []
@@ -367,6 +362,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (reason)(rate(tempo_discarded_spans_total[5m]))",
      "legendFormat": "{{reason}}",
      "refId": "A"
@@ -382,9 +378,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "reqps"
     },
     "overrides": []
@@ -399,6 +393,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (reason)(rate(loki_discarded_samples_total[5m]))",
      "legendFormat": "{{reason}}",
      "refId": "A"
@@ -414,9 +409,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -431,12 +424,14 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "otelcol_exporter_queue_size",
      "legendFormat": "size",
      "refId": "A"
     },
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "otelcol_exporter_queue_capacity",
      "legendFormat": "capacity",
      "refId": "B"
@@ -513,9 +508,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "bytes"
     },
     "overrides": []
@@ -530,6 +523,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "prometheus_tsdb_storage_blocks_bytes",
      "legendFormat": "blocks",
      "refId": "A"
@@ -545,9 +539,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -562,6 +554,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "sum by (error_type)(rate(http_client_request_body_size_bytes_count{error_type!=\"\"}[5m]))",
      "legendFormat": "{{error_type}}",
      "refId": "A"

@@ -115,11 +115,13 @@ class TestDatasourceProvisioning(unittest.TestCase):
 
     def test_uids_and_no_prometheus_override(self):
         self.assertEqual(set(self.by_uid), {"loki", "tempo"})
+        self.assertTrue(self.doc["prune"])
 
     def test_trace_to_logs_cross_reference(self):
         jd = self.by_uid["tempo"]["jsonData"]
         self.assertEqual(jd["tracesToLogsV2"]["datasourceUid"], "loki")
-        self.assertTrue(jd["tracesToLogsV2"]["filterByTraceID"])
+        self.assertTrue(jd["tracesToLogsV2"]["customQuery"])
+        self.assertIn("$${__span.traceId}", jd["tracesToLogsV2"]["query"])
         self.assertEqual(jd["lokiSearch"]["datasourceUid"], "loki")
         self.assertNotIn("serviceMap", jd)  # metrics-generator not assumed
         self.assertNotIn("tracesToMetrics", jd)  # no invented span metrics
@@ -134,25 +136,22 @@ class TestDatasourceProvisioning(unittest.TestCase):
         self.assertNotIn("?", url, "no query string in payload link")
         self.assertIn("REPLACE_PAYLOAD_READER_HOST", url,
                       "staged file must keep the reader-host gate explicit")
-        self.assertIn("/payloads/${__value.raw}", url)
+        self.assertIn("/payloads/$${__value.raw}", url)
         self.assertNotRegex(url, SECRET_PATTERNS[2])
 
     def test_derived_field_regexes_match_contract_log_shape(self):
-        # PR56 body-free JSON event log and PR52-retained payload ref.
-        line = ('{"event":"tool_completed","trace_id":"0af7651916cd43dd8448eb'
-                '211c9ad6d7","span_id":"b7ad6b7169203331",'
-                '"llm.payload.ref":"0123456789abcdef0123456789abcdef",'
-                '"llm.payload.status":"available"}')
+        from capture_fixture import capture_event
+        line, ref = capture_event()
         fields = {f["name"]: f for f in
                   self.by_uid["loki"]["jsonData"]["derivedFields"]}
-        m = re.search(fields["TraceID"]["matcher"], line)
+        m = re.search(fields["TraceID"]["matcherRegex"], line)
         self.assertIsNotNone(m)
         self.assertEqual(m.group(1), "0af7651916cd43dd8448eb211c9ad6d7")
-        m = re.search(fields["LLMPayload"]["matcher"], line)
+        m = re.search(fields["LLMPayload"]["matcherRegex"], line)
         self.assertIsNotNone(m)
-        self.assertEqual(m.group(1), "0123456789abcdef0123456789abcdef")
+        self.assertEqual(m.group(1), ref)
         # A prompt body must not be matched as a ref.
-        self.assertIsNone(re.search(fields["LLMPayload"]["matcher"],
+        self.assertIsNone(re.search(fields["LLMPayload"]["matcherRegex"],
                                     '{"messages":[{"content":"hello"}]}'))
 
     def test_no_secrets(self):
@@ -170,7 +169,7 @@ class TestValuesFragment(unittest.TestCase):
         self.assertNotIn("uid", ds, "must not override the chart datasource uid")
         self.assertNotIn("url", ds)
         self.assertEqual(ds["exemplarTraceIdDestinations"]["datasourceUid"], "tempo")
-        self.assertEqual(ds["exemplarTraceIdDestinations"]["name"], "trace_id")
+        self.assertEqual(ds["exemplarTraceIdDestinations"]["traceIdLabelName"], "trace_id")
 
 
 class TestKustomizationFragment(unittest.TestCase):

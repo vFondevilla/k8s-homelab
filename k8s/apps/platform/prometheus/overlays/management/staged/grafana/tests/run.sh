@@ -43,5 +43,8 @@ python3 -m unittest discover -s . -p 'test_runtime_prometheus.py'
 echo "== runtime LogQL + derived-field matchers against pinned Loki 3.6.7 =="
 python3 -m unittest discover -s . -p 'test_runtime_loki.py'
 
+echo "== native Grafana provisioning/reload/restart/rollback =="
+python3 -m unittest discover -s . -p 'test_runtime_grafana.py'
+
 rm -rf "$TMP"
 echo "ALL VFO-75 STAGED CHECKS PASSED"

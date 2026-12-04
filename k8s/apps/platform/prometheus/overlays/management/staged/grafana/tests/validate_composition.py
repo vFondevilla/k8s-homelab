@@ -9,7 +9,7 @@ a file). Fails when:
   * an existing dashboard ConfigMap was removed or renamed,
   * datasource cross-references (tempo -> loki) are broken.
 
-Exit 0 = safe to sync. This is the render-time non-placeholder gate.
+Exit 0 passes this static gate only. Live discovery/approval gates still apply.
 """
 import re
 import sys
@@ -41,7 +41,7 @@ def main(path, staged=False):
     elif "REPLACE_" in text:
         for i, line in enumerate(text.splitlines(), 1):
             if "REPLACE_" in line:
-                errors.append(f"line {i}: unresolved placeholder: {line.strip()[:120]}")
+                errors.append(f"line {i}: unresolved placeholder")
     docs = []
     for doc in yaml.safe_load_all(text):
         if doc:

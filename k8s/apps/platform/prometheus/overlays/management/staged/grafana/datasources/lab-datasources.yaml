@@ -22,12 +22,13 @@
 # reference in the path; no auth token, signed URL or query-string secret.
 #
 # Grafana 11.4.1 (pinned by chart 68.4.5) has no provisioned Tempo
-# `spanLinks` and correlation file provisioning supports only the `query`
-# type (verified against grafana/grafana v11.4.1 source). The payload link is
-# therefore wired as a Loki derived field: PR52 keeps `llm.payload.ref` in
-# log metadata, so trace -> logs (tracesToLogsV2) -> payload link on the log
-# line is the supported path. Revisit span links on a Grafana upgrade.
+# `spanLinks` option (checked against grafana/grafana v11.4.1 source). The link is
+# therefore wired as a Loki derived field matching the explicit body-free
+# PR49 CaptureCore JSON event (also used by PR56 tool capture). Do not assume
+# span attributes automatically appear in logs. Revisit span links on a Grafana upgrade.
 apiVersion: 1
+# Prune ONLY these new sources on rollback; Prometheus is chart-owned.
+prune: true
 datasources:
   - name: Loki
     uid: loki
@@ -42,15 +43,15 @@ datasources:
         # Body-free JSON event logs carry trace_id/span_id (PR56 contract).
         - name: TraceID
           matcherType: regex
-          matcher: '"trace_id"\s*:\s*"?([0-9a-fA-F]{8,64})'
-          url: "${__value.raw}"
+          matcherRegex: '"trace_id"\s*:\s*"([0-9a-f]{32})"'
+          url: "$${__value.raw}"
           datasourceUid: tempo
         # Opaque payload reference only (PR49/PR52 contract); the reader
         # enforces authentication and the seven-day cutoff server-side.
         - name: LLMPayload
           matcherType: regex
-          matcher: '"llm\.payload\.ref"\s*:\s*"?([0-9a-f]{32})'
-          url: "https://REPLACE_PAYLOAD_READER_HOST/payloads/${__value.raw}"
+          matcherRegex: '"llm\.payload\.ref"\s*:\s*"([0-9a-f]{32})"'
+          url: "https://REPLACE_PAYLOAD_READER_HOST/payloads/$${__value.raw}"
           urlDisplayLabel: "Open LLM payload (7-day retention)"
   - name: Tempo
     uid: tempo
@@ -63,7 +64,11 @@ datasources:
       httpMethod: GET
       tracesToLogsV2:
         datasourceUid: loki
-        filterByTraceID: true
+        # Cross-service traces can include LiteLLM and host tool payloads.
+        # Loki 3.6 discovers service_name from native app/service labels.
+        customQuery: true
+        query: '{service_name=~".+"} |= "$${__span.traceId}"'
+        filterByTraceID: false
         filterBySpanID: false
         spanStartTimeShift: "-10m"
         spanEndTimeShift: "10m"

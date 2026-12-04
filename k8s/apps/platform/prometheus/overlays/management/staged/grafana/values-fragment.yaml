@@ -2,7 +2,7 @@
 # Merge the `grafana` keys below into overlays/management/values.yaml during
 # composition. Nothing here changes the existing Prometheus datasource uid
 # (`prometheus`, chart default), ingress, persistence or any other live
-# setting; it only adds exemplar trace navigation to the chart-owned
+# setting; it adds an isolated dashboard folder and exemplar navigation to the chart-owned
 # datasource. Grafana keeps authenticated HTTPS on both LAN and Tailscale:
 # no ingress or auth values change in this fragment.
 grafana:
@@ -12,5 +12,9 @@ grafana:
       # exemplars; Prometheus exemplar storage is the PR43 stage-c gate).
       # Clicking an exemplar point opens the Tempo trace.
       exemplarTraceIdDestinations:
-        name: trace_id
+        traceIdLabelName: trace_id
         datasourceUid: tempo
+    dashboards:
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true

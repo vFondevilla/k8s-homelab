@@ -22,20 +22,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STAGED = os.path.dirname(HERE)
 LOKI_BIN = os.environ.get("LOKI_BIN", "/tmp/vfo68-tools/loki/loki-linux-amd64")
 
-TRACE = "0af7651916cd43dd8448eb211c9ad6d7"
-REF = "0123456789abcdef0123456789abcdef"
-
+from capture_fixture import capture_event, TRACE
+CAPTURE_LINE, REF = capture_event()
 STREAMS = [
-    ({"service": "hermes", "cluster": "homelab", "environment": "homelab"},
-     json.dumps({"event": "tool_completed", "trace_id": TRACE,
-                 "span_id": "b7ad6b7169203331",
-                 "llm.payload.ref": REF,
-                 "llm.payload.status": "available"})),
-    ({"service": "syslog", "cluster": "homelab", "environment": "homelab"},
-     "<134>1 2026-12-04T00:00:00Z unifi-gateway auth - - - user login ok"),
-    ({"service": "litellm", "cluster": "homelab", "environment": "homelab"},
-     json.dumps({"event": "llm_call", "trace_id": TRACE,
-                 "messages": [{"role": "user", "content": "hello there"}]})),
+    ({"service_name": "hermes", "host_name": "fixture-host"}, CAPTURE_LINE),
+    ({"service": "syslog", "cluster": "management", "environment": "homelab"},
+     "network-device operational-event"),
+    ({"app": "litellm", "cluster": "management", "namespace": "litellm"},
+     json.dumps({"event": "llm_completed", "trace_id": TRACE})),
 ]
 
 
@@ -122,31 +116,34 @@ class RuntimeLoki(unittest.TestCase):
 
     def test_dashboard_logql_executes(self):
         data = self._query(
-            'sum by (service)(count_over_time({service=~"hermes|syslog|litellm"}[5m]))')
+            'sum by (service)(count_over_time({service="syslog"}[5m]))')
         self.assertEqual(data["status"], "success")
         services = {r["metric"]["service"] for r in data["data"]["result"]}
-        self.assertEqual(services, {"hermes", "syslog", "litellm"})
+        self.assertEqual(services, {"syslog"})
 
     def test_derived_field_trace_matcher(self):
         prov = yaml.safe_load(open(os.path.join(
             STAGED, "datasources", "lab-datasources.yaml")))
         fields = {f["name"]: f for f in prov["datasources"][0]["jsonData"]["derivedFields"]}
         line = STREAMS[0][1]
-        m = re.search(fields["TraceID"]["matcher"], line)
+        m = re.search(fields["TraceID"]["matcherRegex"], line)
         self.assertIsNotNone(m)
         self.assertEqual(m.group(1), TRACE)
-        m = re.search(fields["LLMPayload"]["matcher"], line)
+        m = re.search(fields["LLMPayload"]["matcherRegex"], line)
         self.assertEqual(m.group(1), REF)
         # prompt body must not yield a payload ref
-        self.assertIsNone(re.search(fields["LLMPayload"]["matcher"], STREAMS[2][1]))
+        self.assertIsNone(re.search(fields["LLMPayload"]["matcherRegex"], STREAMS[2][1]))
 
     def test_log_line_retrievable_by_trace(self):
         # trace-to-logs path: filter by trace id like tracesToLogsV2 does.
         # Loki 3.x requires range queries for log selectors.
         import urllib.parse
         now_ns = int(time.time() * 1e9)
+        prov = yaml.safe_load(open(os.path.join(STAGED, 'datasources/lab-datasources.yaml')))
+        q = prov['datasources'][1]['jsonData']['tracesToLogsV2']['query']
+        q = q.replace('$${__span.traceId}', TRACE)
         params = urllib.parse.urlencode({
-            "query": f'{{service="hermes"}} |~ "{TRACE}"',
+            "query": q,
             "start": str(now_ns - 15 * 60 * int(1e9)),
             "end": str(now_ns), "limit": "10"})
         with urllib.request.urlopen(
@@ -154,7 +151,8 @@ class RuntimeLoki(unittest.TestCase):
                 timeout=15) as r:
             data = json.loads(r.read())
         self.assertEqual(data["status"], "success")
-        self.assertEqual(len(data["data"]["result"]), 1)
+        self.assertEqual(len(data["data"]["result"]), 2)
+        self.assertEqual({row["stream"]["service_name"] for row in data["data"]["result"]}, {"hermes", "litellm"})
 
 
 if __name__ == "__main__":

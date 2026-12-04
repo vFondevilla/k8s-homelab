@@ -34,9 +34,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "percentunit"
     },
     "overrides": []
@@ -51,6 +49,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "1 - avg by (instance)(rate(node_cpu_seconds_total{mode=\"idle\",instance=~\"$instance\"}[5m]))",
      "legendFormat": "{{instance}}",
      "refId": "A"
@@ -66,9 +65,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "bytes"
     },
     "overrides": []
@@ -83,6 +80,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "node_memory_MemTotal_bytes{instance=~\"$instance\"} - node_memory_MemAvailable_bytes{instance=~\"$instance\"}",
      "legendFormat": "{{instance}}",
      "refId": "A"
@@ -98,9 +96,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -115,12 +111,14 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "node_load1{instance=~\"$instance\"}",
      "legendFormat": "load1 {{instance}}",
      "refId": "A"
     },
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "node_load5{instance=~\"$instance\"}",
      "legendFormat": "load5 {{instance}}",
      "refId": "B"
@@ -136,9 +134,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "bytes"
     },
     "overrides": []
@@ -153,6 +149,7 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "node_filesystem_avail_bytes{instance=~\"$instance\",mountpoint=\"/\"}",
      "legendFormat": "{{instance}}",
      "refId": "A"
@@ -168,9 +165,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": false
-     },
+     "custom": {},
      "unit": "Bps"
     },
     "overrides": []
@@ -185,12 +180,14 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "rate(node_network_receive_bytes_total{instance=~\"$instance\"}[5m])",
      "legendFormat": "rx {{instance}}",
      "refId": "A"
     },
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "rate(node_network_transmit_bytes_total{instance=~\"$instance\"}[5m])",
      "legendFormat": "tx {{instance}}",
      "refId": "B"
@@ -206,9 +203,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -223,7 +218,8 @@
    "targets": [
     {
      "editorMode": "code",
-     "expr": "up{job=\"node-exporter\",instance=~\"$instance\"}",
+     "exemplar": true,
+     "expr": "up{job=~\"node-exporter|host-node|external-node-exporter\",instance=~\"$instance\"}",
      "legendFormat": "{{instance}}",
      "refId": "A"
     }
@@ -240,7 +236,7 @@
     "y": 21
    },
    "id": 9,
-   "title": "Inference endpoints (job=local-llm)",
+   "title": "Inference endpoints (single owner, job=local-llm)",
    "type": "row"
   },
   {
@@ -250,9 +246,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -267,7 +261,8 @@
    "targets": [
     {
      "editorMode": "code",
-     "expr": "up{job=\"local-llm\"}",
+     "exemplar": true,
+     "expr": "up{job=\"local-llm\",served_model=~\"$model\"}",
      "legendFormat": "{{instance}} {{served_model}}",
      "refId": "A"
     }
@@ -282,9 +277,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -299,12 +292,14 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "llamacpp:requests_processing",
      "legendFormat": "processing",
      "refId": "A"
     },
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "llamacpp:requests_deferred",
      "legendFormat": "deferred",
      "refId": "B"
@@ -320,9 +315,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -337,12 +330,14 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "rate(llamacpp:prompt_tokens_total[5m])",
      "legendFormat": "prompt/s",
      "refId": "A"
     },
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "llamacpp:predicted_tokens_seconds",
      "legendFormat": "predicted tok/s",
      "refId": "B"
@@ -358,9 +353,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "reqps"
     },
     "overrides": []
@@ -375,12 +368,14 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "rate(halogen:requests_total[5m])",
      "legendFormat": "req/s",
      "refId": "A"
     },
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "rate(halogen:queue_gave_up_total[5m])",
      "legendFormat": "gave up/s",
      "refId": "B"
@@ -396,9 +391,7 @@
    },
    "fieldConfig": {
     "defaults": {
-     "custom": {
-      "showExemplars": true
-     },
+     "custom": {},
      "unit": "short"
     },
     "overrides": []
@@ -413,18 +406,21 @@
    "targets": [
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "ds4_queue_depth",
      "legendFormat": "depth",
      "refId": "A"
     },
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "ds4_requests_inflight",
      "legendFormat": "inflight",
      "refId": "B"
     },
     {
      "editorMode": "code",
+     "exemplar": true,
      "expr": "ds4_decode_tok_s",
      "legendFormat": "decode tok/s",
      "refId": "C"
@@ -442,7 +438,7 @@
    },
    "id": 15,
    "options": {
-    "content": "**GPU telemetry is not collected.** No verified DCGM/GPU source exists in the reviewed contracts; panels will be added with VFO-71 host onboarding.",
+    "content": "**GPU telemetry is not collected.** No verified DCGM/GPU source exists in the reviewed contracts; panels remain a hardware support gate in VFO-71.",
     "mode": "markdown"
    },
    "title": "GPU",
@@ -471,7 +467,7 @@
     "multi": true,
     "name": "instance",
     "query": {
-     "query": "label_values(up{job=\"node-exporter\"}, instance)",
+     "query": "label_values(up{job=~\"node-exporter|host-node|external-node-exporter\"}, instance)",
      "refId": "StandardVariableQuery"
     },
     "refresh": 2,

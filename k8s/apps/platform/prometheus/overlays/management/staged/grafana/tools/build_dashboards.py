@@ -105,9 +105,8 @@ def ts(title, targets, unit, x, y, w=8, h=8, ds=PROM):
         "timeseries", title, {"h": h, "w": w, "x": x, "y": y},
         datasource=ds,
         targets=[{"refId": chr(65 + i), "expr": e, "legendFormat": l,
-                  "editorMode": "code"} for i, (e, l) in enumerate(targets)],
-        fieldConfig={"defaults": {"unit": unit, "custom": {
-            "showExemplars": True if unit in ("s", "reqps", "short") else False}},
+                  "editorMode": "code", "exemplar": ds == PROM} for i, (e, l) in enumerate(targets)],
+        fieldConfig={"defaults": {"unit": unit, "custom": {}},
             "overrides": []},
     )
 
@@ -300,11 +299,11 @@ def build():
                  ('rate(node_network_transmit_bytes_total{instance=~"$instance"}[5m])', "tx {{instance}}")],
                 "Bps", 8, y))
     p.append(ts("Node exporter up",
-                [('up{job="node-exporter",instance=~"$instance"}', "{{instance}}")],
+                [('up{job=~"node-exporter|host-node|external-node-exporter",instance=~"$instance"}', "{{instance}}")],
                 "short", 16, y)); y += 8
-    p.append(row("Inference endpoints (job=local-llm)", y)); y += 1
+    p.append(row("Inference endpoints (single owner, job=local-llm)", y)); y += 1
     p.append(ts("Endpoint up",
-                [('up{job="local-llm"}', "{{instance}} {{served_model}}")], "short", 0, y))
+                [('up{job="local-llm",served_model=~"$model"}', "{{instance}} {{served_model}}")], "short", 0, y))
     p.append(ts("llama.cpp requests",
                 [("llamacpp:requests_processing", "processing"),
                  ("llamacpp:requests_deferred", "deferred")],
@@ -323,10 +322,10 @@ def build():
                 "short", 8, y))
     p.append(text("GPU", "**GPU telemetry is not collected.** No verified "
                   "DCGM/GPU source exists in the reviewed contracts; panels "
-                  "will be added with VFO-71 host onboarding.", 16, y, w=8, h=8))
+                  "remain a hardware support gate in VFO-71.", 16, y, w=8, h=8))
     dashboards.append(dashboard("lab-linux-inference", "Linux & Inference Hosts", p, vars_=[
         query_var("instance", "Instance", PROM,
-                  'label_values(up{job="node-exporter"}, instance)'),
+                  'label_values(up{job=~"node-exporter|host-node|external-node-exporter"}, instance)'),
         query_var("model", "Model", PROM,
                   'label_values(up{job="local-llm"}, served_model)'),
     ]))
@@ -369,11 +368,9 @@ def build():
                    'up{job=~"prometheus-snmp-exporter|prometheus-blackbox-exporter|alloy|unpoller"}',
                    0, y, w=8, h=7))
     p.append(logql("Log volume by service (includes syslog senders)",
-                   'sum by (service)(count_over_time({service=~"$log_service"}[5m]))',
+                   'sum by (service)(count_over_time({service="syslog"}[5m]))',
                    "short", 8, y, w=16))
-    dashboards.append(dashboard("lab-network", "Network Devices", p, vars_=[
-        query_var("log_service", "Log service", LOKI, "label_values(service)"),
-    ]))
+    dashboards.append(dashboard("lab-network", "Network Devices", p))
 
     # ---------------------------------------------------------------- app / LLM
     _id[0] = 0
@@ -464,10 +461,9 @@ def build():
                 "short", 0, y))
     p.append(ts("Export request bodies/s",
                 [('sum by (error_type)(rate(http_client_request_body_size_bytes_count[5m]))', "{{error_type}}")],
-                "Bps", 8, y))
+                "reqps", 8, y))
     p.append(ts("Sender queue age (per app)",
-                [("lab_otel_queue_oldest_age_seconds", "{{job}}"),
-                 ("lab_otel_queue_spans", "spans {{job}}")],
+                [("lab_otel_queue_oldest_age_seconds", "{{job}}") ],
                 "s", 16, y)); y += 8
     p.append(row("Backend ingestion", y)); y += 1
     p.append(ts("Tempo discarded spans/s",
@@ -485,16 +481,14 @@ def build():
                   "{{namespace}}/{{persistentvolumeclaim}}")],
                 "percent", 0, y))
     p.append(ts("Prometheus TSDB",
-                [("prometheus_tsdb_head_series", "head series"),
-                 ("prometheus_tsdb_storage_blocks_bytes", "block bytes")],
-                "short", 8, y))
+                [("prometheus_tsdb_storage_blocks_bytes", "block bytes")],
+                "bytes", 8, y))
     p.append(ts("Payload expiry signals/s",
-                [("rate(llm_payload_reader_expired[15m])", "reader 410/s"),
-                 ("rate(llm_payload_reader_served_bytes[15m])", "served bytes/s")],
+                [("rate(llm_payload_reader_expired[15m])", "reader 410/s")],
                 "short", 16, y)); y += 8
     p.append(text("Expiry health", (
-        "- Payload 410 rate should track capture volume after 7 days; a flat "
-        "zero with active capture means the reader is not being exercised.\n"
+        "- Reader 410 counts only retrieval attempts for expired objects. It does "
+        "not measure capture volume, automatic deletion or retention compliance.\n"
         "- Garage physical deletion is asynchronous (PR41 lifecycle); reader "
         "denial at 7 days is authoritative, not disk reclamation.\n"
         "- Prometheus/Loki/Tempo retention activation itself is gated by "
