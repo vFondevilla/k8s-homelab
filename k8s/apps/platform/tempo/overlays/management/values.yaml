@@ -1,0 +1,167 @@
+# Pinned chart: tempo 1.24.4 (appVersion 2.9.0), the single-binary monolithic
+# chart. No Kafka and no distributed components exist in this chart. The chart
+# is marked deprecated upstream (superseded by the Grafana Stack chart); the
+# pin is deliberate and re-evaluation is tracked in VFO-67.
+#
+# The `config` block below is a complete explicit replacement of the chart's
+# generated tempo.yaml. The rendered ConfigMap passes the pinned
+# grafana/tempo:2.9.0 binary's `-config.verify`, and the disposable fixture
+# starts the pinned binary with this rendered configuration.
+
+replicas: 1
+
+tempo:
+  registry: docker.io
+  repository: grafana/tempo
+  tag: "2.9.0"
+  # Memory ballast wastes the pod limit on a small single instance.
+  memBallastSizeMbs: 0
+  reportingEnabled: false
+  multitenancyEnabled: false
+  # Kept in sync with storage config below; the offline test asserts both.
+  retention: 168h
+  # DEPLOYMENT GATE (VFO-62): provisional planning envelope, not measured.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 3Gi
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  extraArgs:
+    config.expand-env: "true"
+  extraEnv:
+    - name: TEMPO_S3_ACCESS_KEY_ID
+      valueFrom:
+        secretKeyRef:
+          name: garage-key-tempo
+          key: accessKeyId
+    - name: TEMPO_S3_SECRET_ACCESS_KEY
+      valueFrom:
+        secretKeyRef:
+          name: garage-key-tempo
+          key: secretAccessKey
+  # Configure the chart's Service ports; the overlay's JSON patch replaces
+  # its full list so only metrics and OTLP are exposed. Legacy container port
+  # declarations have no corresponding listeners in the explicit config.
+  receivers:
+    jaeger:
+      protocols:
+        grpc: null
+        thrift_binary: null
+        thrift_compact: null
+        thrift_http: null
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+
+config: |
+  multitenancy_enabled: false
+  usage_report:
+    reporting_enabled: false
+  server:
+    http_listen_port: 3200
+    grpc_listen_port: 9095
+    grpc_server_max_recv_msg_size: 16777216
+    grpc_server_max_send_msg_size: 16777216
+    grpc_server_max_concurrent_streams: 1000
+  distributor:
+    # Attribute values are capped so spans carry opaque payload references and
+    # operational metadata only; large redacted LLM bodies live in the
+    # separate llm-payloads bucket (VFO-73), never in span attributes.
+    max_attribute_bytes: 2048
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+  ingester:
+    trace_idle_period: 10s
+    flush_check_period: 30s
+    max_block_duration: 30m
+    max_block_bytes: 524288000
+    complete_block_timeout: 15m
+    flush_all_on_shutdown: true
+  compactor:
+    compaction:
+      # Seven-day trace retention owned by Tempo. Garage applies no TTL to
+      # tempo-blocks (VFO-64 contract).
+      block_retention: 168h
+      compaction_window: 1h
+      compacted_block_retention: 1h
+  querier:
+    max_concurrent_queries: 20
+    search:
+      query_timeout: 1m
+    trace_by_id:
+      query_timeout: 30s
+  query_frontend:
+    search:
+      concurrent_jobs: 100
+  storage:
+    trace:
+      backend: s3
+      blocklist_poll: 5m
+      wal:
+        path: /var/tempo/wal
+      pool:
+        max_workers: 100
+        queue_depth: 10000
+      s3:
+        bucket: tempo-blocks
+        endpoint: garage.garage.svc:3900
+        region: us-east-1
+        access_key: ${TEMPO_S3_ACCESS_KEY_ID}
+        secret_key: ${TEMPO_S3_SECRET_ACCESS_KEY}
+        insecure: true
+        forcepathstyle: true
+  overrides:
+    defaults:
+      global:
+        # Oversized traces are rejected at ingestion (observable), not
+        # silently truncated. 5 MiB per trace; LLM bodies never belong here.
+        max_bytes_per_trace: 5242880
+      ingestion:
+        rate_limit_bytes: 15000000
+        burst_size_bytes: 20000000
+        max_traces_per_user: 10000
+      read:
+        max_bytes_per_tag_values_query: 1000000
+    per_tenant_override_config: /conf/overrides.yaml
+  memberlist:
+    cluster_label: tempo.tempo
+
+# DEPLOYMENT GATE (VFO-62): provisional WAL size, not measured. The WAL and
+# local scratch live on this truenas-iscsi/ext4/Retain volume; block objects
+# live in Garage.
+persistence:
+  enabled: true
+  storageClassName: truenas-iscsi
+  size: 20Gi
+  accessModes:
+    - ReadWriteOnce
+
+service:
+  type: ClusterIP
+
+# The chart's ServiceMonitor hardcodes a jaeger-metrics endpoint that does not
+# exist when tempoQuery is disabled; the overlay ships its own ServiceMonitor.
+serviceMonitor:
+  enabled: false
+
+tempoQuery:
+  enabled: false
+
+networkPolicy:
+  # Staged: enable only after the live Alloy gateway and Grafana/Prometheus
+  # pod labels are verified (VFO-68). See README.
+  enabled: false
