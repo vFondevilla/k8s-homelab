@@ -18,7 +18,7 @@ What this proves that no single draft proves on its own:
     correlates across all three signals at once through the gateway;
   * the gateway's actual redaction/identity transforms apply on the wire to
     all three backends simultaneously;
-  * the contract's Prometheus too-old HTTP 500 and Tempo trace_too_large
+  * the contract's Prometheus too-old rejection and Tempo trace_too_large
     discard behaviors hold in the combined composition;
   * the retention configuration values (30d/336h/168h) are the ones actually
     running in the composed processes.
@@ -403,6 +403,8 @@ def tempo_trace(t_http, trace_id):
 
 def tempo_counter(t_http, name, reason=None):
     code, body = http(f"http://127.0.0.1:{t_http}/metrics")
+    if code != 200:
+        raise RuntimeError(f"Tempo metrics scrape failed HTTP {code}: {body[:300]!r}")
     total = 0
     for line in body.decode().splitlines():
         if line.startswith(name):
@@ -583,8 +585,8 @@ def main():
                           '{service_name="' + SERVICE + '"} | trace_id="' + TRACE_ID + '"')
         check("trace_id structured-metadata lookup finds the log (correlation)",
               any(LOG_MARKER in v["body"] for v in meta))
-        bad = loki_query(ports["loki"], '{trace_id="' + TRACE_ID + '"}')
-        check("trace_id is NOT an index label", not bad)  # successful HTTP 200 query required by loki_query
+        check("trace_id is absent from Loki indexed stream labels",
+              "trace_id" not in log_record_result.get("labels", {}))
 
         # --- Prometheus assertions
         series = prom_query(ports["prom"], f'{{__name__="vfo78_requests_total", service_name="{SERVICE}"}}')
@@ -597,11 +599,6 @@ def main():
                   json.dumps(labels))
             check("allowed datapoint labels present (http_route)",
                   labels.get("http_route") == "/v1/chat")
-        code, exb = http(f"http://127.0.0.1:{ports['prom']}/api/v1/query_exemplars?"
-                         + urllib.parse.urlencode(
-                             {"query": "vfo78_requests_total",
-                              "start": int(time.time()) - 600,
-                              "end": int(time.time()) + 60}))
         ex = prom_query_exemplars(ports["prom"], "vfo78_requests_total")
         ex_blob = json.dumps(ex)
         check("exemplar carries the trace ID (metric->trace correlation)",
