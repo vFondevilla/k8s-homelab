@@ -1,0 +1,21 @@
+# Requires the Cilium CNP CRD and Cilium 1.19.x policy enforcement, as used
+# by the management cluster. Standard NetworkPolicy cannot select the API
+# server host endpoints by pod label; verify the live API endpoint/entity before
+# enabling these selectors.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: alloy-collectors-api-egress
+  namespace: alloy
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/instance
+        operator: In
+        values: [alloy-logs, alloy-logs-canary, alloy, alloy-events]
+  egress:
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP

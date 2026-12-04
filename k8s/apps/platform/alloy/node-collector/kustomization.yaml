@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alloy
+helmCharts:
+  - name: alloy
+    repo: https://grafana.github.io/helm-charts
+    version: 1.16.0
+    releaseName: alloy-logs
+    namespace: alloy
+    valuesFile: values.yaml
+patches:
+  # The chart appends default cluster rules (kubelet nodes/pods, node
+  # metrics, /metrics) that this collector must not have. Replace the
+  # ClusterRole rules with the minimal discovery-only set.
+  - target:
+      kind: ClusterRole
+      name: alloy-logs
+    patch: |-
+      - op: replace
+        path: /rules
+        value:
+          - apiGroups: [""]
+            resources: ["nodes", "namespaces", "pods"]
+            verbs: ["get", "list", "watch"]
