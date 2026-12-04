@@ -51,10 +51,6 @@ alloy:
       // Synthetic fixtures only. Replace these IDs from the accepted inventory
       // before activation; unmapped credentials have no proxy route and fail closed.
       otelcol.receiver.otlp "tenant_fixture_a" {
-        grpc {
-          endpoint = "0.0.0.0:4327"
-          max_recv_msg_size = "16MiB"
-        }
         http {
           endpoint = "0.0.0.0:4328"
           max_request_body_size = "16MiB"
@@ -67,10 +63,6 @@ alloy:
       }
 
       otelcol.receiver.otlp "standalone_linux_fixture" {
-        grpc {
-          endpoint = "0.0.0.0:4337"
-          max_recv_msg_size = "16MiB"
-        }
         http {
           endpoint = "0.0.0.0:4338"
           max_request_body_size = "16MiB"
@@ -211,74 +203,77 @@ alloy:
         trace_statements {
           context = "resource"
           statements = [
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
           ]
         }
 
         trace_statements {
           context = "scope"
           statements = [
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
           ]
         }
 
         trace_statements {
           context = "span"
           statements = [
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
+            "set(status.message, \"\")",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
           ]
         }
 
         trace_statements {
           context = "spanevent"
           statements = [
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
           ]
         }
 
         metric_statements {
           context = "resource"
           statements = [
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+            "keep_keys(attributes, [\"service.name\", \"service.namespace\", \"service.instance.id\", \"service.version\", \"deployment.environment.name\", \"k8s.cluster.name\", \"k8s.namespace.name\", \"host.name\"])",
           ]
         }
 
         metric_statements {
           context = "scope"
           statements = [
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+            "keep_keys(attributes, [])",
           ]
         }
 
         log_statements {
           context = "resource"
           statements = [
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
           ]
         }
 
         log_statements {
           context = "scope"
           statements = [
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
           ]
         }
 
         metric_statements {
           context = "datapoint"
           statements = [
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
-            "keep_keys(attributes, [\"http.request.method\", \"http.response.status_code\", \"error.type\", \"gen_ai.operation.name\", \"gen_ai.provider.name\", \"gen_ai.request.model\", \"gen_ai.response.model\", \"gen_ai.token.type\", \"llm.token.type\"])",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+            "keep_keys(attributes, [\"http.request.method\", \"http.route\", \"gen_ai.tool.name\", \"http.response.status_code\", \"error.type\", \"gen_ai.operation.name\", \"gen_ai.provider.name\", \"gen_ai.request.model\", \"gen_ai.response.model\", \"gen_ai.token.type\", \"llm.token.type\"])",
           ]
         }
 
         log_statements {
           context = "log"
           statements = [
-            "set(body, \"[REDACTED structured log body]\") where IsMap(body)",
-            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body)$\")",
-            "replace_pattern(body, \"(?i)(authorization|bearer)[^A-Za-z0-9]{1,3}[A-Za-z0-9._~+/=-]{8,}\", \"$1=[REDACTED]\")",
-            "replace_pattern(body, \"(?i)(api[_-]?key|password|passwd|secret|access[_-]?token|token)[^A-Za-z0-9]{1,3}[A-Za-z0-9._~+/=-]{8,}\", \"$1=[REDACTED]\")",
+            "set(body, \"[REDACTED structured log body]\") where not IsString(body)",
+            "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
+            "replace_pattern(body, \"(?i)(bearer|basic)[^A-Za-z0-9]{1,3}[A-Za-z0-9._~+/=-]+\", \"$1=[REDACTED]\")",
+            "replace_pattern(body, \"(?i)(authorization|api[_-]?key|password|passwd|secret|access[_-]?token|token|cookie|set.cookie)[^A-Za-z0-9]{1,3}[A-Za-z0-9._~+/=-]+\", \"$1=[REDACTED]\")",
           ]
         }
         output {
@@ -322,11 +317,12 @@ alloy:
       // accepted, the matching exporter queues, retries, then drops with visible
       // metrics. That is expected and does not affect the other signals.
       //
-      // Queue-age bound: one active + one queued batch, one consumer, 3s
-      // per-request timeout and 10s retry deadline gives <=16s per batch and
-      // <=32s total residence. SDK-side replay is capped at 5m by the contract
-      // (<=5m32s combined), comfortably below Prometheus' 1h horizon. Overflow
-      // drops fast. See the tested stale-sample HTTP 500 behavior in the fixture.
+      // Export budget: one active + one queued batch, one consumer, 3s
+      // request timeout and 10s retry give 32s nominal export budget plus 1s
+      // batching. CPU/scheduling latency is additional. Senders must separately
+      // enforce five-minute freshness; generic SDK timeout knobs are not proof.
+      // The pinned OTLP exporter treats Prometheus stale-sample HTTP 500 as
+      // permanent; transport/availability errors use the finite retry budget.
       //
       // Delivery proof: OTLP backends can accept a batch (HTTP 200 / gRPC OK) and
       // still discard it (Tempo trace_too_large, Loki max-sample-age). Exporter
@@ -346,10 +342,10 @@ alloy:
         timeout = "3s"
 
         debug_metrics {
-        level = "normal"
-      }
+          level = "normal"
+        }
 
-      retry_on_failure {
+        retry_on_failure {
           enabled          = true
           initial_interval = "1s"
           max_interval     = "2s"
@@ -372,10 +368,10 @@ alloy:
         logs_endpoint = "http://loki.loki.svc.cluster.local:3100/otlp/v1/logs"
 
         debug_metrics {
-        level = "normal"
-      }
+          level = "normal"
+        }
 
-      retry_on_failure {
+        retry_on_failure {
           enabled          = true
           initial_interval = "1s"
           max_interval     = "2s"
@@ -398,10 +394,10 @@ alloy:
         metrics_endpoint = "http://kube-prometheus-stack-prometheus.prom.svc:9090/api/v1/otlp/v1/metrics"
 
         debug_metrics {
-        level = "normal"
-      }
+          level = "normal"
+        }
 
-      retry_on_failure {
+        retry_on_failure {
           enabled          = true
           initial_interval = "1s"
           max_interval     = "2s"
@@ -438,22 +434,12 @@ alloy:
       targetPort: 4318
       protocol: TCP
       appProtocol: http
-    - name: tenant-fixture-a
+    - name: otlp-tenant-a
       port: 4328
       targetPort: 4328
       protocol: TCP
       appProtocol: http
-    - name: linux-fixture
-      port: 4338
-      targetPort: 4338
-      protocol: TCP
-      appProtocol: http
-    - name: tenant-fixture-a
-      port: 4328
-      targetPort: 4328
-      protocol: TCP
-      appProtocol: http
-    - name: linux-fixture
+    - name: otlp-linux
       port: 4338
       targetPort: 4338
       protocol: TCP

@@ -3,6 +3,7 @@
 # selector verification gate (TELEMETRY_CONTRACT.md section 9). The `alloy`
 # namespace currently has no default-deny; adding one here without auditing
 # the existing `alloy` DaemonSet and `promtail` flows would break them.
-kustomize: ignored
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
 resources:
   - networkpolicy-gateway.yaml

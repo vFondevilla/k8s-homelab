@@ -8,7 +8,7 @@ Binds only loopback on random ports, uses only temporary directories and
 throwaway fake credentials, and never touches lab endpoints or storage.
 
 The gateway config under test is the rendered ConfigMap content with only the
-backend endpoints, local receiver ports, and test retry clocks rewritten. Queue
+backend endpoints and local receiver ports rewritten. Queue
 capacity, batching limits, and production source routing remain unchanged. This
 proves on the pinned binaries:
 
@@ -26,9 +26,9 @@ proves on the pinned binaries:
 It does NOT prove: live cluster wiring, real Garage-backed backends, or
 production timings under live load. The staged proxy snippet is separately
 exercised by `test_proxy_source_routing.py` against the pinned PR39 NGINX image
-when `NGINX_BINARY` is set. The expiry fixture scales only retry and request
-clocks; the one-batch queue and production batch limits remain unchanged.
+when `NGINX_BINARY` is set. Request/retry clocks, the one-batch queue and batch limits match production.
 """
+import atexit
 import json
 import os
 import pathlib
@@ -120,6 +120,7 @@ SECRETS = {
     "eventprompt": "EVENT-PROMPT-BODY",
     "bearer": "SUPERFAKETOKEN0123456789",
     "logprompt": "LOG-PROMPT-BODY",
+    "short": "S7Short",
 }
 RESOURCE_ATTRS = [
     attr("service.name", "vfo68-fixture"),
@@ -129,6 +130,7 @@ RESOURCE_ATTRS = [
     attr("deployment.environment.name", "client-env"),      # spoofed
     attr("k8s.cluster.name", "spoofed-cluster"),            # spoofed
     attr("api_key", SECRETS["resourcekey"]),
+    attr("request.id", "resource-request-should-not-index"),
 ]
 
 
@@ -138,6 +140,7 @@ def traces_payload(resource_attrs=RESOURCE_ATTRS, trace_id=TRACE_ID):
         "scope": {"name": "vfo68-test", "attributes": [attr("Authorization", SECRETS["spankey"]), attr("gen_ai.output.messages", SECRETS["completion"])]}, "spans": [{
             "traceId": trace_id, "spanId": SPAN_ID, "name": "fixture-request", "kind": 2,
             "startTimeUnixNano": str(now - 10**8), "endTimeUnixNano": str(now),
+            "status": {"code": 2, "message": SECRETS["spankey"]},
             "attributes": [
                 attr("Gen_AI.Input.Messages", SECRETS["prompt"]),
                 attr("gen_ai.completion", SECRETS["completion"]),
@@ -148,23 +151,31 @@ def traces_payload(resource_attrs=RESOURCE_ATTRS, trace_id=TRACE_ID):
                 attr("llm.payload.status", "available"),
             ],
             "events": [{"name": "llm.request", "timeUnixNano": str(now), "attributes": [
-                attr("gen_ai.prompt", SECRETS["eventprompt"])]}]}]}]}]}
+                attr("gen_ai.prompt", SECRETS["eventprompt"]), attr("exception.message", SECRETS["bearer"])]}]}]}]}]}
 
 
-def metrics_payload(count, resource_attrs=RESOURCE_ATTRS, age_ns=0):
+def metrics_payload(count, resource_attrs=RESOURCE_ATTRS, age_ns=0, trace_id=TRACE_ID):
     now = time.time_ns() - age_ns
     return {"resourceMetrics": [{"resource": {"attributes": resource_attrs}, "scopeMetrics": [{
-        "scope": {"name": "vfo68-test", "attributes": [attr("password", SECRETS["spankey"])]}, "metrics": [
+        "scope": {"name": "vfo68-test", "attributes": [attr("password", SECRETS["spankey"]), attr("request.id", "scope-request-should-not-index")]}, "metrics": [
             {"name": "fixture.requests", "sum": {"aggregationTemporality": 2, "isMonotonic": True,
               "dataPoints": [{"startTimeUnixNano": str(now - 10**10), "timeUnixNano": str(now),
-                              "asDouble": count}]}},
+                              "asDouble": count, "attributes": [
+                                  attr("request.id", "arbitrary-request-123"),
+                                  attr("llm.payload.ref", "must-not-be-a-metric-label"),
+                                  attr("API_KEY", SECRETS["spankey"]),
+                                  attr("http.request.method", "POST"),
+                                  attr("http.route", "/fixture/{id}"),
+                                  attr("gen_ai.tool.name", "fixture_tool")]}]}},
             {"name": "fixture.duration", "unit": "s", "histogram": {
                 "aggregationTemporality": 2, "dataPoints": [{
                     "startTimeUnixNano": str(now - 10**10), "timeUnixNano": str(now),
                     "count": "3", "sum": 1.6, "explicitBounds": [0.1, 1.0],
                     "bucketCounts": ["1", "1", "1"],
+                    "attributes": [attr("request.id", "arbitrary-request-123"),
+                                   attr("API_KEY", SECRETS["spankey"])],
                     "exemplars": [{"timeUnixNano": str(now), "asDouble": 0.5,
-                                   "traceId": TRACE_ID, "spanId": SPAN_ID}]}]}}]}]}]}
+                                   "traceId": trace_id, "spanId": SPAN_ID}]}]}}]}]}]}
 
 
 def logs_payload(resource_attrs=RESOURCE_ATTRS, trace_id=TRACE_ID, structured_body=False):
@@ -173,7 +184,7 @@ def logs_payload(resource_attrs=RESOURCE_ATTRS, trace_id=TRACE_ID, structured_bo
         "scope": {"name": "vfo68-test", "attributes": [attr("Secret", SECRETS["spankey"])]}, "logRecords": [{
             "timeUnixNano": str(now), "traceId": trace_id, "spanId": SPAN_ID,
             "body": ({"kvlistValue": {"values": [attr("gen_ai.input.messages", SECRETS["logprompt"]), attr("Api_Key", SECRETS["bearer"])]}}
-                     if structured_body else {"stringValue": f"request Authorization: Bearer {SECRETS['bearer']} done"}),
+                     if structured_body else {"stringValue": f"request Authorization: Bearer {SECRETS['bearer']} password={SECRETS['short']} Cookie: session={SECRETS['short']} done"}),
             "attributes": [attr("gen_ai.input.messages", SECRETS["logprompt"]),
                            attr("http.request.body", SECRETS["logprompt"]),
                            attr("llm.payload.ref", "opaque-ref-abc")]}]}]}]}
@@ -184,6 +195,7 @@ class Process:
         self.name = name
         self.log = open(f"{TMPDIR}/{name}.log", "ab")
         self.proc = subprocess.Popen(argv, stdout=self.log, stderr=subprocess.STDOUT, cwd=cwd)
+        procs.append(self)
 
     def alive(self):
         return self.proc.poll() is None
@@ -203,9 +215,10 @@ class Process:
 
 TMPDIR = tempfile.mkdtemp(prefix="vfo68-gw-")
 procs = []
+atexit.register(lambda: [p.stop() for p in reversed(procs)])
 
 
-def gateway_config(tempo_grpc, loki_http, prom_http, intake_grpc, intake_http, tenant_http, linux_http, fast=False):
+def gateway_config(tempo_grpc, loki_http, prom_http, intake_grpc, intake_http, tenant_http, linux_http):
     cfg = CONFIG
     # Fixture-only: loopback intake ports so multiple instances can coexist.
     cfg = cfg.replace('"0.0.0.0:4317"', f'"127.0.0.1:{intake_grpc}"')
@@ -217,14 +230,10 @@ def gateway_config(tempo_grpc, loki_http, prom_http, intake_grpc, intake_http, t
     cfg = cfg.replace('"http://loki.loki.svc.cluster.local:3100/otlp/v1/logs"', f'"{loki_http}/otlp/v1/logs"')
     cfg = cfg.replace('"http://kube-prometheus-stack-prometheus.prom.svc:9090"', f'"{prom_http}"')
     cfg = cfg.replace('"http://kube-prometheus-stack-prometheus.prom.svc:9090/api/v1/otlp/v1/metrics"', f'"{prom_http}/api/v1/otlp/v1/metrics"')
-    if fast:
-        cfg = cfg.replace('max_elapsed_time = "10s"', 'max_elapsed_time = "1s"')
-        cfg = cfg.replace('initial_interval = "1s"', 'initial_interval = "100ms"')
-        cfg = cfg.replace('max_interval     = "2s"', 'max_interval     = "200ms"')
-        cfg = cfg.replace('timeout = "3s"', 'timeout = "200ms"')
-    # The fixture rewrites only endpoints/timings; everything else is the
+    # The fixture rewrites only endpoints; everything else is the
     # shipped config. Comments may still mention the production names.
     code = "\n".join(l for l in cfg.splitlines() if not l.strip().startswith("//"))
+    assert "0.0.0.0" not in code, "fixture listener must bind loopback only"
     assert "tempo.tempo.svc" not in code and "loki.loki.svc" not in code and "prom.svc" not in code
     path = pathlib.Path(TMPDIR) / f"gateway-{intake_http}.river"
     path.write_text(cfg)
@@ -236,6 +245,7 @@ def start_alloy(name, config_path, http_port):
                        f"--server.http.listen-addr=127.0.0.1:{http_port}",
                        f"--storage.path={TMPDIR}/{name}"])
     assert wait_for(lambda: http(f"http://127.0.0.1:{http_port}/-/ready")[0] == 200, 30), p.tail()
+    assert "failed to start scheduled component" not in pathlib.Path(p.log.name).read_text(), p.tail()
     return p
 
 
@@ -421,7 +431,7 @@ try:
     tenant_trace_id = "aabb3344556677889900aabbccddeeff"
     linux_trace_id = "ccdd3344556677889900aabbccddeeff"
     for port, attrs, source_trace in ((gw_tenant_http, tenant_attrs, tenant_trace_id), (gw_linux_http, linux_attrs, linux_trace_id)):
-        for name, payload in (("traces", traces_payload(attrs, source_trace)), ("metrics", metrics_payload(11, attrs)), ("logs", logs_payload(attrs, source_trace))):
+        for name, payload in (("traces", traces_payload(attrs, source_trace)), ("metrics", metrics_payload(11, attrs, trace_id=source_trace)), ("logs", logs_payload(attrs, source_trace))):
             status, body = http(f"http://127.0.0.1:{port}/v1/{name}", "POST",
                                 {"Content-Type": "application/json", "X-Telemetry-Source": "spoofed-header"},
                                 json.dumps(payload).encode())
@@ -440,7 +450,11 @@ try:
     assert wait_for(lambda: bool(prom_series('fixture_requests_total{service_name="fixture-tenant"}'))), f"tenant fixture metric missing; series={prom_series('fixture_requests_total')}"
     tenant_labels = prom_series('fixture_requests_total{service_name="fixture-tenant"}')[0]["metric"]
     assert tenant_labels.get("k8s_cluster_name") == "tenant-fixture-a" and "host_name" not in tenant_labels, tenant_labels
-    assert "request_id" not in tenant_labels and "api_key" not in tenant_labels
+    assert "request_id" not in tenant_labels and "API_KEY" not in tenant_labels and "api_key" not in tenant_labels
+    assert "llm_payload_ref" not in tenant_labels
+    assert tenant_labels.get("http_request_method") == "POST", tenant_labels
+    assert tenant_labels.get("http_route") == "/fixture/{id}", tenant_labels
+    assert tenant_labels.get("gen_ai_tool_name") == "fixture_tool", tenant_labels
     assert wait_for(lambda: bool(prom_series('fixture_requests_total{service_name="fixture-linux"}'))), "linux fixture metric missing"
     linux_labels = prom_series('fixture_requests_total{service_name="fixture-linux"}')[0]["metric"]
     assert linux_labels.get("host_name") == "linux-fixture" and "k8s_cluster_name" not in linux_labels, linux_labels
@@ -462,9 +476,9 @@ try:
     assert not prom_series('fixture_requests_total{service_name="fixture-stale"}'), "too-old datapoint was unexpectedly ingested"
     log("Prometheus too-old HTTP 500: explicitly marked permanent, dropped, queue empty, no series")
 
-    assert wait_for(lambda: prom_series("fixture_requests_total")), "counter missing in Prometheus"
-    labels = prom_series("fixture_requests_total")[0]["metric"]
-    assert float(prom_series("fixture_requests_total")[0]["value"][1]) == 5
+    assert wait_for(lambda: prom_series('fixture_requests_total{service_name="vfo68-fixture"}')), "counter missing in Prometheus"
+    labels = prom_series('fixture_requests_total{service_name="vfo68-fixture"}')[0]["metric"]
+    assert float(prom_series('fixture_requests_total{service_name="vfo68-fixture"}')[0]["value"][1]) == 5
     assert labels["service_name"] == "vfo68-fixture" and labels["service_namespace"] == "lab-test"
     assert labels["service_instance_id"] == "one" and labels["service_version"] == "1.2.3"
     assert labels["k8s_cluster_name"] == "management", labels  # spoof overwritten
@@ -475,6 +489,9 @@ try:
         {"query": "fixture_duration_seconds_bucket", "start": int(time.time()) - 60,
          "end": int(time.time())}))[1])["data"]
     assert any(e["labels"].get("trace_id") == TRACE_ID for s in ex for e in s["exemplars"]), ex
+    target_info = json.dumps(prom_series('target_info{service_name="vfo68-fixture"}'))
+    assert "resource-request-should-not-index" not in target_info, target_info
+    assert "scope-request-should-not-index" not in json.dumps(prom_series('otel_scope_info')), "metric scope attributes leaked"
     log("Prometheus: cumulative counter/histogram/exemplar + promoted identity verified")
 
     # Loki: native OTLP path, index labels per PR47 allowlist, redacted body.
@@ -559,21 +576,19 @@ try:
     # Queued outage batches (6..10) may arrive after the fresh value 7; the
     # counter must simply have advanced past 5.
     assert wait_for(
-        lambda: bool(prom_series("fixture_requests_total")) and
-        float(prom_series("fixture_requests_total")[0]["value"][1]) >= 7,
+        lambda: bool(prom_series('fixture_requests_total{service_name="vfo68-fixture"}')) and
+        float(prom_series('fixture_requests_total{service_name="vfo68-fixture"}')[0]["value"][1]) >= 7,
         60), "no recovery after Prometheus restart"
     log("recovered after backend restart; queued/retried batch delivered")
 
     # -----------------------------------------------------------------------
-    # 3. Finite retry + overflow on a second gateway with scaled timings.
-    #    Production exporter bound is <=32s including queue residence and
-    #    last request timeout; the fixture scales retry to one second.
+    # 3. Finite retry + actual overflow under production request/retry settings.
+    #    Observe loss as well as occupancy; a saturated queue alone is not loss.
     # -----------------------------------------------------------------------
-    # Stop the main gateway so the second instance can bind the same fixture
-    # intake ports pattern (each instance gets its own ports anyway).
+    # Every intake port is independent and bound to loopback.
     gw2_http = free_port()
     gw2_config = gateway_config(tempo_grpc, loki_base, prom_base,
-                                free_port(), free_port(), free_port(), free_port(), fast=True)
+                                free_port(), free_port(), free_port(), free_port())
     alloy2 = start_alloy("alloy-fastretry", gw2_config, gw2_http)
     procs.append(alloy2)
     prom_proc.stop()
@@ -586,18 +601,23 @@ try:
                     {"Content-Type": "application/json"}, json.dumps(payload).encode())
 
     peak = 0.0
-    for i in range(200):
-        send2(metrics_payload(100 + i))
-        if i % 20 == 0:
+    for i in range(20):
+        payload = metrics_payload(100 + i)
+        counter = payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]
+        counter["dataPoints"] *= 600  # force full batches, not only a transient full queue
+        send2(payload)
+        if i % 2 == 0:
             peak = max(peak, alloy_metric(gw2_http, r'otelcol_exporter_queue_size\{.*prometheus.*data_type=.metrics.')[1])
-        time.sleep(0.02)  # let the one-second batcher produce multiple batches
+        time.sleep(0.02)
     peak = max(peak, alloy_metric(gw2_http, r'otelcol_exporter_queue_size\{.*prometheus.*data_type=.metrics.')[1])
     _, capacity = alloy_metric(gw2_http, r'otelcol_exporter_queue_capacity\{.*prometheus.*data_type=.metrics.')
     assert capacity == 1, f"unexpected production queue capacity {capacity}"
     assert peak >= capacity, f"queue never saturated (peak {peak}); overflow not exercised"
-    log(f"queue saturated at capacity {capacity:g} under outage flood: overflow loss observable")
+    assert wait_for(lambda: "sending queue is full" in pathlib.Path(alloy2.log.name).read_text(), 5), \
+        "queue capacity was reached but no overflow drop was observed"
+    log(f"queue saturated at capacity {capacity:g}; actual queue-full loss recorded")
 
-    time.sleep(8)  # > max_elapsed_time + last request timeout; overflow drops immediately
+    time.sleep(34)  # actual production batch/retry/request budgets plus scheduling margin
     _, qsize_now = alloy_metric(gw2_http, r'otelcol_exporter_queue_size\{.*prometheus.*data_type=.metrics.')
     assert qsize_now == 0, f"queue still holding batches after retry expiry: {qsize_now}"
     _, err_after = alloy_metric(gw2_http, r'http_client_request_body_size_bytes_count\{.*prometheus.*error_type')
@@ -608,15 +628,32 @@ try:
     alloy2.stop()
 
     # -----------------------------------------------------------------------
-    # 4. Gateway restart: clean restart, in-memory queues are not durable.
+    # 4. Kill the main gateway with telemetry still queued and the backend
+    #    down. A fresh process must not replay that accepted-but-lost batch.
     # -----------------------------------------------------------------------
-    alloy_proc.stop()
+    pending = metrics_payload(1234)
+    pending_metric = pending["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]
+    pending_metric["name"] = "fixture.crash.pending"
+    pending_metric["sum"]["dataPoints"] *= 600
+    for _ in range(3):
+        status, _ = send("metrics", pending)
+        assert status in (200, 203)
+    assert wait_for(lambda: alloy_metric(gw_http, r'otelcol_exporter_queue_size\{.*prometheus.*data_type=.metrics.')[1] > 0, 3), \
+        "no pending queue at crash; loss case would be vacuous"
+    alloy_proc.stop(kill=True)
+    prom_proc = start_prometheus()
+    procs.append(prom_proc)
     alloy_proc = start_alloy("alloy-restart", gw_config, gw_http)
     procs.append(alloy_proc)
-    status, body = send("traces", traces_payload())
+    restart_trace_id = "ffeeddccbbaa00998877665544332211"
+    assert http(f"{tempo_base}/api/traces/{restart_trace_id}")[0] == 404
+    status, body = send("traces", traces_payload(trace_id=restart_trace_id))
     assert status in (200, 203)
-    assert wait_for(lambda: http(f"{tempo_base}/api/traces/{TRACE_ID}")[0] == 200, 90)
-    log("gateway restart clean; new telemetry flows (in-memory queues not durable)")
+    assert wait_for(lambda: http(f"{tempo_base}/api/traces/{restart_trace_id}")[0] == 200, 30)
+    time.sleep(2)  # healthy exporter plus 1s batch timeout would have flushed replay
+    assert not prom_series("fixture_crash_pending_total"), "crash-pending data unexpectedly replayed"
+    assert alloy_metric(gw_http, r'otelcol_exporter_queue_size\{.*prometheus.*data_type=.metrics.')[1] == 0
+    log("SIGKILL with queued metrics: accepted batch lost; fresh trace delivered after restart")
 
     print("PASS: routing/protocol paths, source identity, adversarial redaction, "
           "metric-label allowlist, exemplars, outage/recovery, bounded retry, overflow, restart")

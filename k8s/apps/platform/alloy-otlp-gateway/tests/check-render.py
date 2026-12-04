@@ -29,7 +29,10 @@ assert sorted(by_kind) == ["ConfigMap", "Deployment", "Service", "ServiceAccount
 svc = by_kind["Service"][0]
 assert svc["metadata"]["name"] == "alloy-otlp-gateway"
 assert svc["metadata"]["namespace"] == "alloy"
-ports = {p["port"] for p in svc["spec"]["ports"]}
+service_ports = svc["spec"]["ports"]
+assert len({p["name"] for p in service_ports}) == len(service_ports), "duplicate Service port name"
+assert len({(p["port"], p.get("protocol", "TCP")) for p in service_ports}) == len(service_ports), "duplicate Service port"
+ports = {p["port"] for p in service_ports}
 assert {4317, 4318, 4328, 4338} <= ports, ports
 assert svc["spec"]["selector"] == {
     "app.kubernetes.io/name": "alloy",
@@ -42,6 +45,9 @@ labels = dep["spec"]["template"]["metadata"]["labels"]
 assert labels["app.kubernetes.io/name"] == "alloy"
 assert labels["app.kubernetes.io/instance"] == "alloy-otlp-gateway"
 container = dep["spec"]["template"]["spec"]["containers"][0]
+container_ports = container["ports"]
+assert len({p["name"] for p in container_ports}) == len(container_ports), "duplicate container port name"
+assert all(len(p["name"]) <= 15 for p in container_ports), "container port name exceeds Kubernetes 15-character limit"
 assert container["resources"]["limits"]["memory"], "memory limit required"
 sc = container["securityContext"]
 assert sc.get("readOnlyRootFilesystem") is True and sc.get("runAsNonRoot") is True
@@ -79,7 +85,7 @@ assert config.count('num_consumers = 1') == 3
 
 proxy_patch = pathlib.Path(__file__).resolve().parents[1] / "staged/proxy-compat/nginx-source-routing.conf"
 proxy = proxy_patch.read_text()
-assert 'limit_req_zone $remote_user' in proxy and 'rate=1r/s' in proxy
+assert 'limit_req_zone $http_x_verified_telemetry_source' in proxy and 'rate=1r/s' in proxy
 assert 'default ""' in proxy and 'tenant_fixture_a otlp_tenant_fixture_a' in proxy
 assert 'linux_fixture otlp_standalone_linux_fixture' in proxy
 assert ':4328' in proxy and ':4338' in proxy
@@ -89,7 +95,7 @@ assert not re.search(r"(?i)(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*[
 network_policy = pathlib.Path(__file__).resolve().parents[1] / "staged/networkpolicies/networkpolicy-gateway.yaml"
 policies = list(yaml.safe_load_all(network_policy.read_text()))
 proxy_ports = {p["port"] for rule in policies[0]["spec"]["ingress"] for p in rule["ports"]}
-assert {4318, 4328, 4338} <= proxy_ports, proxy_ports
+assert {4317, 4318, 4328, 4338, 12345} <= proxy_ports, proxy_ports
 
 code = "\n".join(l for l in config.splitlines() if not l.strip().startswith("//"))
 for forbidden in ("file_storage", "prometheus.remote_write", "loki.source", "discovery.kubernetes"):

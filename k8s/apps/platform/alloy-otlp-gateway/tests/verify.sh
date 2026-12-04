@@ -12,9 +12,11 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 "$KUSTOMIZE" build --enable-helm --helm-command "$HELM" \
   "$COMP/overlays/management" >"$WORK/rendered.yaml"
+"$KUSTOMIZE" build "$COMP/staged/networkpolicies" >"$WORK/gateway-policies.yaml"
+"$KUSTOMIZE" build "$COMP/staged/proxy-compat" >"$WORK/proxy-policy.yaml"
 python3 "$COMP/tests/check-render.py" "$WORK/rendered.yaml" "$ALLOY_BINARY"
 if [[ -n ${KUBECONFORM:-} ]]; then
-  "$KUBECONFORM" -strict -summary -ignore-missing-schemas "$WORK/rendered.yaml"
+  "$KUBECONFORM" -strict -summary -ignore-missing-schemas "$WORK/rendered.yaml" "$WORK/gateway-policies.yaml" "$WORK/proxy-policy.yaml"
 else
   echo 'SKIP Kubernetes schema validation: set KUBECONFORM'
 fi

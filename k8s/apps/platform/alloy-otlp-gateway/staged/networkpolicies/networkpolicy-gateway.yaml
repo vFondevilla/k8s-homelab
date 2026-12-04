@@ -23,11 +23,20 @@ spec:
             matchLabels:
               app.kubernetes.io/name: telemetry-proxy
       ports:
-        - port: 4318
-          protocol: TCP
         - port: 4328
           protocol: TCP
         - port: 4338
+          protocol: TCP
+    # Prometheus must reach the gateway's actual ServiceMonitor target.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: prom
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: 12345
           protocol: TCP
     # In-cluster SDK senders. Gate: replace with the actual set of workload
     # namespace labels verified live; do not activate a cluster-wide wildcard.
