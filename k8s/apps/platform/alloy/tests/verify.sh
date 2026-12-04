@@ -10,6 +10,8 @@
 # Optional env:
 #   KUSTOMIZE (default kustomize), HELM (default helm), KUBECONFORM
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONUNBUFFERED=1
 COMP=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 : "${KUSTOMIZE:=kustomize}"
 : "${HELM:=helm}"
@@ -39,5 +41,15 @@ fi
 ALLOY_BINARY="$ALLOY_BINARY" LOKI_BINARY="$LOKI_BINARY" \
   RENDER_NODE="$WORK/render-node.yaml" WORK="$WORK/runtime" \
   python3 "$COMP/tests/run-runtime.py"
+
+ALLOY_BINARY="$ALLOY_BINARY" LOKI_BINARY="$LOKI_BINARY" \
+  RENDER_NODE="$WORK/render-node.yaml" RENDER_EVENTS="$WORK/render-events.yaml" WORK="$WORK/events" \
+  python3 "$COMP/tests/run-events.py"
+
+if [[ ${VERIFY_STORAGE_PREPARATION:-0} == 1 ]]; then
+  python3 "$COMP/tests/check-storage-preparation.py"
+else
+  echo 'SKIP CAP_CHOWN/UID fixture: set VERIFY_STORAGE_PREPARATION=1 with sudo -n or root'
+fi
 
 echo 'Source checks complete. Live gates remain open.'

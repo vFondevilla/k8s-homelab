@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import signal
+import secrets
 import socket
 import subprocess
 import sys
@@ -93,7 +94,7 @@ class Loki:
 auth_enabled: false
 server:
   http_listen_port: {port}
-  grpc_listen_port: {port + 1}
+  grpc_listen_port: {free_port()}
 common:
   instance_addr: 127.0.0.1
   path_prefix: {self.dir}
@@ -324,17 +325,22 @@ def main() -> int:
         cri(T0 + timedelta(seconds=3), "    at com.example.Main.main(Main.java:2)"),
     ])
 
-    # F8: synthetic secrets (never real credentials).
+    # F8: generated fixture secrets (never real credentials or committed tokens).
+    fake_key = "sk-" + secrets.token_urlsafe(24)
+    fake_llm_key = "sk-" + secrets.token_urlsafe(24)
+    fake_bearer = secrets.token_urlsafe(24)
     f8 = pod_file(root, "node-a", "app-a", "secrettest-1", "uid-a5", "main")
     write_lines(f8, [
         cri(T0 + timedelta(seconds=4), "login attempt password=hunter2syntheticvalue"),
-        cri(T0 + timedelta(seconds=4), "Authorization: Bearer faketoken.abcdefghijklmnop0123456789"),
-        cri(T0 + timedelta(seconds=4), "using key sk-TESTFAKEKEY-abcdefghijklmnop"),
+        cri(T0 + timedelta(seconds=4), "Authorization: Bearer " + fake_bearer),
+        cri(T0 + timedelta(seconds=4), "using key " + fake_key),
     ])
     f8b = pod_file(root, "node-a", "app-a", "litellm-1", "uid-a6", "litellm")
     write_lines(f8b, [
-        cri(T0 + timedelta(seconds=4), '{"api_key": "sk-TESTFAKEKEY-litellmsecret0000", "model": "x"}'),
-        cri(T0 + timedelta(seconds=5), '{"password":"s3c!","trace_id":"trace-123"}'),
+        cri(T0 + timedelta(seconds=4), json.dumps({"api_key": fake_llm_key, "model": "x"})),
+        cri(T0 + timedelta(seconds=5), '{"password":"a","trace_id":"trace-123"}'),
+        cri(T0 + timedelta(seconds=6), json.dumps({"authorization":"Bearer x", "password":"x, \"y\"", "token":"z", "message":"ordinary", "trace_id":"trace-123"})),
+        cri(T0 + timedelta(seconds=7), "password='b' token=c Authorization: Bearer d"),
     ])
 
     targets = [
@@ -397,7 +403,7 @@ def main() -> int:
     deadline = time.time() + 60
     while time.time() < deadline:
         got = {e[2] for e in loki.query('{cluster="management", pod="web-1"}')}
-        if sum(any(l.startswith(p) for l in got) for p in ["rot-pre-", "rot-post-"]) == 20:
+        if all(sum(l.startswith(p) for l in got) == 10 for p in ["rot-pre-", "rot-post-"]):
             break
         time.sleep(1)
     got = [e[2] for e in loki.query('{cluster="management", pod="web-1"}')]
@@ -420,11 +426,10 @@ def main() -> int:
 
     print("F8 secret redaction")
     sec = loki.wait_for('{cluster="management", pod="secrettest-1"}', 3)
-    lit = loki.wait_for('{cluster="management", pod="litellm-1"}', 2)
+    lit = loki.wait_for('{cluster="management", pod="litellm-1"}', 4)
     allsec = " ".join(e[2] for e in sec + lit)
-    for raw in ("hunter2syntheticvalue", "faketoken.abcdefghijklmnop", "sk-TESTFAKEKEY-abcdefghijklmnop",
-                "sk-TESTFAKEKEY-litellmsecret0000"):
-        check(raw not in allsec, f"F8: raw secret {raw!r} must not reach Loki")
+    for raw in ("hunter2syntheticvalue", fake_bearer, fake_key, fake_llm_key, "Bearer x", "Bearer d", "password=\'b\'", "token=c"):
+        check(raw not in allsec, "F8: fixture credential absent from Loki")
     check("[REDACTED]" in allsec, "F8: redaction marker present")
     json_entries = [e[2] for e in lit if e[2].startswith("{")]
     for line in json_entries:
@@ -433,6 +438,10 @@ def main() -> int:
             if "password" in parsed:
                 check(parsed["password"] == "[REDACTED]", "F8: short quoted JSON secret redacted")
                 check(parsed.get("trace_id") == "trace-123", "F8: trace id preserved")
+            if "authorization" in parsed:
+                check(parsed["authorization"] == "[REDACTED]", "F8: short bearer token redacted")
+                check(parsed["token"] == "[REDACTED]", "F8: one-character token redacted")
+                check(parsed["message"] == "ordinary", "F8: ordinary text retained")
             if "api_key" in parsed:
                 check(parsed["api_key"] == "[REDACTED]", "F8: quoted api_key redacted")
         except json.JSONDecodeError as exc:

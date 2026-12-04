@@ -20,7 +20,7 @@ alloy:
 
       loki.source.kubernetes_events "events" {
         job_name   = "kubernetes-events"
-        log_format = "logfmt"
+        log_format = "json"
         forward_to = [loki.process.events.receiver]
       }
 
@@ -29,21 +29,46 @@ alloy:
 
         // Sanitize serialized events before export. Pattern redaction is
         // best-effort; arbitrary prose secrets cannot be identified reliably.
+        // Decode the event message before redaction so quoted/escaped
+        // credentials inside it cannot evade matching or break JSON syntax.
+        stage.json {
+          expressions = { "event" = "@", "message" = "msg" }
+        }
+
         stage.replace {
-          expression = "(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]{4,}"
-          replace    = "Bearer [REDACTED]"
+          source = "message"
+          expression = "(?i)Bearer\\s+([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
         }
         stage.replace {
-          expression = "(sk-)[A-Za-z0-9_-]{4,}"
-          replace    = "sk-[REDACTED]"
+          source = "message"
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)\"?\\s*[:=]\\s*\"((?:\\\\.|[^\"\\\\])*)\""
+          replace    = "[REDACTED]"
         }
         stage.replace {
-          expression = "(?i)(?:api[_-]?key|authorization|password|passwd|secret|access[_-]?token|session[_-]?token)[\"']?\\s*[:=]\\s*[\"']?([^\\s\"']{4,})"
+          source = "message"
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)'?\\s*[:=]\\s*'([^']*)'"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          source = "message"
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)[\"\\x27]?\\s*[:=]\\s*([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          source = "message"
+          expression = "(sk-[A-Za-z0-9_-]+)"
           replace    = "[REDACTED]"
         }
 
+        stage.template {
+          source = "event"
+          template = "{{`{{ $event := fromJson .Value }}{{ $_ := set $event \"msg\" .message }}{{ toJson $event }}`}}"
+        }
+        stage.output { source = "event" }
+
         // The component ID label is noise; namespace and job carry the
-        // useful dimensions and the event payload is the logfmt line.
+        // useful dimensions; the sanitized event remains valid JSON.
         stage.label_drop {
           values = ["instance"]
         }
@@ -110,7 +135,7 @@ controller:
   initContainers:
     - name: prepare-alloy-data
       image: busybox:1.36.1
-      command: ["sh", "-c", "chown 65534:65534 /var/lib/alloy/data && chmod 0700 /var/lib/alloy/data"]
+      command: ["sh", "-c", "chown 0:0 /var/lib/alloy/data && chmod 0700 /var/lib/alloy/data && chown 65534:65534 /var/lib/alloy/data"]
       securityContext:
         runAsUser: 0
         runAsGroup: 0

@@ -51,8 +51,8 @@ alloy:
 
         // Collector ownership allowlist. The production value is ".*" (this
         // node owns all local pod streams). The canary composition narrows
-        // this value so the canary release and the active collector tail
-        // disjoint namespace sets. An unset value matches nothing, so the
+        // this value so deliberate overlap for parity stays bounded
+        // to the chosen namespaces. An unset value matches nothing, so the
         // DaemonSet fails closed instead of silently collecting everything.
         rule {
           source_labels = ["__meta_kubernetes_namespace"]
@@ -184,18 +184,24 @@ alloy:
         // which would write back to an extracted key and be invisible to
         // the emitted line after `stage.cri`).
         stage.replace {
-          expression = "(?i)(Bearer\\s+[A-Za-z0-9._\\-]{16,})"
-          replace    = "Bearer [REDACTED]"
-        }
-
-        stage.replace {
-          expression = "(?i)(?:api[_-]?key|authorization|password|passwd|secret|access[_-]?token|session[_-]?token)[\"']?\\s*[:=]\\s*[\"']?([^\\s\"']{4,})"
+          expression = "(?i)Bearer\\s+([^\\s\"\\x27,;]+)"
           replace    = "[REDACTED]"
         }
-
         stage.replace {
-          expression = "(sk-[A-Za-z0-9_\\-]{16,})"
-          replace    = "sk-[REDACTED]"
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)\"?\\s*[:=]\\s*\"((?:\\\\.|[^\"\\\\])*)\""
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)'?\\s*[:=]\\s*'([^']*)'"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)[\"\\x27]?\\s*[:=]\\s*([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(sk-[A-Za-z0-9_-]+)"
+          replace    = "[REDACTED]"
         }
 
         // The per-file path label is high cardinality (restart counters) and
@@ -230,7 +236,7 @@ alloy:
       }
 
   # Positions and component state. Persisted on the node via hostPath below.
-  storagePath: /var/lib/alloy/data/alloy-logs
+  storagePath: /var/lib/alloy/data
 
   extraEnv:
     - name: NODE_NAME
@@ -297,7 +303,7 @@ controller:
   initContainers:
     - name: prepare-alloy-data
       image: busybox:1.36.1
-      command: ["sh", "-c", "chown 65534:65534 /var/lib/alloy/data && chmod 0700 /var/lib/alloy/data"]
+      command: ["sh", "-c", "chown 0:0 /var/lib/alloy/data && chmod 0700 /var/lib/alloy/data && chown 65534:65534 /var/lib/alloy/data"]
       securityContext:
         runAsUser: 0
         runAsGroup: 0

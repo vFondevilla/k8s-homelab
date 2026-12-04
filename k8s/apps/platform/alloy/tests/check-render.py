@@ -17,6 +17,8 @@ cheaply:
     config to the staged node collector (drift guard).
 """
 import subprocess
+import os
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -121,7 +123,7 @@ def main() -> int:
         check(mounts <= allowed, f"{kind}: unexpected host mounts {mounts - allowed}")
         sc = container.get("securityContext", {})
         check(sc.get("privileged") is not True, f"{kind}: privileged container")
-        check("--storage.path=/var/lib/alloy/data" in " ".join(container.get("args", [])),
+        check("--storage.path=/var/lib/alloy/data" in container.get("args", []),
               f"{kind}: persistent storage path arg missing")
         if kind == "Deployment":
             check(ctrl["spec"].get("replicas") == 1, "events collector must be 1 replica")
@@ -146,6 +148,8 @@ def main() -> int:
                 controller = next((d for d in variant if d["kind"] in ("DaemonSet", "Deployment")), None)
                 if controller:
                     podspec = controller["spec"].get("template", {}).get("spec", {})
+                    args = podspec["containers"][0].get("args", [])
+                    check("--storage.path=/var/lib/alloy/data" in args, f"{label}: nested/unexpected container state path")
                     volumes = [v for v in podspec.get("volumes", []) if v["name"] == "alloy-data"]
                     check(bool(volumes), f"{label}: data volume missing")
                     expected = "/var/lib/alloy/data/alloy-logs-canary" if label == "canary" else "/var/lib/alloy/data/alloy"
@@ -166,6 +170,20 @@ def main() -> int:
                   f"API egress selector incomplete: {vals}")
             check(any("kube-apiserver" in e.get("toEntities", []) for e in cnp["spec"].get("egress", [])),
                   "API egress entity missing")
+
+    # Use locally supplied schemas extracted from pinned CRDs; never invent
+    # schemas or treat kubeconform's missing-schema skip as validation.
+    for kind, setting in (("CiliumNetworkPolicy", "CILIUM_SCHEMA"), ("ServiceMonitor", "SERVICEMONITOR_SCHEMA")):
+        schema_path = os.environ.get(setting)
+        if schema_path and work:
+            import jsonschema
+            schema = json.loads(Path(schema_path).read_text())
+            resources = [doc for path in work.glob("render-*.yaml") for doc in load(str(path)) if doc.get("kind") == kind]
+            for doc in resources:
+                jsonschema.validate(doc, schema)
+            print(f"{kind}: {len(resources)} resources validated with supplied pinned schema")
+        else:
+            print(f"SKIP {kind} schema: supply {setting}")
 
     if FAILURES:
         print("FAILURES:")

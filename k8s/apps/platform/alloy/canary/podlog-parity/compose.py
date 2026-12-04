@@ -6,8 +6,7 @@ differs only in:
 
   * release name (`alloy-logs-canary`),
   * the `ALLOY_LOGS_NAMESPACE_KEEP` allowlist (default: a dedicated canary
-    namespace set), so the canary and the active collectors own disjoint
-    namespace sets,
+    namespace set), so overlap for parity stays bounded to chosen namespaces,
   * identifying pod labels for parity queries and pruning review.
 
 Generating the overlay at render time (instead of copying values.yaml) makes
@@ -71,7 +70,7 @@ def main() -> int:
     for entry in values["alloy"]["extraEnv"]:
         if entry.get("name") == "ALLOY_COLLECTOR_ID":
             entry["value"] = "alloy-logs-canary"
-    values["alloy"]["storagePath"] = "/var/lib/alloy/data/alloy-logs-canary"
+    values["alloy"]["storagePath"] = "/var/lib/alloy/data"
     for volume in values["controller"]["volumes"]["extra"]:
         if volume.get("name") == "alloy-data":
             volume["hostPath"]["path"] = "/var/lib/alloy/data/alloy-logs-canary"

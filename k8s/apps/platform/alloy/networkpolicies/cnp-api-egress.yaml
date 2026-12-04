@@ -19,3 +19,6 @@ spec:
         - ports:
             - port: "443"
               protocol: TCP
+            # kube-apiserver endpoint port after Service DNAT in Talos.
+            - port: "6443"
+              protocol: TCP

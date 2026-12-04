@@ -51,13 +51,17 @@ collect logs; this composition does not duplicate it.
   multiline folding, rotation, restart resume, redaction, drops on outage.
 - Gated (needs live nodes): `/var/log/pods` presence and layout on the actual
   Talos version; the release-scoped root init-container write preparation on Talos; fsGroup is
-  not relied on to chown hostPath. Validate UID 65534 write access against a
+  not relied on to chown hostPath. A local capability fixture proves the
+  init command can prepare fresh/existing state with only CAP_CHOWN and
+  UID 65534 can resume writes. It chowns to root before chmod, then hands
+  ownership to the runtime UID; no FOWNER/DAC_OVERRIDE capability is needed. Validate UID 65534 write access against a
   root-owned DirectoryOrCreate path and confirm PSA permits this narrowly
   scoped init container and hostPath volumes in the `alloy` namespace;
   Talos syslog rotation/permissions for the gated stage.
 - No privileged containers, no host network, no broad host mounts: host
-  mounts are exactly `/var/log/pods` (read-only) and `/var/lib/alloy/data`
-  (read-write positions). RBAC is read-only discovery (`pods`, `namespaces`,
+  mounts are `/var/log/pods` (read-only) and the release-specific
+  `/var/lib/alloy/data/<release>` (read-write positions), mounted at the
+  common container path `/var/lib/alloy/data` without a nested suffix. RBAC is read-only discovery (`pods`, `namespaces`,
   `nodes`) for the DaemonSet and `events` only for the singleton.
 
 ## Resource budgets (initial proposal, live-tune gate)
@@ -96,11 +100,13 @@ behavioral difference is that entry timestamps are the CRI source timestamps
 ## Log hygiene
 
 Best-effort credential redaction runs on pod logs before push (generic
-credential key/value, `Bearer`, and `sk-` patterns). F8 verifies short quoted
-JSON values, valid JSON, trace ID preservation, and synthetic secret absence. Events have
-pattern redaction configured, but this harness does not exercise the actual
-Kubernetes Events API source or prove JSON validity under its serialized
-payloads. A fake-API event fixture with short/quoted secrets remains required. Limitations are
+credential key/value, `Bearer`, and `sk-` patterns). F8 verifies one-character/quoted
+JSON values, bearer tokens, valid JSON, trace ID preservation, and generated
+fixture-secret absence. Events use JSON output, decode/redact their `msg`
+field, and re-encode the whole event through the pinned Loki template stage
+so nested quoted credentials cannot break JSON. The local TLS Kubernetes API
+fixture exercises the actual Alloy initial list/watch and watch updates;
+Kubernetes RBAC and Cilium enforcement remain live gates. Limitations are
 explicit: regex-based, not semantic; it does not prove absence of secrets in
 free-form text and does not redact full LLM payloads — applications must not
 log credentials or full payloads to stdout; payload capture belongs to the
@@ -125,6 +131,18 @@ kustomize, helm, kubeconform):
    duplicates, restart resume from persisted positions, observable
    retry-exhaustion drops during a Loki outage with recovery, synthetic
    secret redaction, and namespace allowlist filtering (not live writer exclusivity).
+
+4. `tests/run-events.py` uses a local TLS/authenticated Kubernetes API fixture
+   with the real pinned Events informer (including watch-list initial bookmark),
+   actual event serialization/redaction and Loki queries. Only API/sink/storage
+   coordinates differ from the render.
+5. `VERIFY_STORAGE_PREPARATION=1` runs the init command with CAP_CHOWN alone,
+   then verifies UID 65534 writes and reruns preserve checkpoints.
+
+Use `CILIUM_SCHEMA` and `SERVICEMONITOR_SCHEMA` for local schemas extracted
+from Cilium 1.19.3 and kube-prometheus-stack 68.4.5 CRDs. Standard resources
+use kubeconform; its missing-schema messages are not CRD validation. These
+CRDs were separately validated in the parent review.
 
 Measured pinned-binary quirks encoded in the config (each found by runtime
 testing, not docs): relabel `replacement` requires `${n}` capture notation;

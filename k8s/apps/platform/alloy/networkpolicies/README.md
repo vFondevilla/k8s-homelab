@@ -15,8 +15,8 @@ PR39 conventions and require its current selectors to be verified.
 - egress: kube-dns and the Loki native push port (3100) in the `loki`
   namespace, matching PR39's backend policy conventions.
 
-A CiliumNetworkPolicy uses the Cilium `kube-apiserver` entity on TCP/443,
+A CiliumNetworkPolicy uses the Cilium `kube-apiserver` entity on TCP/443 and TCP/6443 (Service and Talos endpoint ports),
 because standard NetworkPolicy cannot select host-network API endpoints. Verify
-that entity and port against the live management API before activation. The
+that entity and the actual post-DNAT endpoint port against the live management API before activation. The
 policy requires Cilium 1.19.x CRDs. Confirm Loki-side ingress allows these
 identities on TCP/3100 under PR47; this local policy cannot prove that contract.
