@@ -40,6 +40,7 @@ age-key.txt
 
 # Local filesystem and analysis output
 **/.DS_Store
+**/__pycache__/
 **/graphify-out/
 
 # Exclude 1password-credentials.json anywhere on the repository

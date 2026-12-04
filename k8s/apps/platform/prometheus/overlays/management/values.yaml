@@ -37,6 +37,9 @@ prometheus:
           - prometheus.prod.fondevilla.io
         secretName: prometheus-tls
   prometheusSpec:
+    # VFO-65 stages OTLP/remote-write activation after the private access
+    # controls are verified. This secret cutover must not enable writes
+    # through the existing Cilium ingress before those controls are ready.
     ruleSelectorNilUsesHelmValues: false
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false
@@ -59,11 +62,9 @@ prometheus:
       selector:
         k8s-app: kube-dns
 alertmanager:
-  config:
-    global:
-      resolve_timeout: 5m
-      slack_api_url: https://hooks.slack.com/services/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
-    route:
-      group_by:
-        - job
-      group_wait: 30s
+  alertmanagerSpec:
+    # kube-prometheus-stack 68.4.5 wires these fields into the Alertmanager
+    # CR. ExternalSecret creates this Secret from 1Password; it is staged
+    # separately and must be Ready before the chart cutover is synced.
+    configSecret: alertmanager-slack-config
+    useExistingSecret: true
