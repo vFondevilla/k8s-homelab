@@ -89,6 +89,34 @@ class RedactionTests(unittest.TestCase):
         out = writer.redact({"content": big})
         self.assertEqual(out["content"], big)
 
+    def test_encoded_tool_values_are_redacted_after_whitespace_and_above_one_mib(self):
+        secret = secrets.token_urlsafe(24)
+        for ordinary in ('keep', 'x' * 1_100_000):
+            value = ' \n' + json.dumps({'password': secret, 'ordinary': ordinary})
+            cleaned = writer.redact({'arguments': value})['arguments']
+            self.assertNotIn(secret, cleaned)
+            self.assertEqual(json.loads(cleaned)['ordinary'], ordinary)
+        ordinary_json = ' \n{ "ordinary" : "preserve formatting" }\n'
+        self.assertEqual(writer.redact(ordinary_json), ordinary_json)
+        self.assertEqual(writer.redact('[discussion] ordinary prose'), '[discussion] ordinary prose')
+
+    def test_entire_cookie_header_and_short_authorization_values_are_redacted(self):
+        secret = secrets.token_urlsafe(24)
+        for value in ('Cookie: first=ok; session=' + secret,
+                      'Authorization: Basic ' + secret,
+                      'Authorization: Bearer ' + secret):
+            self.assertNotIn(secret, writer.scrub_string(value))
+        self.assertNotIn('tiny', writer.scrub_string('Bearer tiny'))
+
+    def test_partial_and_nested_encoded_tool_credentials_do_not_leak(self):
+        secret = secrets.token_urlsafe(24)
+        values = [
+            '{"password": "' + secret,
+            json.dumps(json.dumps({'password': secret, 'ordinary': 'keep'})),
+        ]
+        for value in values:
+            self.assertNotIn(secret, writer.redact({'arguments': value})['arguments'])
+
 
 class SchemaTests(unittest.TestCase):
     def test_build_payload_shape_and_correlation(self):
@@ -424,7 +452,7 @@ class ReaderHttpTests(unittest.TestCase):
 
     def test_upstream_outage_is_502(self):
         class BrokenStore(FakeStore):
-            def head(self, key):
+            def head(self, key, *, deadline=None):
                 raise reader.UpstreamError("connection-refused")
 
         self.httpd.app.store = BrokenStore({})
@@ -527,16 +555,75 @@ class ReaderHttpTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_trickling_s3_response_cannot_retain_http_handler(self):
+        body = json.dumps({'payload_id': 'a' * 32,
+                           'captured_at': datetime.now(timezone.utc).isoformat()}).encode()
+        stop = threading.Event()
+
+        class TricklingS3(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Last-Modified', reader.format_datetime(datetime.now(timezone.utc)))
+                self.send_header('x-amz-meta-schema-version', '1')
+                self.send_header('x-amz-meta-sha256', hashlib.sha256(body).hexdigest())
+                self.end_headers()
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                try:
+                    for byte in body:
+                        if stop.wait(0.02):
+                            break
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                except OSError:
+                    pass
+
+            def log_message(self, *_):
+                pass
+
+        upstream = ThreadingHTTPServer(('127.0.0.1', 0), TricklingS3)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        server = reader.ReaderServer(reader.Config(env={
+            'PAYLOAD_READER_TOKEN': TEST_TOKEN, 'S3_ACCESS_KEY_ID': 'fixture',
+            'S3_SECRET_ACCESS_KEY': 'fixture', 'PAYLOAD_READER_PORT': '0',
+            'GARAGE_S3_ENDPOINT': f'http://127.0.0.1:{upstream.server_port}',
+            'PAYLOAD_MAX_CONNECTIONS': '1', 'PAYLOAD_S3_TIMEOUT_SECONDS': '0.2',
+            'PAYLOAD_CLIENT_TIMEOUT_SECONDS': '0.1', 'PAYLOAD_REQUEST_DEADLINE_SECONDS': '1',
+        }))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f'http://127.0.0.1:{server.server_port}'
+        try:
+            request = urllib.request.Request(base + '/payloads/' + 'a' * 32,
+                                             headers={'Authorization': 'Bearer ' + TEST_TOKEN})
+            started = time.monotonic()
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(request, timeout=2)
+            self.assertEqual(error.exception.code, 502)
+            error.exception.close()
+            self.assertLess(time.monotonic() - started, 0.8)
+            with urllib.request.urlopen(base + '/healthz', timeout=1) as response:
+                self.assertEqual(response.status, 200)
+        finally:
+            stop.set()
+            server.shutdown()
+            server.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
 
 class FakeStore:
     def __init__(self, objects):
         self.objects = objects
 
-    def head(self, key):
+    def head(self, key, *, deadline=None):
         entry = self.objects.get(key.removesuffix(".json"))
         return None if entry is None else dict(entry[0])
 
-    def get(self, key, limit):
+    def get(self, key, limit, *, deadline=None):
         entry = self.objects.get(key.removesuffix(".json"))
         return None if entry is None else entry[1]
 

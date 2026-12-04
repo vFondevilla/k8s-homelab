@@ -304,6 +304,58 @@ class LiteLLMRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("message", failed["error"])
         self.assertNotIn("synthetic provider failure", json.dumps(failed))
 
+    async def test_capture_counters_survive_multiple_cores_and_reach_metrics_asgi(self):
+        from prometheus_client import REGISTRY, make_asgi_app
+        metric = 'litellm_payload_capture_failed_total'
+        before = REGISTRY.get_sample_value(metric) or 0
+        another = self.module.CaptureCore(self.callback.core.config)
+        self.callback.core._count('failed')
+        another._count('failed')
+        messages = []
+
+        async def receive():
+            return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+        async def send(message):
+            messages.append(message)
+
+        # This is the same ASGI exporter used by pinned LiteLLM /metrics.
+        await make_asgi_app()({'type': 'http', 'method': 'GET', 'path': '/metrics',
+                              'query_string': b'', 'headers': []}, receive, send)
+        body = b''.join(m.get('body', b'') for m in messages).decode()
+        exported = next(float(line.split()[1]) for line in body.splitlines()
+                        if line.startswith(metric + ' '))
+        self.assertEqual(exported, before + 2)
+
+    async def test_shutdown_waits_for_admitted_native_preparation(self):
+        entered = threading.Event()
+        release = threading.Event()
+        original = self.callback._capture
+
+        def delayed(*args):
+            entered.set()
+            release.wait(2)
+            original(*args)
+
+        self.callback._capture = delayed
+        await self.callback.async_log_success_event(
+            {'model': 'mock', 'messages': [], 'litellm_call_id': 'shutdown-fixture'},
+            {'choices': []}, 0, 0)
+        self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+        drain = asyncio.create_task(asyncio.to_thread(self.callback.core.drain, 3))
+        await asyncio.sleep(0.05)
+        self.assertFalse(drain.done())
+        release.set()
+        await drain
+        self.assertEqual(len(self.captures), 1)
+
+    async def test_disabled_native_callback_has_no_payload_reference(self):
+        disabled = self.module.LiteLLMPayloadCapture(self.module.CaptureConfig(env={}))
+        with self.tracer.start_as_current_span('disabled-capture') as span:
+            await disabled.async_log_success_event({'messages': []}, {'choices': []}, 0, 0)
+            self.assertNotIn('llm.payload.ref', span.attributes)
+        self.assertEqual(sum(disabled.core.counters.values()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

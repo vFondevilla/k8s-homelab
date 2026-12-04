@@ -38,6 +38,7 @@ import http.client
 import json
 import logging
 import os
+import queue
 import re
 import sys
 import threading
@@ -143,6 +144,37 @@ class S3Store:
 
     def __init__(self, config: Config):
         self.config = config
+        self._slots = threading.BoundedSemaphore(config.max_connections)
+
+    def _bounded(self, operation, deadline=None):
+        # A socket timeout does not bound DNS or a trickling response. Keep
+        # those operations in a separately bounded set of daemon workers; a
+        # stalled backend must not retain HTTP handlers or prevent shutdown.
+        deadline = min(deadline or float("inf"), time.monotonic() + self.config.timeout)
+        if deadline <= time.monotonic() or not self._slots.acquire(blocking=False):
+            raise UpstreamError("upstream-busy-or-expired")
+        result = queue.Queue(maxsize=1)
+
+        def run():
+            try:
+                result.put((True, operation()))
+            except Exception:
+                result.put((False, None))
+            finally:
+                self._slots.release()
+
+        try:
+            threading.Thread(target=run, daemon=True, name="payload-s3-read").start()
+        except Exception:
+            self._slots.release()
+            raise UpstreamError("upstream-worker-unavailable") from None
+        try:
+            ok, value = result.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            raise UpstreamError("upstream-deadline") from None
+        if not ok:
+            raise UpstreamError("upstream-read-failed")
+        return value
 
     def _url(self, key: str) -> str:
         return f"{self.config.endpoint}/{self.config.bucket}/{key}"
@@ -160,7 +192,10 @@ class S3Store:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise UpstreamError(type(exc).__name__) from exc
 
-    def head(self, key: str):
+    def head(self, key: str, *, deadline=None):
+        return self._bounded(lambda: self._head(key), deadline)
+
+    def _head(self, key: str):
         response = self._request("HEAD", key)
         try:
             status = getattr(response, "status", 502)
@@ -172,7 +207,10 @@ class S3Store:
         finally:
             response.close()
 
-    def get(self, key: str, limit: int):
+    def get(self, key: str, limit: int, *, deadline=None):
+        return self._bounded(lambda: self._get(key, limit), deadline)
+
+    def _get(self, key: str, limit: int):
         response = self._request("GET", key)
         try:
             status = getattr(response, "status", 502)
@@ -277,6 +315,8 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(self.server.app.config.client_timeout)
         super().setup()
+        duration = self.server.app.config.request_deadline
+        self._upstream_deadline = time.monotonic() + duration - min(0.1, duration / 10)
         self._deadline_timer = threading.Timer(
             self.server.app.config.request_deadline, self._abort_request)
         self._deadline_timer.daemon = True
@@ -300,6 +340,13 @@ class Handler(BaseHTTPRequestHandler):
             super().handle_one_request()
         except (ValueError, TimeoutError, OSError, http.client.HTTPException):
             self.close_connection = True
+
+    def end_headers(self):
+        # One request per connection gives the deadline unambiguous semantics
+        # and discards unconsumed bodies on rejected/malformed requests.
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        super().end_headers()
 
     def _path(self):
         if len(self.path) > 4096:
@@ -331,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization", "")
         if len(header) <= 8192:
             match = re.fullmatch(r"Bearer ([^\s]+)", header, re.IGNORECASE)
-            if match and hmac.compare_digest(match.group(1), self.app.config.token):
+            if match and hmac.compare_digest(match.group(1).encode(), self.app.config.token.encode()):
                 return True
         raw_cookie = self.headers.get("Cookie", "")
         if len(raw_cookie) > 8192:
@@ -437,7 +484,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"status": "malformed-request"})
             return
         token = (form.get("token") or [""])[0]
-        if not token or not hmac.compare_digest(token, self.app.config.token):
+        if not token or not hmac.compare_digest(token.encode(), self.app.config.token.encode()):
             self.app.counters.inc("login_denied")
             self._safe_log("login", "denied", 401)
             self._json(401, {"status": "unauthorized"})
@@ -466,7 +513,7 @@ class Handler(BaseHTTPRequestHandler):
 
         store = self.app.store
         try:
-            meta = store.head(f"{payload_id}.json")
+            meta = store.head(f"{payload_id}.json", deadline=self._upstream_deadline)
         except Exception as exc:
             counters.inc("upstream_error")
             self._safe_log("payload", "upstream-error", 502, payload_id)
@@ -496,7 +543,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"status": "malformed-metadata"})
             return
         expires_at = last_modified + timedelta(seconds=self.app.config.retention_seconds)
-        if age > self.app.config.retention_seconds:
+        if age >= self.app.config.retention_seconds:
             # Physical Garage deletion is asynchronous; access is denied here.
             counters.inc("expired")
             self._safe_log("payload", "expired", 410, payload_id)
@@ -510,7 +557,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"status": "malformed-metadata"})
             return
         expected_sha = meta.get("x-amz-meta-sha256", "")
-        if not SHA256_RE.match(expected_sha):
+        if not SHA256_RE.fullmatch(expected_sha):
             counters.inc("malformed")
             self._safe_log("payload", "bad-integrity-meta", 400, payload_id)
             self._json(400, {"status": "malformed-metadata"})
@@ -523,7 +570,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            body = store.get(f"{payload_id}.json", self.app.config.max_body_bytes)
+            body = store.get(f"{payload_id}.json", self.app.config.max_body_bytes,
+                             deadline=self._upstream_deadline)
         except Exception as exc:
             counters.inc("upstream_error")
             self._safe_log("payload", "upstream-error", 502, payload_id)
@@ -616,6 +664,11 @@ class ReaderServer(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self._slots.release()
+
+    def handle_error(self, request, client_address):
+        # Never let the base server print exception text containing input.
+        log.error("event=request outcome=internal-error")
+        self.app.counters.inc("upstream_error")
 
 
 class _App:

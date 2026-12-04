@@ -139,6 +139,11 @@ Security properties (all covered by tests):
 - Logs contain fixed safe fields only (`event/outcome/status/id/bytes`); no
   bodies, tokens or raw query strings (real HTTP log-hygiene test). The
   login cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`.
+- HTTP handlers and S3 readers have separate bounded worker limits. A wall
+  deadline releases the HTTP handler even if DNS or a trickling S3 response
+  defeats a socket timeout. Stalled S3 workers retain only their fixed slots;
+  subsequent reads fail promptly while health/metrics remain responsive.
+  Connections close after one request, including rejected request bodies.
 - No anonymous payload access; no public exposure (see ingress gate).
 
 ## Expiry and source-time semantics
@@ -174,10 +179,14 @@ Security properties (all covered by tests):
   worker bodies stays below 48 MiB, before transient serialization copies.
   Saturation rejects explicitly and never waits on the event loop.
 - Upload workers (default 2 threads, boto3, already bundled with LiteLLM)
-  retry up to 3 attempts bounded by a 600 s age. Age is checked before every
-  attempt and after upload returns; boto connect/read timeouts bound a single
-  call. Normal shutdown drains admitted preparation and upload work for up to
-  the configured network timeout plus a margin.
+  retry up to 3 attempts with a 600 s age checked before every attempt and
+  after upload returns. Boto connect/read timeouts limit socket inactivity;
+  they do not prove a wall bound on DNS or a trickling response. The fixed
+  worker count and byte budget keep such stalls from creating unbounded work.
+  A late/lost acknowledgement may leave an available S3 object despite an
+  `expired`/`failed` delivery counter; reader results remain authoritative.
+  Normal shutdown drains admitted native-callback preparation as well as
+  queued uploads up to its configured deadline; remaining memory work is lost.
 - Oversize admission: payloads above `LLM_PAYLOAD_MAX_BYTES` (default 8 MiB,
   provisional) are **rejected whole** — never truncated — with
   `rejected_oversize` counter and `llm.payload.reject_reason=oversize`.
@@ -195,13 +204,19 @@ Security properties (all covered by tests):
   `retries`, and admission rejections/drops), plus safe fixed-field log lines.
   No object refs or payload text are metric labels. Reader outcomes remain on
   `/metrics`.
+  Cores share these counters within a process, including repeated callback
+  construction and tool-adapter use; duplicate registration cannot silently
+  disable the counters. Disabled native callbacks create no payload references.
 
 ## Redaction limits (honest)
 
 Redacted before upload, at any nesting depth: fields named like
 authorization/API key/password/secret access key/client secret/token/cookie/
 signature/credential. JSON-encoded tool arguments/results are parsed and
-redacted structurally. Header and ordinary string scrubbing covers Basic and
+redacted structurally, including leading whitespace, nested encoding and all
+admitted sizes. Recognizable credential assignments in partial JSON from
+failed streams are also scrubbed. Ordinary JSON formatting is retained when
+redaction makes no change. Header and ordinary string scrubbing covers Basic and
 Bearer authorization, API key/cookie headers, `sk-…`, AWS access key ids, and
 inline secret field assignments. Ordinary prompt/response/tool content is
 preserved verbatim up to the configured size limit. Deep, over-budget, or
@@ -236,6 +251,7 @@ python3 -m unittest discover -s k8s/apps/workloads/llm-payloads/tests -v
 Offline tests cover redaction (including JSON-encoded tool values and nested
 credential variants), explicit depth/size rejection, schema and correlation,
 queue bytes and retry age, real loopback HTTP malformed/slow-client behavior,
+trickling S3 responses, shared counter export and native preparation shutdown,
 secure cookies, redirect rejection, expiry/skew/integrity, and the staged
 LiteLLM activation render. The optional runtime proof below runs LiteLLM's
 actual callback hooks against a local provider; it does not start a Kubernetes
@@ -277,9 +293,9 @@ Manifests render with kustomize v5 (`kustomize build` on
 
 **Not proven here** (no live Kubernetes/Argo/Garage/TrueNAS access): mounted
 proxy startup, live ESO sync, live network policies/ingress, production
-throughput, elapsed seven-day physical lifecycle deletion (distinguished from
-lifecycle-config acceptance, which PR41 tested), and the external
-GitGuardian check outcome.
+throughput and elapsed seven-day physical lifecycle deletion (distinguished
+from lifecycle-config acceptance, which PR41 tested). GitGuardian passed on
+the replacement draft; hosted checks must also pass on any subsequent push.
 
 ## Activation gates (all must pass; nothing is applied by this PR)
 

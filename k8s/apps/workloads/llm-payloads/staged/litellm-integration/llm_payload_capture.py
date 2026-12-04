@@ -61,6 +61,13 @@ _CREDENTIAL_KEY_RE = re.compile(
 # documented limits in the README. Free-text secrets that do not match these
 # shapes are NOT detected.
 _SCRUB_PATTERNS = [
+    # Failed streams may contain incomplete JSON arguments. Scrub recognizable
+    # credential assignments even when the complete string cannot be parsed.
+    (re.compile(r"""(?i)(["']?(?:password|passwd|api[-_]?key|secret[-_]access[-_]key|client[-_]secret|secret[-_]key|access[-_]token|refresh[-_]token|authorization|cookie)["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|[^\s,;}]+)"""), r'\1"[REDACTED]"'),
+    # A Cookie header can contain several credentials separated by semicolons;
+    # redact the entire header value, not just its first cookie/auth scheme.
+    (re.compile(r"(?im)\b(authorization|proxy-authorization|x-api-key|x-goog-api-key|cookie|set-cookie)\b(\s*[:=][ \t]*)([^\r\n]+)"), r"\1\2" + REDACTED),
+    (re.compile(r"\b(Bearer|Basic)[ \t]+[a-zA-Z0-9+/._\-=]+"), r"\1 " + REDACTED),
     (re.compile(r"(?i)\b(bearer|basic)\s+[a-z0-9+/._\-=]{8,}"), r"\1 " + REDACTED),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{10,}"), REDACTED),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), REDACTED),
@@ -74,9 +81,42 @@ _MAX_TEXT_BYTES = 8 * 1024 * 1024
 
 
 def scrub_string(value: str) -> str:
-    for pattern, repl in _SCRUB_PATTERNS:
-        value = pattern.sub(repl, value)
-    return value
+    # Avoid whole-body case-insensitive regex scans: the C regex engine holds
+    # the GIL and can stall inference even in a preparation thread. Locate
+    # short literal prefixes with fast string searches, then match only there.
+    lowered = value.lower()
+    positions = set()
+    for marker in ("authorization", "cookie", "password", "passwd", "api-key",
+                   "api_key", "apikey", "x-api-key", "x-goog-api-key", "secret",
+                   "client-secret", "client_secret", "access-token", "access_token",
+                   "refresh-token", "refresh_token", "bearer", "basic", "sk-", "akia"):
+        start = 0
+        while True:
+            pos = lowered.find(marker, start)
+            if pos < 0:
+                break
+            positions.add(pos)
+            if pos and value[pos - 1] in ('"', "'"):
+                positions.add(pos - 1)
+            if len(positions) > _MAX_NODES:
+                raise ValueError("payload credential scan exceeds traversal budget")
+            start = pos + len(marker)
+    if not positions:
+        return value
+    result = []
+    cursor = 0
+    for pos in sorted(positions):
+        if pos < cursor:
+            continue
+        matches = [(match, replacement) for pattern, replacement in _SCRUB_PATTERNS
+                   if (match := pattern.match(value, pos)) is not None]
+        if not matches:
+            continue
+        match, replacement = max(matches, key=lambda item: item[0].end())
+        result.extend((value[cursor:pos], match.expand(replacement)))
+        cursor = match.end()
+    result.append(value[cursor:])
+    return "".join(result)
 
 
 def redact(value, _depth: int = 0, _budget=None, text_budget=_MAX_TEXT_BYTES):
@@ -113,13 +153,23 @@ def redact(value, _depth: int = 0, _budget=None, text_budget=_MAX_TEXT_BYTES):
         _budget[1] -= len(value.encode("utf-8", "replace"))
         if _budget[1] < 0:
             raise ValueError("payload text exceeds capture work budget")
-        if len(value) <= 1_048_576 and value[:1] in ("{", "["):
+        # JSON tool values remain structured at every admitted size. Skipping
+        # parsing above a threshold (or after whitespace) would retain secrets.
+        candidate = value.lstrip()
+        if candidate[:1] in ("{", "[", '"'):
             try:
                 parsed = json.loads(value)
-            except (ValueError, RecursionError):
+            except RecursionError as exc:
+                raise ValueError("payload structure exceeds supported nesting depth") from exc
+            except ValueError:
+                # Ordinary prose may start with a bracket. It still receives
+                # credential-string scrubbing, without changing its formatting.
                 pass
             else:
-                return canonical_json(redact(parsed, _depth + 1, _budget, text_budget)).decode("utf-8")
+                cleaned = redact(parsed, _depth + 1, _budget, text_budget)
+                # Preserve formatting of ordinary JSON when redaction made no
+                # changes; serialization is necessary only for altered content.
+                return value if cleaned == parsed else canonical_json(cleaned).decode("utf-8")
         return scrub_string(value)
     return value
 
@@ -398,6 +448,8 @@ class CaptureCore:
         self._started = False
         self._stopping = threading.Event()
         self._prepare_stopping = threading.Event()
+        self._closing = False
+        self._capture_threads = set()
         self._uploader = uploader
         self.counters = {
             "queued": 0,
@@ -411,13 +463,21 @@ class CaptureCore:
             "dropped_prepare_busy": 0,
         }
         try:
-            from prometheus_client import Counter
-            self._prom_counters = {
-                name: Counter(f"litellm_payload_capture_{name}", f"Payload capture {name} outcomes")
-                for name in self.counters
-            }
-        except (ImportError, ValueError):
+            from prometheus_client import Counter, REGISTRY
+            # LiteLLM config loading and the tool adapter may construct more
+            # than one core. Share our counters in the process registry so a
+            # duplicate registration never silently disables instrumentation.
+            lock = REGISTRY.__dict__.setdefault("_llm_payload_capture_lock", threading.Lock())
+            with lock:
+                shared = REGISTRY.__dict__.setdefault("_llm_payload_capture_counters", {})
+                for name in self.counters:
+                    if name not in shared:
+                        shared[name] = Counter(f"litellm_payload_capture_{name}", f"Payload capture {name} outcomes")
+                self._prom_counters = {name: shared[name] for name in self.counters}
+        except ImportError:
             self._prom_counters = {}
+        if config.enabled:
+            atexit.register(self.drain, config.connect_timeout + config.read_timeout + 2.0)
 
     # -- counters / safe logging -------------------------------------------
 
@@ -454,9 +514,6 @@ class CaptureCore:
                 target=self._preparation_worker, name="payload-capture-prepare", daemon=True)
             self._prepare_worker.start()
             self._started = True
-        # A boto3 call is bounded by connect + read timeout; give in-flight
-        # requests that maximum plus a small scheduler margin at normal exit.
-        atexit.register(self.drain, self.config.connect_timeout + self.config.read_timeout + 2.0)
 
     def _preparation_worker(self) -> None:
         while not self._prepare_stopping.is_set():
@@ -479,6 +536,10 @@ class CaptureCore:
         if self._uploader is None:
             self._safe_log("submit", payload_id, "skipped", "disabled")
             return "disabled", payload_id
+        if self._closing:
+            self._count("dropped_prepare_busy")
+            _set_span_attributes(span, payload_id, "failed", "shutting_down")
+            return "dropped_prepare_busy", payload_id
         self._ensure_started()
         try:
             self._prepare_queue.put_nowait(payload)
@@ -495,6 +556,13 @@ class CaptureCore:
 
     def drain(self, timeout: float = 5.0) -> None:
         deadline = time.monotonic() + timeout
+        self._closing = True
+        # Native LiteLLM preparation runs before the upload queue exists; join
+        # it as well so normal shutdown does not silently skip admitted work.
+        with self._lock:
+            preparation = tuple(self._capture_threads)
+        for thread in preparation:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
         while time.monotonic() < deadline and self._prepare_queue.unfinished_tasks:
             time.sleep(0.02)
         self._prepare_stopping.set()
@@ -605,8 +673,9 @@ class CaptureCore:
                         if delay > 0:
                             time.sleep(delay)
                         continue
-                    # Honest terminal state: the object does not exist. No
-                    # durable failure manifest is claimed while S3 is down.
+                    # A lost response can leave a committed object despite a
+                    # failed acknowledgement. The reader remains authoritative;
+                    # no durable failure manifest is claimed while S3 is down.
                     self._count("failed")
                     self._safe_log("upload", payload_id, "failed",
                                    type(exc).__name__, size)
@@ -707,6 +776,8 @@ try:  # pragma: no cover - exercised inside the LiteLLM image
                                type(exc).__name__)
 
         def _schedule(self, kwargs, response_obj, error):
+            if self.core._uploader is None or self.core._closing:
+                return
             trace_id, span_id, span, trace_context = _trace_context_from_kwargs(kwargs)
             payload_id = uuid.uuid4().hex
             trace_identity = kwargs.get("litellm_trace_id")
@@ -730,10 +801,20 @@ try:  # pragma: no cover - exercised inside the LiteLLM image
                                   trace_id, span_id, span)
                 finally:
                     self._prepare_slot.release()
+                    with self.core._lock:
+                        self.core._capture_threads.discard(threading.current_thread())
 
+            thread = threading.Thread(target=prepare, name="payload-capture-prepare", daemon=True)
             try:
-                threading.Thread(target=prepare, name="payload-capture-prepare", daemon=True).start()
+                with self.core._lock:
+                    if self.core._closing:
+                        self._prepare_slot.release()
+                        return
+                    self.core._capture_threads.add(thread)
+                    thread.start()
             except Exception:
+                with self.core._lock:
+                    self.core._capture_threads.discard(thread)
                 self._prepare_slot.release()
                 self.core._count("dropped_prepare_busy")
                 _set_span_attributes(span, payload_id, "failed", "thread_start_failed",
