@@ -154,10 +154,19 @@ additionally overwrites spoofed identity on its per-source listener.
 - Native remote-write uses the persistent WAL under
   `alloy_state_dir`, with `truncate_frequency=15m`,
   `min_keepalive_time=5m`, `max_keepalive_time=60m` and
-  `queue_config.sample_age_limit=30m`. Disk use is bounded by scrape
-  rate × keepalive window; samples older than the age limit are dropped
-  rather than replayed. Prometheus' one-hour out-of-order window remains
+  `queue_config.sample_age_limit=30m`. Disk use depends on scrape
+  rate, series count and periodic/segment-based truncation; these are not
+  hard physical age or byte limits. Samples older than the dequeue age
+  limit are dropped. Prometheus' one-hour out-of-order window remains
   the receiver-side bound.
+- **Restart gaps are accepted for the initial rollout (user decision,
+  2026-12-04).** The PR68 fixture for the same Alloy 1.22.0 native component
+  found outage samples in the retained WAL but no delivery after process
+  recreation; fresh collection resumed. Do not promise restart replay for
+  these hosts. Keep persistent state and age limits, test running-process
+  outage buffering separately, and check restart/absence and synthetic
+  sample continuity in addition to queue/drop counters. The tenant fixture
+  does not establish live host behavior or count every skipped sample.
 - Log file positions persist under the state directory; the journal
   source reads journald directly. Redaction runs before the network
   push.
