@@ -1,0 +1,126 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: network-telemetry
+  namespace: network-telemetry
+  labels:
+    prometheus: kube-prometheus
+    app.kubernetes.io/part-of: network-telemetry
+spec:
+  groups:
+    - name: network-telemetry-availability
+      rules:
+        - alert: BlackboxExporterDown
+          expr: up{job="prometheus-blackbox-exporter",namespace="network-telemetry"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            component: blackbox-exporter
+          annotations:
+            summary: Blackbox exporter self-scrape is failing.
+        - alert: BlackboxExporterTargetMissing
+          expr: absent(up{job="prometheus-blackbox-exporter",namespace="network-telemetry"})
+          for: 5m
+          labels:
+            severity: critical
+            component: blackbox-exporter
+          annotations:
+            summary: Blackbox exporter self-scrape target is missing.
+        - alert: AlloySyslogCollectorDown
+          expr: up{job="alloy",namespace="network-telemetry"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            component: syslog-collector
+          annotations:
+            summary: Alloy syslog collector self-scrape is failing.
+        - alert: AlloySyslogCollectorTargetMissing
+          expr: absent(up{job="alloy",namespace="network-telemetry"})
+          for: 5m
+          labels:
+            severity: critical
+            component: syslog-collector
+          annotations:
+            summary: Alloy syslog collector self-scrape target is missing.
+        - alert: NetworkProbeTargetMissing
+          expr: >
+            absent(probe_success{job="blackbox-icmp",device="unifi-gateway",module="icmp_ping"})
+            or absent(probe_success{job="blackbox-icmp",device="unifi-core-switch",module="icmp_ping"})
+            or absent(probe_success{job="blackbox-icmp",device="mikrotik-storage-switch",module="icmp_ping"})
+            or absent(probe_success{job="blackbox-icmp",device="truenas",module="icmp_ping"})
+            or absent(probe_success{job="blackbox-tcp",device="unifi-gateway",module="tcp_connect"})
+            or absent(probe_success{job="blackbox-tcp",device="truenas",module="tcp_connect"})
+            or absent(probe_success{job="blackbox-tcp",device="mikrotik-storage-switch",module="tcp_connect"})
+            or absent(probe_success{job="blackbox-http",device="grafana",module="http_2xx"})
+            or absent(probe_success{job="blackbox-http",device="litellm",module="http_2xx"})
+            or absent(probe_success{job="blackbox-http",device="argocd",module="http_2xx"})
+            or absent(probe_success{job="blackbox-dns",device="dns",module="dns_resolve_grafana"})
+            or absent(probe_success{job="blackbox-dns",device="dns",module="dns_resolve_argo"})
+            or absent(probe_success{job="blackbox-dns",device="dns",module="dns_resolve_litellm"})
+          for: 5m
+          labels:
+            severity: critical
+            component: blackbox-exporter
+          annotations:
+            summary: Probe target for {{ $labels.device }} ({{ $labels.module }}) is missing.
+        - alert: NetworkDeviceUnreachable
+          expr: probe_success{job=~"blackbox-.*"} == 0
+          for: 3m
+          labels:
+            severity: warning
+            component: blackbox-exporter
+          annotations:
+            summary: Probe {{ $labels.module }} for {{ $labels.device }} ({{ $labels.instance }}) is failing.
+        - alert: SnmpExporterDown
+          expr: up{job="prometheus-snmp-exporter",namespace="prom"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            component: snmp-exporter
+          annotations:
+            summary: SNMP exporter self-scrape is failing.
+        - alert: SnmpExporterTargetMissing
+          expr: absent(up{job="prometheus-snmp-exporter",namespace="prom"})
+          for: 5m
+          labels:
+            severity: critical
+            component: snmp-exporter
+          annotations:
+            summary: SNMP exporter self-scrape target is missing.
+        - alert: SnmpTargetMissing
+          expr: >
+            absent(up{job="prometheus-snmp-exporter",namespace="prom",device="unifi-gateway"})
+            or absent(up{job="prometheus-snmp-exporter",namespace="prom",device="unifi-core-switch"})
+            or absent(up{job="prometheus-snmp-exporter",namespace="prom",device="mikrotik-storage-switch"})
+          for: 5m
+          labels:
+            severity: critical
+            component: snmp-exporter
+          annotations:
+            summary: SNMP scrape target for {{ $labels.device }} is missing.
+        - alert: SnmpDeviceUnreachable
+          expr: up{job=~".*snmp.*",namespace="prom",device!=""} == 0
+          for: 5m
+          labels:
+            severity: warning
+            component: snmp-exporter
+          annotations:
+            summary: SNMP scrape for {{ $labels.device }} ({{ $labels.instance }}) is failing while the exporter self-scrape is healthy.
+        - alert: SnmpScrapeSlow
+          expr: snmp_scrape_duration_seconds > 10
+          for: 15m
+          labels:
+            severity: warning
+            component: snmp-exporter
+          annotations:
+            summary: SNMP walk of {{ $labels.target }} exceeds the 10 second budget.
+        # RFC 3418 sysUpTime is TimeTicks in hundredths of a second. The
+        # hand-written gauge exposes raw ticks, so 60000 means ten minutes.
+        - alert: NetworkDeviceRecentlyRebooted
+          expr: sysUpTime < 60000
+          for: 1m
+          labels:
+            severity: info
+            component: snmp-exporter
+          annotations:
+            summary: "{{ $labels.device }} reports sysUpTime below 10 minutes."

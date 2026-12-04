@@ -1,0 +1,108 @@
+rule_files:
+  - rule.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="prometheus-blackbox-exporter",namespace="network-telemetry",service="blackbox-exporter"}'
+        values: '0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BlackboxExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: blackbox-exporter
+              job: prometheus-blackbox-exporter
+              namespace: network-telemetry
+              service: blackbox-exporter
+            exp_annotations:
+              summary: Blackbox exporter self-scrape is failing.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-icmp",device="unifi-gateway",instance="10.1.0.1",module="icmp_ping"}'
+        values: '0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: NetworkDeviceUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: blackbox-exporter
+              job: blackbox-icmp
+              device: unifi-gateway
+              instance: 10.1.0.1
+              module: icmp_ping
+            exp_annotations:
+              summary: Probe icmp_ping for unifi-gateway (10.1.0.1) is failing.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-icmp",device="unifi-core-switch",instance="10.1.0.147",module="icmp_ping"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-icmp",device="mikrotik-storage-switch",instance="10.1.0.254",module="icmp_ping"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-icmp",device="truenas",instance="10.1.0.3",module="icmp_ping"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-tcp",device="unifi-gateway",instance="10.1.0.1:443",module="tcp_connect"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-tcp",device="truenas",instance="10.1.0.3:443",module="tcp_connect"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-tcp",device="mikrotik-storage-switch",instance="10.1.0.254:8728",module="tcp_connect"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-http",device="grafana",instance="https://grafana.prod.fondevilla.io/api/health",module="http_2xx"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-http",device="litellm",instance="https://litellm.apps.fondevilla.io/health/liveliness",module="http_2xx"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-http",device="argocd",instance="https://argo.cp.fondevilla.io/healthz",module="http_2xx"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-dns",device="dns",instance="kube-dns.kube-system.svc.cluster.local:53",module="dns_resolve_grafana"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-dns",device="dns",instance="kube-dns.kube-system.svc.cluster.local:53",module="dns_resolve_argo"}'
+        values: '1 1 1 1 1 1'
+      - series: 'probe_success{job="blackbox-dns",device="dns",instance="kube-dns.kube-system.svc.cluster.local:53",module="dns_resolve_litellm"}'
+        values: '1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NetworkProbeTargetMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: blackbox-exporter
+              device: unifi-gateway
+              job: blackbox-icmp
+              module: icmp_ping
+            exp_annotations:
+              summary: Probe target for unifi-gateway (icmp_ping) is missing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="prometheus-snmp-exporter",namespace="prom",device="unifi-gateway",instance="10.1.0.1"}'
+        values: '1 1 1 1 1 1'
+      - series: 'up{job="prometheus-snmp-exporter",namespace="prom",device="unifi-core-switch",instance="10.1.0.147"}'
+        values: '1 1 1 1 1 1'
+      - series: 'sysUpTime{device="unifi-gateway",job="prometheus-snmp-exporter",namespace="prom"}'
+        values: '59900 59900 59900'
+      - series: 'sysUpTime{device="unifi-core-switch",job="prometheus-snmp-exporter",namespace="prom"}'
+        values: '60000 60000 60000'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NetworkDeviceRecentlyRebooted
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              component: snmp-exporter
+              device: unifi-gateway
+              job: prometheus-snmp-exporter
+              namespace: prom
+            exp_annotations:
+              summary: unifi-gateway reports sysUpTime below 10 minutes.
+      - eval_time: 5m
+        alertname: SnmpTargetMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: snmp-exporter
+              device: mikrotik-storage-switch
+              job: prometheus-snmp-exporter
+              namespace: prom
+            exp_annotations:
+              summary: SNMP scrape target for mikrotik-storage-switch is missing.
