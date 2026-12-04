@@ -102,6 +102,7 @@ def main():
     am_log = open(os.path.join(tmp, "alertmanager.log"), "wb")
     am = subprocess.Popen(
         [AM, f"--config.file={config_path}", f"--storage.path={tmp}/am",
+         "--cluster.listen-address=",
          f"--web.listen-address=127.0.0.1:{am_port}"],
         stdout=am_log, stderr=subprocess.STDOUT)
     failures = []
@@ -248,6 +249,7 @@ def main():
             alert("TestScoped", "critical", instance="source-a"),
             alert("TestScoped", "warning", instance="source-a"),
             alert("TestScoped", "warning", instance="source-b"),
+            alert("TestUnrelatedSymptom", "warning", instance="source-a"),
         ])
         time.sleep(35)
         records = [json.loads(line) for line in open(sink_log, encoding="utf-8")]
@@ -258,6 +260,9 @@ def main():
                    for t in scoped_texts)
                and not any("TestScoped" in t and "source-a" in t and "warning" in t
                            for t in scoped_texts))
+        expect("critical alert preserves an unrelated warning on the same source",
+               any("TestUnrelatedSymptom" in t and "source-a" in t and "warning" in t
+                   for t in scoped_texts))
         expect("silence suppresses the silenced alert",
                not any("TestSilenced" in t for t in texts))
         expect("warning routed and delivered",

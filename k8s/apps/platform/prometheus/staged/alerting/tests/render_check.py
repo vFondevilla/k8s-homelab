@@ -153,6 +153,7 @@ def inhibition_present():
     generic = next(r for r in CONFIG["inhibit_rules"]
                    if 'severity="critical"' in r["source_matchers"])
     assert "cluster" in generic["equal"] and "instance" in generic["equal"]
+    assert "alertname" in generic["equal"], "critical alerts must not hide unrelated symptoms on the same source"
     assert 'cluster=~".+"' in generic["source_matchers"]
     assert 'cluster=~".+"' in generic["target_matchers"]
     assert all('alertname!="Watchdog"' in r["target_matchers"]

@@ -43,7 +43,8 @@ tailnet identity, cluster sync) is claimed as passed by this draft.
 Grouping is `alertname + cluster` (Watchdog: `alertname` only). All Slack
 receivers send resolved notifications. Inhibition collapses one root
 cause to one notification: critical suppresses same-`alertname`
-warning/info; collector-down suppresses its downstream drop/age alerts;
+warning/info only on the same source (cluster, host, instance and namespace);
+an unrelated warning on that source stays visible. Collector-down suppresses its downstream drop/age alerts;
 `BlackboxExporterDown` suppresses `NetworkDeviceUnreachable`;
 `VpsWatchdogScrapeDown` suppresses watchdog age/pending alerts; volume
 critical suppresses its warning. **Watchdog is never inhibited or
@@ -148,11 +149,14 @@ failure. That gap is covered only by the independent VPS watchdog
    (`alertmanager-token-mount.gated.yaml`) and
    `scrapeconfig-vps-watchdog.gated.yaml` out of active composition until
    both token Secret and endpoint prerequisites pass.
-4. Apply the Slack config ExternalSecret only after the replacement webhook
-   is provisioned and the heartbeat token is available; wait for Ready
-   before syncing the values cutover. This remains one complete config.
-5. After endpoint and trust verification, enable the token mount and gated
-   ScrapeConfig. Verify `/metrics` labels, scrape health and heartbeat age;
+4. After endpoint and trust verification, reconcile the heartbeat token
+   ExternalSecret, wait for Ready and enable its gated mount. Verify the
+   mounted token file exists without printing its value. Then apply the
+   composed Slack config ExternalSecret after the replacement webhook is
+   provisioned; wait for Ready before syncing the config values cutover.
+   This remains one complete config. Do not select the watchdog config
+   before its token mount and private HTTPS endpoint are ready.
+5. Enable the gated ScrapeConfig. Verify `/metrics` labels, scrape health and heartbeat age;
    test synthetic delivery against the actual PR44 receiver locally.
 6. Apply the `rules/` PrometheusRules after staged schema checks pass. Add
    only host-specific absence rules for accepted inventory entries.
@@ -194,7 +198,8 @@ owns end-to-end acceptance.
   PR44 receiver source bound to loopback proves direct HTTP 202 and
   Alertmanager failure/recovery delivery. It checks webhook version 4 and
   zero `endsAt`, no Watchdog to Slack, <=4 KiB heartbeat body,
-  independent-source inhibition, warning/info routing and resolved
+  source- and alert-specific inhibition (including an unrelated warning
+  on the same source), warning/info routing and resolved
   delivery. After a deliberately failed synthetic delivery, the test
   scrapes Alertmanager's actual `/metrics` response to confirm the
   `integration` label and failure count. Alertmanager timing is shortened
