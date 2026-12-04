@@ -18,9 +18,10 @@ The overlay creates resources in the `loki` namespace. It uses a single-binary S
 
 ## Dependencies
 
-External Secrets Operator gets the MinIO credentials from 1Password.
-
-The chart uses a persistent volume for Loki storage.
+The discovered management overlay currently consumes the MinIO credential
+item. The staged Garage design is in `overlays/management-garage/`; it has a
+namespace-local ExternalSecret and is intentionally not registered in Argo.
+The migration/recovery plan and live activation gates are in `migration/README.md`.
 
 ## Persistent resources
 
@@ -38,6 +39,7 @@ kustomize build --enable-helm k8s/apps/platform/loki/overlays/management
 
 ## Migration constraint
 
-Preserve the `in-cluster-loki` Application name during a source-path migration.
-
-Synchronize this component without pruning. Then make sure that the PV and PVC remain Bound.
+Preserve the `in-cluster-loki` Application, StatefulSet, service, and
+`storage-loki-0` PVC identities. Do not register the staged Garage overlay or
+change the active endpoint until the inventory, historical-access, capacity,
+credential, rollback, and runtime validation gates in the migration plan pass.

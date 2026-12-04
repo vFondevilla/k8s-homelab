@@ -1,0 +1,164 @@
+# STAGED ONLY. This overlay is deliberately NOT registered in the management
+# ApplicationSet. Merging this file changes nothing live. Apply it only after
+# every gate in ../../migration/README.md passes.
+#
+# Target: the existing single-binary Loki (Application `in-cluster-loki`,
+# namespace `loki`, Helm release `loki`, chart 6.55.0 / Loki 3.6.7) moved from
+# the dead MinIO endpoints to Garage (`garage.garage.svc:3900`, region
+# us-east-1, path-style S3) per the VFO-64/VFO-66 storage contract.
+# The in-cluster service contract `loki.loki.svc:3100` is unchanged.
+
+deploymentMode: SingleBinary
+
+global:
+  extraArgs:
+    - -config.expand-env=true
+
+loki:
+  auth_enabled: false
+  commonConfig:
+    path_prefix: /var/loki
+    replication_factor: 1
+  storage:
+    type: s3
+    bucketNames:
+      chunks: loki-chunks
+      ruler: loki-ruler
+    s3:
+      # Garage S3 endpoint (VFO-64 contract). Cluster-private plaintext HTTP;
+      # the private HTTPS path is coordinated with VFO-63 and is not used here.
+      endpoint: garage.garage.svc:3900
+      accessKeyId: ${ACCESS_KEY_ID}
+      secretAccessKey: ${SECRET_ACCESS_KEY}
+      s3ForcePathStyle: true
+      insecure: true
+      region: us-east-1
+  schemaConfig:
+    configs:
+      - from: "2024-04-01"
+        store: tsdb
+        object_store: s3
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+  # Loki's compactor owns 14-day deletion, including the delete-request store.
+  # The Garage buckets `loki-chunks`/`loki-ruler` deliberately have NO bucket
+  # lifecycle rule (VFO-64 contract), so nothing can preempt this retention.
+  # Keys verified against the pinned Loki 3.6.7 binary (`-verify-config`):
+  # delete-request objects use the named S3 store below. `s3://loki-ruler` is
+  # not a valid store name in Loki 3.6.7 and fails when the compactor starts.
+  compactor:
+    retention_enabled: true
+    delete_request_store: loki-ruler
+  storage_config:
+    named_stores:
+      aws:
+        loki-ruler:
+          endpoint: garage.garage.svc:3900
+          bucketnames: loki-ruler
+          access_key_id: ${ACCESS_KEY_ID}
+          secret_access_key: ${SECRET_ACCESS_KEY}
+          s3forcepathstyle: true
+          insecure: true
+          region: us-east-1
+  # Deliberate limits for a single-replica homelab backend. Values are a
+  # starting envelope, not measured capacity; the live capacity gate (VFO-62)
+  # must confirm or replace them before activation.
+  limits_config:
+    retention_period: 336h
+    ingestion_rate_mb: 8
+    ingestion_burst_size_mb: 16
+    max_line_size: 256KB
+    max_line_size_truncate: true
+    max_entries_limit_per_query: 5000
+    max_query_parallelism: 8
+    reject_old_samples: true
+    reject_old_samples_max_age: 168h
+    # Native OTLP/HTTP (/otlp/v1/logs) with structured metadata (always on in
+    # Loki 3.x). The resource-attribute policy is an explicit allowlist: only
+    # service, environment, cluster and namespace become index labels.
+    # Pod-instance, trace, request and payload identifiers are never index
+    # labels; the catch-all keeps them as unindexed structured metadata.
+    # Behavior verified with real OTLP fixtures in tests/integration-loki-garage.py.
+    otlp_config:
+      resource_attributes:
+        ignore_defaults: true
+        attributes_config:
+          - action: index_label
+            attributes:
+              - service.name
+              - deployment.environment.name
+              - k8s.cluster.name
+              - k8s.namespace.name
+          - action: structured_metadata
+            regex: ".*"
+
+singleBinary:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+  extraArgs:
+    - -config.expand-env=true
+  extraEnv:
+    - name: ACCESS_KEY_ID
+      valueFrom:
+        secretKeyRef:
+          name: garage-key-loki
+          key: accessKeyId
+    - name: SECRET_ACCESS_KEY
+      valueFrom:
+        secretKeyRef:
+          name: garage-key-loki
+          key: secretAccessKey
+  persistence:
+    enabled: true
+    # DEPLOYMENT GATE: provisional size. The live PVC identity and its bound
+    # PV must be inventoried first (see migration runbook); this storageClass
+    # only affects fresh provisioning, never a rebind of the existing claim.
+    size: 10Gi
+    storageClass: truenas-iscsi
+    # Preserve WAL/cache data and the `storage-loki-0` PVC identity. The
+    # chart only emits persistentVolumeClaimRetentionPolicy when
+    # enableStatefulSetAutoDeletePVC is true; its defaults (true + Delete)
+    # would destroy the WAL/cache volume on scale or delete events.
+    enableStatefulSetAutoDeletePVC: false
+
+chunksCache:
+  enabled: false
+
+resultsCache:
+  enabled: false
+
+lokiCanary:
+  enabled: false
+
+test:
+  enabled: false
+
+gateway:
+  enabled: false
+
+minio:
+  enabled: false
+
+backend:
+  replicas: 0
+
+read:
+  replicas: 0
+
+write:
+  replicas: 0
+
+# Expose Loki's own /metrics to the management Prometheus (operator selects
+# ServiceMonitors cluster-wide). Metric names verified against Loki 3.6.7 are
+# recorded in ../../migration/README.md; alert rules are owned by VFO-76.
+monitoring:
+  serviceMonitor:
+    enabled: true
