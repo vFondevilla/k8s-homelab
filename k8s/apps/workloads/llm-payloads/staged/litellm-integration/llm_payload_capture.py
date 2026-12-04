@@ -755,7 +755,13 @@ def _build_core(config: CaptureConfig) -> CaptureCore:
 
 
 try:  # pragma: no cover - exercised inside the LiteLLM image
-    from litellm.integrations.custom_logger import CustomLogger
+    # Tool runners set CORE_ONLY on the module before exec_module(). They
+    # supply a profile-specific CaptureConfig explicitly; importing the core
+    # must neither import LiteLLM nor create a proxy callback from process env.
+    if globals().get("CORE_ONLY", False):
+        CustomLogger = object
+    else:
+        from litellm.integrations.custom_logger import CustomLogger
 
     class LiteLLMPayloadCapture(CustomLogger):
         def __init__(self, config: CaptureConfig | None = None):
@@ -834,7 +840,7 @@ try:  # pragma: no cover - exercised inside the LiteLLM image
         def log_failure_event(self, kwargs, response_obj, start_time, end_time):
             self._schedule(kwargs, response_obj, kwargs.get("exception") or RuntimeError("llm_failure"))
 
-    proxy_handler_instance = LiteLLMPayloadCapture()
+    proxy_handler_instance = None if globals().get("CORE_ONLY", False) else LiteLLMPayloadCapture()
 except ImportError:  # core-only import (tests, tool-runner contract)
     LiteLLMPayloadCapture = None
     proxy_handler_instance = None

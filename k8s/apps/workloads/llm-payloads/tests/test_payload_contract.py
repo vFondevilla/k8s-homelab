@@ -38,6 +38,22 @@ reader = _load("payload_reader", "base/payload_reader.py")
 
 
 class RedactionTests(unittest.TestCase):
+    def test_core_only_import_never_reads_proxy_environment(self):
+        from unittest.mock import patch
+        import builtins
+        spec = importlib.util.spec_from_file_location("profile_capture_core", ROOT / "staged/litellm-integration/llm_payload_capture.py")
+        module = importlib.util.module_from_spec(spec)
+        module.CORE_ONLY = True
+        original = builtins.__import__
+        def guarded(name, *args, **kwargs):
+            if name.startswith("litellm"):
+                raise AssertionError("core import must not load the proxy SDK")
+            return original(name, *args, **kwargs)
+        with patch.dict(os.environ, {"LLM_PAYLOAD_CAPTURE_ENABLED": "true", "LLM_PAYLOAD_MAX_BYTES": "not-an-integer"}), patch("builtins.__import__", guarded):
+            spec.loader.exec_module(module)
+            self.assertIsNone(module.proxy_handler_instance)
+            self.assertFalse(module.CaptureConfig(env={}).enabled)
+
     def test_credential_fields_redacted_at_depth(self):
         generated = secrets.token_urlsafe(24)
         data = {

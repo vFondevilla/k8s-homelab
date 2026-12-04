@@ -171,6 +171,13 @@ Security properties (all covered by tests):
 
 ## Writer behavior and failure model
 
+Tool runners loading the shared core with `importlib` must set
+`module.CORE_ONLY = True` before `spec.loader.exec_module(module)`, then pass an
+explicit `CaptureConfig(env=profile_settings)` to `_build_core`. This skips
+LiteLLM imports and creation of `proxy_handler_instance` from process-wide
+environment settings. It is the supported VFO-74 profile-isolation contract;
+normal LiteLLM proxy loading keeps the existing callback entry point.
+
 - LiteLLM's async callback admits work to one bounded preparation thread and
   returns without redacting or serializing on the event loop. Preparation is
   limited to 100,000 nodes, depth 32, and 8 MiB of text. Captured JSON is
