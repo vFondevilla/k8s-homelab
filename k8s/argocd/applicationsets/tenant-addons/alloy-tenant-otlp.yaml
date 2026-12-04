@@ -1,0 +1,43 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: alloy-tenant-otlp
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  # Transition guard (see alloy-tenant.yaml).
+  syncPolicy:
+    applicationsSync: create-update
+    preserveResourcesOnDeletion: true
+  goTemplate: true
+  generators:
+    - clusters:
+        selector:
+          matchLabels:
+            fleet.fondevilla.io/role: tenant
+            fleet.fondevilla.io/observability: otlp
+          matchExpressions:
+            - key: type
+              operator: NotIn
+              values:
+                - control-plane
+  template:
+    metadata:
+      name: alloy-tenant-{{.name}}
+    spec:
+      project: tenant
+      destination:
+        server: "{{.server}}"
+        namespace: alloy
+      source:
+        repoURL: git@github.com:vFondevilla/k8s-homelab.git
+        targetRevision: main
+        path: k8s/apps/platform/alloy-tenant/overlays/tenant-otlp
+      syncPolicy:
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        automated:
+          prune: false
+          selfHeal: false

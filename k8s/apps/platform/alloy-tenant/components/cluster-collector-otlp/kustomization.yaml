@@ -1,0 +1,33 @@
+# GENERATED companion of components/cluster-collector for the tenant-otlp
+# overlay. Same release name (one cluster collector per cluster; the
+# overlays are mutually exclusive by fleet label).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alloy
+helmCharts:
+  - name: alloy
+    repo: https://grafana.github.io/helm-charts
+    version: 1.16.0
+    releaseName: alloy-tenant-cluster
+    namespace: alloy
+    valuesFile: values.yaml
+patches:
+  - target:
+      kind: ClusterRole
+      name: alloy-tenant-cluster
+    patch: |-
+      - op: replace
+        path: /rules
+        value:
+          - apiGroups: [""]
+            resources: ["events"]
+            verbs: ["get", "list", "watch"]
+          - apiGroups: [""]
+            resources: ["nodes"]
+            verbs: ["get", "list", "watch"]
+          - apiGroups: [""]
+            resources: ["nodes/metrics"]
+            verbs: ["get"]
+          - apiGroups: [""]
+            resources: ["services", "endpoints", "endpointslices"]
+            verbs: ["get", "list", "watch"]

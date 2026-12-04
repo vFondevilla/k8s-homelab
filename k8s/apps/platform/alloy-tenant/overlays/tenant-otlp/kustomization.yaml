@@ -1,0 +1,14 @@
+# Staged VFO-70 tenant overlay WITH the application OTLP pipeline.
+# Selected by the staged alloy-tenant-otlp ApplicationSet for clusters
+# labeled fleet.fondevilla.io/observability=otlp, which may only be set
+# after the cluster's gateway source mapping, dedicated credential and
+# proxy route are provisioned. Mutually exclusive with the `enabled`
+# label value; not in the active Argo root.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alloy
+resources:
+  - ../../base
+  - ../../components/node-collector
+  - ../../components/cluster-collector-otlp
+  - ../../components/ksm

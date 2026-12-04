@@ -1,0 +1,11 @@
+# Staged VFO-70 tenant overlay: logs + events + cluster-wide metrics.
+# Selected by the staged alloy-tenant ApplicationSet for clusters labeled
+# fleet.fondevilla.io/observability=enabled. Not in the active Argo root.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alloy
+resources:
+  - ../../base
+  - ../../components/node-collector
+  - ../../components/cluster-collector
+  - ../../components/ksm

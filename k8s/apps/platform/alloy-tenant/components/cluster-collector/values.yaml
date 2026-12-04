@@ -1,0 +1,407 @@
+# Staged VFO-70 tenant/VPS cluster collector. Source-only; not registered
+# with Argo and not activated. Single replica with Recreate so events and
+# cluster-wide scrapes have exactly one owner at any time.
+#
+# Per-cluster variability is env-driven and fails closed:
+#   ConfigMap alloy-tenant-endpoints: TENANT_CLUSTER_NAME, TENANT_ENVIRONMENT,
+#                                     TELEMETRY_REMOTE_WRITE_URL
+#   Secret    alloy-tenant-credentials: TELEMETRY_USERNAME, TELEMETRY_PASSWORD
+
+alloy:
+  configMap:
+    create: true
+    content: |
+      // alloy-tenant-cluster: the single cluster-wide collector for one
+      // tenant/VPS cluster (VFO-70). It owns exactly three things:
+      //   1. Kubernetes events (one watcher, log_format json, redacted).
+      //   2. Cluster-wide metric scraping: kubelet, cAdvisor and
+      //      kube-state-metrics, delivered by native Prometheus
+      //      remote-write over the authenticated PR39 proxy.
+      //   3. Nothing else. Node-local container logs belong to
+      //      alloy-tenant-logs; host-level node_exporter/journal metrics
+      //      belong to the VFO-71 Ansible host agent and must not be
+      //      scraped here (one owner per source; see component README).
+      //
+      // Singleton: one replica with a Recreate strategy so a rollout never
+      // runs two event watchers or two scrape owners at once. Event
+      // positions live in the pod's ephemeral storage; after a restart the
+      // watcher re-reads events still available in the API (bounded by the
+      // cluster event TTL, default 1h), so a restart can duplicate at most
+      // that window. No delivery WAL is claimed for events.
+      //
+      // Trust limit (stated honestly): native remote-write carries the
+      // cluster/environment external labels stamped here. The PR39 proxy
+      // authenticates the credential for access to /api/v1/write but does
+      // not rewrite sample labels; a leaked credential for this cluster
+      // could forge this cluster's labels. Only the OTLP path through the
+      // central gateway enforces source identity per dedicated route.
+      //
+      // Replay bounds: the remote-write WAL is bounded by
+      // max_keepalive_time (45m) and queue_config.sample_age_limit (30m)
+      // drops samples older than the replay window at dequeue time. During
+      // a long outage the WAL grows on disk at the scrape rate until the
+      // keepalive cap; disk pressure must be alerted (VFO-76), and
+      // loki_write/remote-write drop and failed-request counters are the
+      // observable outage/drop signals. Queue capacity alone is never
+      // treated as proof of no loss.
+
+      // ------------------------------------------------------------- events
+      loki.source.kubernetes_events "events" {
+        job_name   = "kubernetes-events"
+        log_format = "json"
+        forward_to = [loki.process.events.receiver]
+      }
+
+      loki.process "events" {
+        forward_to = [loki.write.loki.receiver]
+
+        // Sanitize serialized events before export. Decode the event
+        // message first so quoted/escaped credentials inside it cannot
+        // evade matching or break JSON syntax; redact the decoded
+        // message; re-serialize with the sanitized message so the
+        // emitted line remains valid JSON. Pattern redaction is
+        // best-effort; arbitrary prose secrets cannot be identified
+        // reliably. The {{`...`}} escaping keeps the Sprig template out
+        // of Helm's own templating (the chart renders this content with
+        // tpl).
+        stage.json {
+          expressions = { "event" = "@", "message" = "msg" }
+        }
+
+        stage.replace {
+          source     = "message"
+          expression = "(?i)Bearer\\s+([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          source     = "message"
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)\"?\\s*[:=]\\s*\"((?:\\\\.|[^\"\\\\])*)\""
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          source     = "message"
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)'?\\s*[:=]\\s*'([^']*)'"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          source     = "message"
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)[\"\\x27]?\\s*[:=]\\s*([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          source     = "message"
+          expression = "(sk-[A-Za-z0-9_-]+)"
+          replace    = "[REDACTED]"
+        }
+
+        stage.template {
+          source   = "event"
+          template = "{{`{{ $event := fromJson .Value }}{{ $_ := set $event \"msg\" .message }}{{ toJson $event }}`}}"
+        }
+        stage.output { source = "event" }
+
+        // The component ID label is noise; namespace and job carry the
+        // useful dimensions; the sanitized event remains valid JSON.
+        stage.label_drop {
+          values = ["instance"]
+        }
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url            = sys.env("TELEMETRY_LOKI_PUSH_URL")
+          batch_size     = "1MiB"
+          batch_wait     = "1s"
+          remote_timeout = "10s"
+
+          basic_auth {
+            username = sys.env("TELEMETRY_USERNAME")
+            password = sys.env("TELEMETRY_PASSWORD")
+          }
+
+          min_backoff_period  = "500ms"
+          max_backoff_period  = "5m"
+          max_backoff_retries = 10
+        }
+
+        external_labels = {
+          "cluster"     = sys.env("TENANT_CLUSTER_NAME"),
+          "environment" = sys.env("TENANT_ENVIRONMENT"),
+        }
+
+        max_streams = 1000
+      }
+
+      // ------------------------------------------------- cluster-wide scrape
+      // Explicit kubelet/node targets: discovery.kubernetes role=node with
+      // an explicit port/path relabel per target class. No wildcard pod
+      // scraping here; pod-level app metrics stay with their owners.
+      discovery.kubernetes "nodes" {
+        role = "node"
+      }
+
+      discovery.relabel "kubelet" {
+        targets = discovery.kubernetes.nodes.targets
+
+        rule {
+          source_labels = ["__address__"]
+          regex         = "(.+)"
+          replacement   = "${1}:10250"
+          target_label  = "__address__"
+        }
+
+        rule {
+          target_label = "__scheme__"
+          replacement  = "https"
+        }
+
+        rule {
+          target_label = "__metrics_path__"
+          replacement  = "/metrics"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_node_name"]
+          target_label  = "instance"
+        }
+
+        rule {
+          target_label = "job"
+          replacement  = "kubelet"
+        }
+      }
+
+      discovery.relabel "cadvisor" {
+        targets = discovery.kubernetes.nodes.targets
+
+        rule {
+          source_labels = ["__address__"]
+          regex         = "(.+)"
+          replacement   = "${1}:10250"
+          target_label  = "__address__"
+        }
+
+        rule {
+          target_label = "__scheme__"
+          replacement  = "https"
+        }
+
+        rule {
+          target_label = "__metrics_path__"
+          replacement  = "/metrics/cadvisor"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_node_name"]
+          target_label  = "instance"
+        }
+
+        rule {
+          target_label = "job"
+          replacement  = "cadvisor"
+        }
+      }
+
+      // kube-state-metrics is deployed by this composition (ksm component)
+      // and scraped only here. If KSM is absent the discovery keeps zero
+      // targets; no duplicate owner exists elsewhere by contract.
+      discovery.kubernetes "ksm" {
+        role = "service"
+      }
+
+      discovery.relabel "ksm" {
+        targets = discovery.kubernetes.ksm.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_service_label_app_kubernetes_io_name"]
+          regex         = "kube-state-metrics"
+          action        = "keep"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+
+        rule {
+          target_label = "job"
+          replacement  = "kube-state-metrics"
+        }
+      }
+
+      prometheus.scrape "kubelet" {
+        job_name          = "kubelet"
+        targets           = discovery.relabel.kubelet.output
+        scrape_interval   = "60s"
+        scheme            = "https"
+        bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+
+        // Kubelet serving certs are signed by each cluster's own CA which
+        // the collector pod does not trust by default. Pinning the cluster
+        // CA into the pod is a live-onboarding gate; until then
+        // verification is explicitly skipped and recorded as such.
+        tls_config {
+          insecure_skip_verify = true
+        }
+
+        forward_to = [prometheus.remote_write.central.receiver]
+      }
+
+      prometheus.scrape "cadvisor" {
+        job_name          = "cadvisor"
+        targets           = discovery.relabel.cadvisor.output
+        scrape_interval   = "60s"
+        scheme            = "https"
+        bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+
+        tls_config {
+          insecure_skip_verify = true
+        }
+
+        forward_to = [prometheus.remote_write.central.receiver]
+      }
+
+      prometheus.scrape "ksm" {
+        job_name        = "kube-state-metrics"
+        targets         = discovery.relabel.ksm.output
+        scrape_interval = "60s"
+        scheme          = "http"
+        forward_to      = [prometheus.remote_write.central.receiver]
+      }
+
+      prometheus.remote_write "central" {
+        endpoint {
+          url = sys.env("TELEMETRY_REMOTE_WRITE_URL")
+
+          basic_auth {
+            username = sys.env("TELEMETRY_USERNAME")
+            password = sys.env("TELEMETRY_PASSWORD")
+          }
+
+          queue_config {
+            capacity             = 2500
+            max_samples_per_send = 500
+            batch_send_deadline  = "5s"
+            min_backoff          = "500ms"
+            max_backoff          = "5m"
+            // Replay-age bound: samples older than this are dropped when
+            // dequeued from the WAL after an outage, instead of being
+            // rejected by the backend forever.
+            sample_age_limit = "30m"
+          }
+        }
+
+        wal {
+          truncate_frequency   = "30m"
+          min_keepalive_time   = "5m"
+          // Hard WAL age cap: bounds disk growth during an outage at
+          // roughly scrape-rate x 45m. Data older than this is gone.
+          max_keepalive_time   = "45m"
+        }
+
+        external_labels = {
+          "cluster"     = sys.env("TENANT_CLUSTER_NAME"),
+          "environment" = sys.env("TENANT_ENVIRONMENT"),
+        }
+      }
+
+  # Ephemeral positions (see header): an emptyDir keeps the read-only root
+  # filesystem writable at the storage path without claiming durability.
+  storagePath: /var/lib/alloy/data
+
+  extraEnv:
+    - name: TENANT_CLUSTER_NAME
+      valueFrom:
+        configMapKeyRef:
+          name: alloy-tenant-endpoints
+          key: TENANT_CLUSTER_NAME
+    - name: TENANT_ENVIRONMENT
+      valueFrom:
+        configMapKeyRef:
+          name: alloy-tenant-endpoints
+          key: TENANT_ENVIRONMENT
+    - name: TELEMETRY_LOKI_PUSH_URL
+      valueFrom:
+        configMapKeyRef:
+          name: alloy-tenant-endpoints
+          key: TELEMETRY_LOKI_PUSH_URL
+    - name: TELEMETRY_REMOTE_WRITE_URL
+      valueFrom:
+        configMapKeyRef:
+          name: alloy-tenant-endpoints
+          key: TELEMETRY_REMOTE_WRITE_URL
+    - name: TELEMETRY_USERNAME
+      valueFrom:
+        secretKeyRef:
+          name: alloy-tenant-credentials
+          key: username
+    - name: TELEMETRY_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: alloy-tenant-credentials
+          key: password
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+
+  mounts:
+    extra:
+      - name: alloy-data
+        mountPath: /var/lib/alloy/data
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+controller:
+  type: deployment
+  replicas: 1
+
+  # Never overlap old and new pods: two watchers/scrape owners would
+  # duplicate events and series.
+  updateStrategy:
+    type: Recreate
+
+  volumes:
+    extra:
+      - name: alloy-data
+        emptyDir: {}
+
+rbac:
+  create: true
+  # Cluster-scoped read for events, node targets and KSM service discovery.
+  # nodes/metrics authorizes the kubelet/cAdvisor scrape identity.
+  # The kustomization also replaces the rendered ClusterRole rules so
+  # chart defaults can never leak in.
+  rules:
+    - apiGroups: [""]
+      resources: ["events"]
+      verbs: ["get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["nodes"]
+      verbs: ["get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["nodes/metrics"]
+      verbs: ["get"]
+    - apiGroups: [""]
+      resources: ["services", "endpoints", "endpointslices"]
+      verbs: ["get", "list", "watch"]
+
+service:
+  enabled: true
+
+serviceMonitor:
+  enabled: false

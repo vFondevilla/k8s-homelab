@@ -1,0 +1,380 @@
+# Staged VFO-70 tenant/VPS node log collector. Source-only; not registered
+# with Argo and not activated. Release name `alloy-tenant-logs` cannot
+# collide with any existing collector release.
+#
+# Per-cluster variability is entirely env-driven and fails closed:
+#   ConfigMap alloy-tenant-endpoints: TENANT_CLUSTER_NAME, TENANT_ENVIRONMENT,
+#                                     TELEMETRY_LOKI_PUSH_URL
+#   Secret    alloy-tenant-credentials: TELEMETRY_USERNAME, TELEMETRY_PASSWORD
+# A missing ConfigMap/Secret leaves the pods in CreateContainerConfigError
+# instead of silently collecting with wrong identity or to a wrong sink.
+
+alloy:
+  configMap:
+    create: true
+    content: |
+      // alloy-tenant-logs: node-scoped container log collector for one
+      // tenant/VPS cluster (VFO-70). One Alloy pod per node (DaemonSet)
+      // tails only the CRI log files kubelet writes on its own node. It
+      // never uses kubelet API log access (nodes/proxy is not granted) and
+      // never tails pods scheduled on other nodes.
+      //
+      // Ownership: this DaemonSet is the only owner of this cluster's
+      // container stdout/stderr streams. Kubernetes events and cluster-wide
+      // scrape targets belong to the separate alloy-tenant-cluster
+      // collector. Application SDK/OTLP logs must not also print the same
+      // lines to stdout; that is an onboarding rule recorded in the
+      // component README, not enforced here.
+      //
+      // Sink: native Loki push over the authenticated PR39 telemetry proxy
+      // (HTTPS /loki/api/v1/push) using this cluster's unique credential.
+      // Trust limit (stated honestly): the proxy authenticates the
+      // credential for access; it does NOT rewrite or stamp stream labels
+      // on native push paths. The cluster/environment labels below are
+      // self-stamped by this collector. A leaked credential for this
+      // cluster could forge this cluster's labels; it cannot impersonate
+      // another cluster's credential, and OTLP identity (gateway-stamped
+      // per dedicated source route) is the only path where the central
+      // side enforces source identity.
+      //
+      // Durability: loki.source.file persists read positions under
+      // --storage.path on a release-isolated node hostPath prepared by the
+      // CAP_CHOWN-only init container below (fsGroup does not chown
+      // hostPath volumes). Positions are a resume hint, not a delivery WAL:
+      // lines written while Alloy is down are re-read on restart only while
+      // the file still exists and has not been rotated away. loki.write
+      // queues are in memory; entries dropped after the finite retry budget
+      // are permanent and observable via loki_write_dropped_entries_total.
+
+      discovery.kubernetes "pods" {
+        role = "pod"
+      }
+
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+
+        // Own-node filter: kubelet writes CRI files only for pods
+        // scheduled on this node, so every foreign-pod target is dropped
+        // before any file reader is created. NODE_NAME comes from the
+        // downward API.
+        rule {
+          source_labels = ["__meta_kubernetes_pod_node_name"]
+          regex         = "^" + sys.env("NODE_NAME") + "$"
+          action        = "keep"
+        }
+
+        // Collector ownership allowlist. Production value is ".*" (this
+        // node owns all local pod streams). An unset value matches
+        // nothing, so the DaemonSet fails closed instead of silently
+        // collecting everything. NOTE: the allowlist narrows what this
+        // release tails; it is NOT proof of single-writer ownership.
+        // Before enabling, the onboarding checklist requires verifying no
+        // pre-existing log collector (Alloy/Promtail/other) runs in the
+        // cluster, because identical Loki entries from two owners can be
+        // deduplicated by Loki and hide the duplicate collection.
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          regex         = sys.env("ALLOY_TENANT_NAMESPACE_KEEP")
+          action        = "keep"
+        }
+
+        // CRI file path: /var/log/pods/<namespace>_<pod>_<uid>/<container>/*.log
+        // The glob covers container restarts (0.log, 1.log, ...).
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_name", "__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          regex         = "([^/]+)/([^/]+)/([^/]+)/([^/]+)"
+          target_label  = "__path__"
+          replacement   = "/var/log/pods/${1}_${2}_${3}/${4}/*.log"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_controller_name"]
+          regex         = "([0-9a-z-.]+?)(-[0-9a-f]{8,10})?"
+          replacement   = "${1}"
+          target_label  = "__tmp_controller_name"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name", "__meta_kubernetes_pod_label_app", "__tmp_controller_name", "__meta_kubernetes_pod_name"]
+          regex         = "^;*([^;]+)(;.*)?$"
+          replacement   = "${1}"
+          target_label  = "app"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_instance", "__meta_kubernetes_pod_label_release"]
+          regex         = "^;*([^;]+)(;.*)?$"
+          replacement   = "${1}"
+          target_label  = "instance"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_component", "__meta_kubernetes_pod_label_component"]
+          regex         = "^;*([^;]+)(;.*)?$"
+          replacement   = "${1}"
+          target_label  = "component"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_node_name"]
+          target_label  = "node"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+      }
+
+      loki.source.file "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.process.pods.receiver]
+
+        file_match {
+          enabled     = true
+          sync_period = "15s"
+        }
+
+        file_watch {
+          min_poll_frequency = "250ms"
+          max_poll_frequency = "1s"
+        }
+      }
+
+      loki.process "pods" {
+        forward_to = [loki.write.central.receiver]
+
+        // CRI envelope: "<time> <stream> <flags> <content>". Unpacked
+        // explicitly so entries carry the source timestamp, then
+        // stage.cri keeps partial-line (P flag) reassembly.
+        stage.regex {
+          expression = "^(?P<time>\\S+) (?P<stream>stdout|stderr) (?P<flags>\\S+) ?(?P<content>.*)"
+        }
+
+        stage.timestamp {
+          source = "time"
+          format = "RFC3339Nano"
+        }
+
+        stage.cri {}
+
+        stage.multiline {
+          firstline     = "^\\S"
+          max_wait_time = "2s"
+          max_lines     = 128
+        }
+
+        // Credential redaction, best effort, five ordered stages.
+        // Measured on the pinned Alloy v1.22.0 executable: stage.replace
+        // replaces the FIRST capture group's region with a literal
+        // replacement string; `$n`/`${n}` are NOT expanded, so each stage
+        // captures exactly the text to remove and the key/quotes outside
+        // the group survive. Order matters: JSON form first (keeps JSON
+        // valid), then Bearer/Basic, then quoted key=value, then bare
+        // key=value (placeholder chosen so later stages cannot re-match
+        // their own output), then sk- style keys. Limitations are
+        // explicit: regex-based, not semantic; it does not prove absence
+        // of secrets in free-form text and does not redact full LLM
+        // payloads — applications must not log credentials or full
+        // payloads to stdout (payload capture is the OTLP path with its
+        // own contract, VFO-68/VFO-74).
+        stage.replace {
+          expression = "(?i)\"(?:api[_-]?key|authorization|password|passwd|secret|access[_-]?token|session[_-]?token|token)\"\\s*:\\s*(\"(?:\\\\.|[^\"\\\\])*\")"
+          replace    = "\"[REDACTED]\""
+        }
+
+        stage.replace {
+          expression = "(?i)(?:Bearer|Basic)\\s+([A-Za-z0-9._+\\-/=]{4,})"
+          replace    = "[REDACTED]"
+        }
+
+        stage.replace {
+          expression = "(?i)(?:api[_-]?key|authorization|password|passwd|secret|access[_-]?token|session[_-]?token|token)\\s*[:=]\\s*([\"'][^\"']*[\"'])"
+          replace    = "REDACTED"
+        }
+
+        stage.replace {
+          expression = "(?i)(?:api[_-]?key|authorization|password|passwd|secret|access[_-]?token|session[_-]?token|token)\\s*[:=]\\s*([^\\s\"',}\\]]+)"
+          replace    = "REDACTED"
+        }
+
+        stage.replace {
+          expression = "(sk-[A-Za-z0-9_\\-]{4,})"
+          replace    = "sk-[REDACTED]"
+        }
+
+        // The per-file path label is high cardinality (restart counters)
+        // and duplicates pod/container labels.
+        stage.label_drop {
+          values = ["filename"]
+        }
+      }
+
+      loki.write "central" {
+        endpoint {
+          url            = sys.env("TELEMETRY_LOKI_PUSH_URL")
+          batch_size     = "1MiB"
+          batch_wait     = "1s"
+          remote_timeout = "10s"
+
+          basic_auth {
+            username = sys.env("TELEMETRY_USERNAME")
+            password = sys.env("TELEMETRY_PASSWORD")
+          }
+
+          // Finite retry budget: after max_backoff_retries the batch is
+          // dropped and loki_write_dropped_entries_total increases.
+          // Queue capacity alone is not durability; watch the drop counter.
+          min_backoff_period  = "500ms"
+          max_backoff_period  = "5m"
+          max_backoff_retries = 10
+        }
+
+        // Stable unique identity: values come from the per-cluster
+        // endpoints ConfigMap created at onboarding (one credential and
+        // one identity per cluster).
+        external_labels = {
+          "cluster"     = sys.env("TENANT_CLUSTER_NAME"),
+          "environment" = sys.env("TENANT_ENVIRONMENT"),
+        }
+
+        // Guard against unbounded stream cardinality from pod churn.
+        max_streams = 1000
+      }
+
+  # Positions and component state. The hostPath is release-isolated
+  # (see controller.volumes.extra) while the container path stays the
+  # standard /var/lib/alloy/data, avoiding nested release paths.
+  storagePath: /var/lib/alloy/data
+
+  extraEnv:
+    - name: NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    - name: ALLOY_TENANT_NAMESPACE_KEEP
+      value: ".*"
+    - name: TENANT_CLUSTER_NAME
+      valueFrom:
+        configMapKeyRef:
+          name: alloy-tenant-endpoints
+          key: TENANT_CLUSTER_NAME
+    - name: TENANT_ENVIRONMENT
+      valueFrom:
+        configMapKeyRef:
+          name: alloy-tenant-endpoints
+          key: TENANT_ENVIRONMENT
+    - name: TELEMETRY_LOKI_PUSH_URL
+      valueFrom:
+        configMapKeyRef:
+          name: alloy-tenant-endpoints
+          key: TELEMETRY_LOKI_PUSH_URL
+    - name: TELEMETRY_USERNAME
+      valueFrom:
+        secretKeyRef:
+          name: alloy-tenant-credentials
+          key: username
+    - name: TELEMETRY_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: alloy-tenant-credentials
+          key: password
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+
+  mounts:
+    extra:
+      - name: host-pods-log
+        mountPath: /var/log/pods
+        readOnly: true
+      - name: alloy-data
+        mountPath: /var/lib/alloy/data
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+controller:
+  type: daemonset
+
+  # Control-plane/tainted nodes intentionally included: control-plane
+  # container streams in this cluster also need an owner.
+  tolerations:
+    - operator: Exists
+
+  volumes:
+    extra:
+      - name: host-pods-log
+        hostPath:
+          path: /var/log/pods
+          type: Directory
+      - name: alloy-data
+        hostPath:
+          path: /var/lib/alloy-tenant-logs
+          type: DirectoryOrCreate
+
+  # kubelet creates hostPath directories as root owned 0:0 mode 0755 and
+  # fsGroup does NOT chown hostPath volumes, so a CAP_CHOWN-only root init
+  # container prepares exactly this release's directory. Order matters
+  # (measured with the local capability fixture): chown 0:0 first, chmod
+  # 0700 while still root-owned, then chown 65534:65534; the reverse order
+  # fails without CAP_FOWNER. Re-running preserves existing checkpoints.
+  initContainers:
+    - name: prepare-alloy-data
+      image: busybox:1.36.1
+      command: ["sh", "-c", "chown 0:0 /var/lib/alloy/data && chmod 0700 /var/lib/alloy/data && chown 65534:65534 /var/lib/alloy/data"]
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+          add: ["CHOWN"]
+      volumeMounts:
+        - name: alloy-data
+          mountPath: /var/lib/alloy/data
+
+rbac:
+  create: true
+  # Minimal set for pod discovery only. No nodes/proxy (no kubelet log
+  # API), no secrets, no write verbs. The kustomization also replaces the
+  # rendered ClusterRole rules so chart defaults can never leak in.
+  rules:
+    - apiGroups: [""]
+      resources: ["nodes", "namespaces", "pods"]
+      verbs: ["get", "list", "watch"]
+
+service:
+  enabled: true
+
+serviceMonitor:
+  # No central Prometheus scrapes tenant collectors (no backend replicas
+  # in tenant clusters); the ServiceMonitor stays inert unless a local
+  # operator exists. Kept disabled to avoid dangling monitors.
+  enabled: false
