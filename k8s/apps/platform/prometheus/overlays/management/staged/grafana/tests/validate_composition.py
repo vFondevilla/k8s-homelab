@@ -3,7 +3,7 @@
 
 Run against the *composed* overlay render (kustomize build output on stdin or
 a file). Fails when:
-  * any REPLACE_ placeholder survived (e.g. the pending payload-reader host
+  * any REPLACE_ placeholder survived (e.g. the unverified payload-reader host
     decision was never applied),
   * a new dashboard/datasource ConfigMap is absent,
   * an existing dashboard ConfigMap was removed or renamed,

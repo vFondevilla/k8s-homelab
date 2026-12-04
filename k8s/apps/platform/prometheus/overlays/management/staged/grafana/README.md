@@ -68,7 +68,10 @@ runtime fixture verifies both cluster and host stream forms. Native collectors
 must collect the payload event stream without indexing IDs or refs. The reader
 link has only `https://<reader>/payloads/<opaque-ref>`; authentication remains
 at the reader. A delayed or failed upload can still yield 404; the reader
-response is authoritative. The reader-host access decision remains pending.
+response is authoritative. The user selected authenticated reader access on
+both LAN and Tailscale on 2026-12-04, matching Grafana. The canonical link
+hostname still requires private DNS/routing and certificate verification from
+both networks; access to Grafana alone does not establish reader access.
 
 Each Prometheus time-series target explicitly enables `exemplar: true`.
 The sidecar folder annotation and `foldersFromFilesStructure` configuration
@@ -133,10 +136,13 @@ provisioning; it does not claim a browser click or deployed acceptance.
    If any live name or UID differs/collides, stop and reconcile in review —
    provisioning must adopt the discovered UID, never shadow or delete the
    existing datasource.
-3. Resolve the pending payload-reader ingress decision (LAN+Tailscale vs
-   Tailscale-only; PR49 G3). Replace `REPLACE_PAYLOAD_READER_HOST` in
-   `datasources/lab-datasources.yaml` with the chosen authenticated HTTPS
-   host. This is the only placeholder in the staged content.
+3. Compose the selected LAN + Tailscale reader ingress from PR49 G3 after
+   its DNS/TLS, Cilium policy and tailnet ACL checks pass. Replace
+   `REPLACE_PAYLOAD_READER_HOST` in `datasources/lab-datasources.yaml` with
+   the canonical authenticated HTTPS host, verified from a LAN browser
+   without Tailscale and a remote authorized tailnet client. The link opens
+   in the user's browser, so both private routes must work. This is the only
+   placeholder in the staged content; no public fallback is permitted.
 4. Merge `values-fragment.yaml` into `../../values.yaml` and append the
    `configMapGenerator` entries from `kustomization-fragment.yaml` into
    `../../kustomization.yaml`. Do not remove or rename the two existing

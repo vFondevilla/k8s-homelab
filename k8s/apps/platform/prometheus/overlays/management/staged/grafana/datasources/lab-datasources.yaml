@@ -15,10 +15,11 @@
 # Tempo query API `tempo.tempo.svc:3200` (PR45). Live Service names/ports are
 # a discovery gate before composition.
 #
-# REPLACE_PAYLOAD_READER_HOST is an intentional unresolved gate: the payload
-# reader ingress decision (LAN+Tailscale vs Tailscale-only) is still pending
-# (PR49 G3). `tests/validate_composition.py` fails any composed render that
-# still contains this placeholder. The link carries only the opaque payload
+# Reader access is selected: authenticated HTTPS on LAN AND Tailscale
+# (2026-12-04, PR49 G3). REPLACE_PAYLOAD_READER_HOST remains a DNS/TLS gate:
+# prove the canonical hostname routes privately from browsers on both networks.
+# `tests/validate_composition.py` rejects a composed render with this placeholder.
+# The link carries only the opaque payload
 # reference in the path; no auth token, signed URL or query-string secret.
 #
 # Grafana 11.4.1 (pinned by chart 68.4.5) has no provisioned Tempo

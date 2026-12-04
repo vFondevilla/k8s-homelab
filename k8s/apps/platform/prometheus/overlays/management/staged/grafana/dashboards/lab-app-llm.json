@@ -522,7 +522,7 @@
    },
    "id": 18,
    "options": {
-    "content": "Reader scrape and ingress are PR49 gates; the reader enforces the 7-day cutoff server-side (410 while bytes may still exist). Links carry only the opaque reference; the reader host is the pending LAN+Tailscale vs Tailscale-only decision.",
+    "content": "Reader scrape and ingress are PR49 gates; the reader enforces the 7-day cutoff server-side (410 while bytes may still exist). Links carry only the opaque reference. Reader access is authenticated HTTPS on both LAN and Tailscale; canonical DNS/TLS and network-policy verification remain rollout gates.",
     "mode": "markdown"
    },
    "title": "Reader gates",

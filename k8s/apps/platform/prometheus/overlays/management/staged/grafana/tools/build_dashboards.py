@@ -440,8 +440,9 @@ def build():
     p.append(text("Reader gates", "Reader scrape and ingress are PR49 gates; "
                   "the reader enforces the 7-day cutoff server-side (410 while "
                   "bytes may still exist). Links carry only the opaque "
-                  "reference; the reader host is the pending LAN+Tailscale vs "
-                  "Tailscale-only decision.", 16, y, w=8, h=8))
+                  "reference. Reader access is authenticated HTTPS on both "
+                  "LAN and Tailscale; canonical DNS/TLS and network-policy "
+                  "verification remain rollout gates.", 16, y, w=8, h=8))
     dashboards.append(dashboard("lab-app-llm", "Applications, Agents & LLM", p))
 
     # ------------------------------------------------------- pipeline / storage
