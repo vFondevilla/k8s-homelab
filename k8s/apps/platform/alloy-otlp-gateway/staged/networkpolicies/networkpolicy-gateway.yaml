@@ -1,0 +1,99 @@
+# Gateway ingress: only the observability-ingress write proxy and in-cluster
+# application namespaces may reach OTLP intake. Egress: only the three
+# backends plus DNS. Labels follow the actual PR39/PR43/PR45/PR47 selectors.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alloy-otlp-gateway-ingress
+  namespace: alloy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alloy
+      app.kubernetes.io/instance: alloy-otlp-gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    # Authenticated remote senders via the PR39 write proxy.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability-ingress
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: telemetry-proxy
+      ports:
+        - port: 4318
+          protocol: TCP
+        - port: 4328
+          protocol: TCP
+        - port: 4338
+          protocol: TCP
+    # In-cluster SDK senders. Gate: replace with the actual set of workload
+    # namespace labels verified live; do not activate a cluster-wide wildcard.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              telemetry.fondevilla.io/otlp-source: "enabled"
+      ports:
+        - port: 4317
+          protocol: TCP
+        - port: 4318
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alloy-otlp-gateway-egress
+  namespace: alloy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alloy
+      app.kubernetes.io/instance: alloy-otlp-gateway
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tempo
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tempo
+              app.kubernetes.io/instance: tempo
+      ports:
+        - port: 4317
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: loki
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: loki
+      ports:
+        - port: 3100
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: prom
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: 9090
+          protocol: TCP
