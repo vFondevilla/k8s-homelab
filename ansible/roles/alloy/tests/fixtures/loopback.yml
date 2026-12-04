@@ -1,0 +1,25 @@
+---
+# Loopback end-to-end fixture consumed by loopback-e2e.py. All endpoints
+# point at the local mock; the credential is a test-only value supplied
+# through the environment, never through the rendered config file.
+alloy_host_name: fixture-host
+alloy_log_level: info
+alloy_remote_write_url: http://127.0.0.1:19123/api/v1/write
+alloy_loki_push_url: http://127.0.0.1:19123/loki/api/v1/push
+alloy_otlp_endpoint: http://127.0.0.1:19123
+alloy_otlp_receiver: true
+alloy_telemetry_auth_header: Basic Zm9vOmJhcg==
+alloy_node_collection: builtin
+alloy_self_scrape: true
+alloy_scrape_interval: 10s
+alloy_http_listen: 127.0.0.1:12399
+alloy_otlp_grpc_listen: 127.0.0.1:14317
+alloy_otlp_http_listen: 127.0.0.1:14318
+alloy_otlp_retry_max_interval: 1s
+alloy_otlp_retry_max_elapsed: 5s
+alloy_otlp_queue_size: 16
+alloy_journal_units: []
+alloy_container_log_targets:
+  - path: /tmp/opencode/vfo71/e2e/app.log
+    labels:
+      service_name: fixture-app

@@ -1,0 +1,19 @@
+---
+# Render fixture: gx10 user-scope profile with placeholder endpoints.
+alloy_host_name: gx10
+alloy_remote_write_url: https://telemetry.invalid.example/api/v1/write
+alloy_loki_push_url: https://telemetry.invalid.example/loki/api/v1/push
+alloy_otlp_endpoint: https://telemetry.invalid.example
+alloy_otlp_receiver: true
+alloy_telemetry_auth_header: Basic ZmFrZTpmYWtl
+alloy_service_scope: user
+alloy_node_collection: builtin
+alloy_journal_path: /run/user/1000/journal
+alloy_journal_units:
+  - ds4-server.service
+alloy_extra_scrape_jobs:
+  - job: ds4
+    target: 127.0.0.1:8000
+    labels:
+      instance: gx10
+      served_model: deepseek-v4-flash

@@ -17,3 +17,18 @@ llm01_kernel_args:
   - amd_iommu=off
   - amdgpu.gttsize=126976
   - ttm.pages_limit=32505856
+# VFO-71 host telemetry (see roles/alloy/README.md).
+# node_exporter already owns host resources on :9100; the agent scrapes it
+# instead of enabling a second collector. The central ScrapeConfig targets
+# stay authoritative until this replacement is verified live.
+alloy_node_collection: scrape
+alloy_extra_scrape_jobs:
+  - job: halogen
+    target: 127.0.0.1:8731
+    labels:
+      instance: llm01
+      served_model: local/Qwen3.8-Flash-Next
+alloy_journal_units:
+  - sshd.service
+  - auditd.service
+  - firewalld.service

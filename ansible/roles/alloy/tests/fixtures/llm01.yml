@@ -1,0 +1,21 @@
+---
+# Render fixture: llm01 profile with placeholder private endpoints so the
+# full pipeline renders. Real endpoints arrive with the accepted PR39
+# proxy inventory.
+alloy_host_name: llm01
+alloy_remote_write_url: https://telemetry.invalid.example/api/v1/write
+alloy_loki_push_url: https://telemetry.invalid.example/loki/api/v1/push
+alloy_otlp_endpoint: https://telemetry.invalid.example
+alloy_otlp_receiver: true
+alloy_telemetry_auth_header: Basic ZmFrZTpmYWtl
+alloy_node_collection: scrape
+alloy_extra_scrape_jobs:
+  - job: halogen
+    target: 127.0.0.1:8731
+    labels:
+      instance: llm01
+      served_model: local/Qwen3.8-Flash-Next
+alloy_journal_units:
+  - sshd.service
+  - auditd.service
+  - firewalld.service

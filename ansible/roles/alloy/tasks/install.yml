@@ -1,0 +1,76 @@
+---
+- name: Assert a supported CPU architecture
+  ansible.builtin.assert:
+    that: alloy_arch_map[ansible_facts.architecture] is defined
+    fail_msg: >-
+      Architecture {{ ansible_facts.architecture }} has no pinned Alloy
+      {{ alloy_version }} binary in this role. Add a verified checksum or
+      exclude this host; do not run unpinned binaries.
+    success_msg: "{{ ansible_facts.architecture }} is pinned for Alloy {{ alloy_version }}."
+
+- name: Assert the service scope is supported
+  ansible.builtin.assert:
+    that: alloy_service_scope in ['system', 'user']
+    fail_msg: alloy_service_scope must be 'system' or 'user'.
+
+- name: Install archive extraction prerequisites
+  ansible.builtin.package:
+    name: '{{ alloy_prereq_packages }}'
+    state: present
+  become: "{{ alloy_service_scope == 'system' }}"
+
+- name: Ensure the Alloy service account exists
+  ansible.builtin.user:
+    name: '{{ alloy_service_user }}'
+    group: '{{ alloy_service_group }}'
+    system: true
+    shell: /usr/sbin/nologin
+    home: '{{ alloy_state_dir }}'
+    create_home: false
+  when: alloy_service_scope == 'system'
+
+- name: Ensure the group exists before the user
+  ansible.builtin.group:
+    name: '{{ alloy_service_group }}'
+    system: true
+  when: alloy_service_scope == 'system'
+
+- name: Download the pinned Alloy archive
+  ansible.builtin.get_url:
+    url: '{{ alloy_release_url_base }}/{{ alloy_arch_map[ansible_facts.architecture].asset }}'
+    dest: '{{ alloy_tmp_dir }}/alloy-{{ alloy_version }}.zip'
+    checksum: 'sha256:{{ alloy_arch_map[ansible_facts.architecture].sha256 }}'
+    mode: '0600'
+    force: false
+
+- name: Ensure the versioned install directory exists
+  ansible.builtin.file:
+    path: '{{ alloy_install_prefix }}/alloy-{{ alloy_version }}'
+    state: directory
+    mode: '0755'
+  become: "{{ alloy_service_scope == 'system' }}"
+
+- name: Unpack the pinned Alloy release
+  ansible.builtin.unarchive:
+    src: '{{ alloy_tmp_dir }}/alloy-{{ alloy_version }}.zip'
+    dest: '{{ alloy_install_prefix }}/alloy-{{ alloy_version }}'
+    remote_src: true
+    creates: '{{ alloy_install_prefix }}/alloy-{{ alloy_version }}/{{ alloy_arch_map[ansible_facts.architecture].binary }}'
+    extra_opts:
+      - -j
+  become: "{{ alloy_service_scope == 'system' }}"
+
+- name: Ensure the unpacked binary is executable
+  ansible.builtin.file:
+    path: '{{ alloy_install_prefix }}/alloy-{{ alloy_version }}/{{ alloy_arch_map[ansible_facts.architecture].binary }}'
+    mode: '0755'
+    owner: '{{ "root" if alloy_service_scope == "system" else omit }}'
+    group: '{{ "root" if alloy_service_scope == "system" else omit }}'
+
+- name: Link the pinned binary into PATH
+  ansible.builtin.file:
+    src: '{{ alloy_install_prefix }}/alloy-{{ alloy_version }}/{{ alloy_arch_map[ansible_facts.architecture].binary }}'
+    dest: '{{ alloy_binary_path }}'
+    state: link
+    force: true
+  become: "{{ alloy_service_scope == 'system' }}"

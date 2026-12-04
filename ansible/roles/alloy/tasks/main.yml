@@ -1,0 +1,17 @@
+---
+- name: Reconcile the Ansible-managed Alloy host telemetry agent
+  ansible.builtin.import_tasks: install.yml
+  when: alloy_enabled | bool
+
+- name: Reconcile Alloy configuration
+  ansible.builtin.import_tasks: config.yml
+  when: alloy_enabled | bool
+
+- name: Reconcile the Alloy service
+  ansible.builtin.import_tasks: service.yml
+  when: alloy_enabled | bool
+
+- name: Report the inert state when the role is disabled
+  ansible.builtin.debug:
+    msg: "Alloy host telemetry is disabled for {{ inventory_hostname }} (alloy_enabled=false)."
+  when: not alloy_enabled | bool

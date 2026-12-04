@@ -1,0 +1,11 @@
+---
+# VFO-71: reconcile Ansible-managed Alloy telemetry agents on standalone
+# Linux hosts. Opt-in: hosts join observability_hosts deliberately and the
+# agent performs no outbound traffic until remote endpoints and per-host
+# credentials from the accepted PR39 proxy inventory are supplied.
+- name: Reconcile host telemetry agents
+  hosts: observability_hosts
+  gather_facts: true
+  become: "{{ (alloy_service_scope | default('system')) == 'system' }}"
+  roles:
+    - role: alloy
