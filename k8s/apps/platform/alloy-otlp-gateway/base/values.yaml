@@ -1,0 +1,355 @@
+alloy:
+  configMap:
+    create: true
+    # tests/check-render.py extracts this content from the rendered ConfigMap
+    # and validates it with the pinned Alloy executable.
+    content: |
+      // alloy-otlp-gateway: central OTLP intake and routing for the management
+      // cluster (VFO-68). This role receives OTLP only. It never scrapes, never
+      // tails files, and never owns a log or metric collection source. See
+      // TELEMETRY_CONTRACT.md for the shared contract used by VFO-69..VFO-74.
+      //
+      // Durability: all queues below are bounded in memory. A process restart,
+      // queue overflow, or retry expiry loses telemetry. No persistent OTLP queue
+      // is promised and no preview/experimental persistence component (for example
+      // a file storage extension) is used. Scrape-owning roles (tenant/VPS cluster
+      // collectors, VFO-70) keep their separate native remote-write WAL; that WAL
+      // is deliberately not used here.
+      //
+      // Every component and attribute name below was validated against the pinned
+      // Grafana Alloy v1.22.0 executable (`alloy validate`).
+
+      // ---------------------------------------------------------------------------
+      // Intake
+      // ---------------------------------------------------------------------------
+      // In-cluster senders reach this Service directly (alloy-otlp-gateway.alloy.svc
+      // :4317 gRPC, :4318 HTTP/protobuf). Remote senders arrive through the
+      // authenticated observability-ingress write proxy (PR39/VFO-63), which
+      // terminates Basic auth, strips the Authorization header, and proxies only
+      // POST /v1/{traces,metrics,logs} to :4318. No public receiver exists.
+
+      otelcol.receiver.otlp "main" {
+        grpc {
+          endpoint          = "0.0.0.0:4317"
+          max_recv_msg_size = "16MiB"
+        }
+
+        http {
+          endpoint              = "0.0.0.0:4318"
+          max_request_body_size = "16MiB"
+        }
+
+        output {
+          traces  = [otelcol.processor.memory_limiter.main.input]
+          metrics = [otelcol.processor.memory_limiter.main.input]
+          logs    = [otelcol.processor.memory_limiter.main.input]
+        }
+      }
+
+      // Backpressure guard: shed load before the container memory limit instead of
+      // being OOM-killed with the whole process.
+      otelcol.processor.memory_limiter "main" {
+        check_interval         = "1s"
+        limit                  = "384MiB"
+        spike_limit_percentage = 25
+
+        output {
+          traces  = [otelcol.processor.batch.main.input]
+          metrics = [otelcol.processor.batch.main.input]
+          logs    = [otelcol.processor.batch.main.input]
+        }
+      }
+
+      otelcol.processor.batch "main" {
+        send_batch_size     = 2048
+        send_batch_max_size = 8192
+        timeout             = "5s"
+
+        output {
+          traces  = [otelcol.processor.transform.identity.input]
+          metrics = [otelcol.processor.transform.identity.input]
+          logs    = [otelcol.processor.transform.identity.input]
+        }
+      }
+
+      // ---------------------------------------------------------------------------
+      // Authoritative identity stamping
+      // ---------------------------------------------------------------------------
+      // This gateway is the authenticated boundary for in-cluster OTLP: reach is
+      // restricted by namespace NetworkPolicies (staged) and, for remote sources,
+      // by the write proxy's per-source credentials. The gateway therefore owns
+      // cluster/environment identity and OVERWRITES any client-supplied value.
+      //
+      // service.name / service.namespace / service.instance.id / service.version
+      // remain client-supplied metadata (verified only against the sender's own
+      // discipline), never authoritative source identity. The write proxy does not
+      // forward an authenticated per-source identity header today; per-source
+      // attribution for remote senders is a documented VFO-63 follow-up
+      // (TELEMETRY_CONTRACT.md). Client HTTP headers are never propagated to
+      // backends by OTLP receivers, so header-based identity spoofing cannot reach
+      // the backends through this path.
+      //
+      // Span-link attributes are not covered by the transform processor contexts
+      // (resource/scope/span/spanevent/metric/log in Alloy v1.22.0). Senders must
+      // not place content in span-link attributes; Tempo's 2048-byte attribute cap
+      // bounds anything that arrives there.
+
+      otelcol.processor.transform "identity" {
+        trace_statements {
+          context    = "resource"
+          statements = [
+            "set(attributes[\"k8s.cluster.name\"], \"management\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+
+        metric_statements {
+          context    = "resource"
+          statements = [
+            "set(attributes[\"k8s.cluster.name\"], \"management\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+
+        log_statements {
+          context    = "resource"
+          statements = [
+            "set(attributes[\"k8s.cluster.name\"], \"management\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+
+        output {
+          traces  = [otelcol.processor.transform.redact.input]
+          metrics = [otelcol.processor.transform.redact.input]
+          logs    = [otelcol.processor.transform.redact.input]
+        }
+      }
+
+      // ---------------------------------------------------------------------------
+      // Redaction
+      // ---------------------------------------------------------------------------
+      // Credentials and full LLM content must never leave this boundary in spans,
+      // logs, or metric attributes. Opaque references survive: llm.payload.ref and
+      // llm.payload.status are deliberately NOT matched by any pattern below.
+      // Full (redacted) LLM bodies belong only in the dedicated payload objects
+      // (VFO-73), never in spans or logs.
+
+      otelcol.processor.transform "redact" {
+        trace_statements {
+          context    = "span"
+          statements = [
+            "delete_matching_keys(attributes, \"^(authorization|cookie|set-cookie|password|passwd|secret|api_key|api.key|apikey|api-key|access_key|access_key_id|access_key_secret|secret_key|access_token|refresh_token|id_token|token|credential|credentials|private_key|gen_ai.prompt.*|gen_ai.completion.*|gen_ai.system.instructions|gen_ai.tool.call.arguments|gen_ai.tool.call.result|gen_ai.tool.definitions|llm.prompt.*|llm.completion.*|llm.request.functions.*|llm.response.*|prompt|prompts|completion|completions|messages|http.request.header.authorization|http.request.header.cookie|http.response.header.set-cookie|http.request.body|http.response.body)$\")",
+          ]
+        }
+
+        trace_statements {
+          context    = "spanevent"
+          statements = [
+            "delete_matching_keys(attributes, \"^(authorization|cookie|set-cookie|password|passwd|secret|api_key|api.key|apikey|api-key|access_key|access_key_id|access_key_secret|secret_key|access_token|refresh_token|id_token|token|credential|credentials|private_key|gen_ai.prompt.*|gen_ai.completion.*|gen_ai.system.instructions|gen_ai.tool.call.arguments|gen_ai.tool.call.result|gen_ai.tool.definitions|llm.prompt.*|llm.completion.*|llm.request.functions.*|llm.response.*|prompt|prompts|completion|completions|messages|http.request.header.authorization|http.request.header.cookie|http.response.header.set-cookie|http.request.body|http.response.body)$\")",
+          ]
+        }
+
+        trace_statements {
+          context    = "resource"
+          statements = [
+            "delete_matching_keys(attributes, \"^(authorization|cookie|set-cookie|password|passwd|secret|api_key|api.key|apikey|api-key|access_key|access_key_id|access_key_secret|secret_key|access_token|refresh_token|id_token|token|credential|credentials|private_key)$\")",
+          ]
+        }
+
+        metric_statements {
+          context    = "resource"
+          statements = [
+            "delete_matching_keys(attributes, \"^(authorization|cookie|set-cookie|password|passwd|secret|api_key|api.key|apikey|api-key|access_key|access_key_id|access_key_secret|secret_key|access_token|refresh_token|id_token|token|credential|credentials|private_key)$\")",
+          ]
+        }
+
+        log_statements {
+          context    = "log"
+          statements = [
+            "delete_matching_keys(attributes, \"^(authorization|cookie|set-cookie|password|passwd|secret|api_key|api.key|apikey|api-key|access_key|access_key_id|access_key_secret|secret_key|access_token|refresh_token|id_token|token|credential|credentials|private_key|gen_ai.prompt.*|gen_ai.completion.*|gen_ai.system.instructions|gen_ai.tool.call.arguments|gen_ai.tool.call.result|gen_ai.tool.definitions|llm.prompt.*|llm.completion.*|llm.request.functions.*|llm.response.*|prompt|prompts|completion|completions|messages|http.request.header.authorization|http.request.header.cookie|http.response.header.set-cookie|http.request.body|http.response.body)$\")",
+            "replace_pattern(body, \"(?i)(authorization|bearer)[^A-Za-z0-9]{1,3}[A-Za-z0-9._~+/=-]{8,}\", \"$1=[REDACTED]\")",
+            "replace_pattern(body, \"(?i)(api[_-]?key|password|passwd|secret|access[_-]?token|token)[^A-Za-z0-9]{1,3}[A-Za-z0-9._~+/=-]{8,}\", \"$1=[REDACTED]\")",
+          ]
+        }
+
+        output {
+          traces  = [otelcol.exporter.otlp.tempo.input]
+          metrics = [otelcol.exporter.otlphttp.prometheus.input]
+          logs    = [otelcol.exporter.otlphttp.loki.input]
+        }
+      }
+
+      // ---------------------------------------------------------------------------
+      // Routing
+      // ---------------------------------------------------------------------------
+      // Endpoint contract (field names and suffix behavior verified against the
+      // pinned Alloy v1.22.0 build; end-to-end delivery verified against the
+      // pinned backends in tests/integration-gateway.py):
+      //
+      //   traces  -> Tempo 2.9.0 monolithic, OTLP/gRPC tempo.tempo.svc:4317
+      //   logs    -> Loki 3.6.7 native OTLP/HTTP POST
+      //              http://loki.loki.svc.cluster.local:3100/otlp/v1/logs
+      //   metrics -> Prometheus 3.1.0 (kube-prometheus-stack 68.4.5, release
+      //              kube-prometheus-stack in namespace prom; operator-generated
+      //              Service kube-prometheus-stack-prometheus.prom.svc:9090)
+      //              native OTLP/HTTP POST
+      //              http://kube-prometheus-stack-prometheus.prom.svc:9090/api/v1/otlp/v1/metrics
+      //
+      // The otlphttp exporter appends /v1/{signal} to client.endpoint by default;
+      // *_endpoint below are absolute full-URL overrides for the non-default
+      // backend paths. Receiver activation on Prometheus (PR43 stage-c) and the
+      // Loki Garage overlay (PR47) are independently staged; until they are
+      // accepted, the matching exporter queues, retries, then drops with visible
+      // metrics. That is expected and does not affect the other signals.
+      //
+      // Retry budget: max_elapsed_time (20m) plus queue residence stays
+      // comfortably below Prometheus' 1h out-of-order window, so permanently
+      // too-old batches (Prometheus answers HTTP 500 "too old sample") are dropped
+      // after a finite budget instead of retried forever. Queue overflow and expiry
+      // are loss events; see README.
+      //
+      // Delivery proof: OTLP backends can accept a batch (HTTP 200 / gRPC OK) and
+      // still discard it (Tempo trace_too_large, Loki max-sample-age). Exporter
+      // success alone is not delivery proof; the contract requires watching
+      // tempo_discarded_spans_total{reason="trace_too_large"},
+      // loki_discarded_samples_total, and the exporter drop/error metrics listed
+      // in TELEMETRY_CONTRACT.md.
+
+      otelcol.exporter.otlp "tempo" {
+        client {
+          endpoint = "tempo.tempo.svc:4317"
+
+          tls {
+            insecure = true
+          }
+        }
+
+        debug_metrics {
+        level = "normal"
+      }
+
+      retry_on_failure {
+          enabled          = true
+          initial_interval = "5s"
+          max_interval     = "1m"
+          max_elapsed_time = "20m"
+        }
+
+        sending_queue {
+          enabled       = true
+          queue_size    = 256
+          num_consumers = 4
+        }
+      }
+
+      otelcol.exporter.otlphttp "loki" {
+        client {
+          endpoint = "http://loki.loki.svc.cluster.local:3100"
+        }
+
+        logs_endpoint = "http://loki.loki.svc.cluster.local:3100/otlp/v1/logs"
+
+        debug_metrics {
+        level = "normal"
+      }
+
+      retry_on_failure {
+          enabled          = true
+          initial_interval = "5s"
+          max_interval     = "1m"
+          max_elapsed_time = "20m"
+        }
+
+        sending_queue {
+          enabled       = true
+          queue_size    = 256
+          num_consumers = 4
+        }
+      }
+
+      otelcol.exporter.otlphttp "prometheus" {
+        client {
+          endpoint = "http://kube-prometheus-stack-prometheus.prom.svc:9090"
+        }
+
+        metrics_endpoint = "http://kube-prometheus-stack-prometheus.prom.svc:9090/api/v1/otlp/v1/metrics"
+
+        debug_metrics {
+        level = "normal"
+      }
+
+      retry_on_failure {
+          enabled          = true
+          initial_interval = "5s"
+          max_interval     = "1m"
+          max_elapsed_time = "20m"
+        }
+
+        sending_queue {
+          enabled       = true
+          queue_size    = 256
+          num_consumers = 4
+        }
+      }
+
+  clustering:
+    enabled: false
+
+  # In-memory only by design. No persistence component is enabled; see README.
+  storagePath: /tmp/alloy
+
+  enableReporting: false
+
+  extraEnv:
+    - name: GOMEMLIMIT
+      value: "450MiB"
+
+  extraPorts:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+      appProtocol: http
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+
+controller:
+  type: deployment
+  replicas: 1
+
+# The gateway performs no Kubernetes discovery; it only routes OTLP.
+rbac:
+  create: false
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+
+# CRDs (monitoring.grafana.com) are not used by this role and are already
+# owned by the existing `alloy` release in this namespace.
+crds:
+  create: false

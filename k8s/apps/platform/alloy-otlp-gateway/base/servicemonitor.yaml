@@ -1,0 +1,16 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: alloy-otlp-gateway
+  labels:
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/instance: alloy-otlp-gateway
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alloy
+      app.kubernetes.io/instance: alloy-otlp-gateway
+  endpoints:
+    - port: http-metrics
+      path: /metrics
+      interval: 60s
