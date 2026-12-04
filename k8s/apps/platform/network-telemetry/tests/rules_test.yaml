@@ -75,13 +75,13 @@ tests:
               summary: Probe target for unifi-gateway (icmp_ping) is missing.
   - interval: 1m
     input_series:
-      - series: 'up{job="prometheus-snmp-exporter",namespace="prom",device="unifi-gateway",instance="10.1.0.1"}'
+      - series: 'up{job="snmp-devices",namespace="prom",device="unifi-gateway",instance="10.1.0.1"}'
         values: '1 1 1 1 1 1'
-      - series: 'up{job="prometheus-snmp-exporter",namespace="prom",device="unifi-core-switch",instance="10.1.0.147"}'
+      - series: 'up{job="snmp-devices",namespace="prom",device="unifi-core-switch",instance="10.1.0.147"}'
         values: '1 1 1 1 1 1'
-      - series: 'sysUpTime{device="unifi-gateway",job="prometheus-snmp-exporter",namespace="prom"}'
+      - series: 'sysUpTime{device="unifi-gateway",job="snmp-devices",namespace="prom"}'
         values: '59900 59900 59900'
-      - series: 'sysUpTime{device="unifi-core-switch",job="prometheus-snmp-exporter",namespace="prom"}'
+      - series: 'sysUpTime{device="unifi-core-switch",job="snmp-devices",namespace="prom"}'
         values: '60000 60000 60000'
     alert_rule_test:
       - eval_time: 1m
@@ -91,7 +91,7 @@ tests:
               severity: info
               component: snmp-exporter
               device: unifi-gateway
-              job: prometheus-snmp-exporter
+              job: snmp-devices
               namespace: prom
             exp_annotations:
               summary: unifi-gateway reports sysUpTime below 10 minutes.
@@ -102,7 +102,50 @@ tests:
               severity: critical
               component: snmp-exporter
               device: mikrotik-storage-switch
-              job: prometheus-snmp-exporter
+              job: snmp-devices
               namespace: prom
             exp_annotations:
               summary: SNMP scrape target for mikrotik-storage-switch is missing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="prometheus-snmp-exporter",namespace="prom",instance="exporter:9116"}'
+        values: '1 1 1 1 1 1'
+      - series: 'up{job="snmp-devices",namespace="prom",device="unifi-gateway",instance="10.1.0.1"}'
+        values: '0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SnmpExporterDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SnmpDeviceUnreachable
+        exp_alerts:
+          - exp_labels:
+              job: snmp-devices
+              namespace: prom
+              device: unifi-gateway
+              instance: 10.1.0.1
+              severity: warning
+              component: snmp-exporter
+            exp_annotations:
+              summary: SNMP scrape for unifi-gateway (10.1.0.1) is failing while the exporter self-scrape is healthy.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="prometheus-snmp-exporter",namespace="prom",instance="exporter:9116"}'
+        values: '0 0 0 0 0 0'
+      - series: 'up{job="snmp-devices",namespace="prom",device="unifi-gateway",instance="10.1.0.1"}'
+        values: '0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SnmpDeviceUnreachable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SnmpExporterDown
+        exp_alerts:
+          - exp_labels:
+              job: prometheus-snmp-exporter
+              namespace: prom
+              instance: exporter:9116
+              severity: critical
+              component: snmp-exporter
+            exp_annotations:
+              summary: SNMP exporter self-scrape is failing.

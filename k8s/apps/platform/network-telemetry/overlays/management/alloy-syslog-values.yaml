@@ -43,12 +43,6 @@ alloy:
           target_label  = "host"
         }
         rule {
-          source_labels = ["host"]
-          regex         = "(?i).*(password|community|token|secret).*"
-          target_label  = "host"
-          replacement   = "[REDACTED]"
-        }
-        rule {
           source_labels = ["__syslog_connection_ip_address"]
           target_label  = "source_ip"
         }
@@ -95,6 +89,30 @@ alloy:
         rule {
           source_labels = ["__syslog_message_msg_id"]
           target_label  = "msgid"
+        }
+        rule {
+          source_labels = ["host"]
+          regex         = "(?i).*(password|passwd|community|token|secret|api[_-]?key|authorization|bearer|sk-).*"
+          target_label  = "host"
+          replacement   = "[REDACTED]"
+        }
+        rule {
+          source_labels = ["appname"]
+          regex         = "(?i).*(password|passwd|community|token|secret|api[_-]?key|authorization|bearer|sk-).*"
+          target_label  = "appname"
+          replacement   = "[REDACTED]"
+        }
+        rule {
+          source_labels = ["procid"]
+          regex         = "(?i).*(password|passwd|community|token|secret|api[_-]?key|authorization|bearer|sk-).*"
+          target_label  = "procid"
+          replacement   = "[REDACTED]"
+        }
+        rule {
+          source_labels = ["msgid"]
+          regex         = "(?i).*(password|passwd|community|token|secret|api[_-]?key|authorization|bearer|sk-).*"
+          target_label  = "msgid"
+          replacement   = "[REDACTED]"
         }
       }
 
@@ -147,14 +165,26 @@ alloy:
 
         // Device identity is assigned by the source-IP relabel mapping above,
         // never from the message hostname.
-        // Redact credential-like tokens from the complete received body.
+        // Best-effort credential redaction; quoted values retain JSON syntax.
+        // Header metadata is sanitized in relabel rules, before it is exported.
         stage.replace {
-          expression = "(?i)((?:password|community|token|secret)[=:][^[:space:],;]+)"
+          expression = "(?i)Bearer\\s+([^\\s\"\\x27,;]+)"
           replace    = "[REDACTED]"
         }
         stage.replace {
-          source     = "host"
-          expression = "(?i)((?:password|community|token|secret)[=:][^[:space:],;]+)"
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)\"?\\s*[:=]\\s*\"((?:\\\\.|[^\"\\\\])*)\""
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)'?\\s*[:=]\\s*'([^']*)'"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)[\"\\x27]?\\s*[:=]\\s*([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(sk-[A-Za-z0-9_-]+)"
           replace    = "[REDACTED]"
         }
 

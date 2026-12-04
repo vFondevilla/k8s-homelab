@@ -21,6 +21,12 @@ echo "PASS: both overlays render"
 
 python3 "$here/check_rendered.py" "$work/nt.yaml" "$work/snmp.yaml"
 
+if [[ -n "${PROMETHEUS_BIN:-}" ]]; then
+  python3 "$here/snmp_series_runtime.py" "$work/snmp.yaml"
+else
+  echo "SKIP: set PROMETHEUS_BIN to test device up/scrape identity on real Prometheus"
+fi
+
 if command -v promtool >/dev/null; then
   python3 - "$work/nt.yaml" "$work/rule.yaml" <<'PY'
 import sys, yaml

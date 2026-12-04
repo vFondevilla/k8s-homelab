@@ -89,9 +89,9 @@ spec:
             summary: SNMP exporter self-scrape target is missing.
         - alert: SnmpTargetMissing
           expr: >
-            absent(up{job="prometheus-snmp-exporter",namespace="prom",device="unifi-gateway"})
-            or absent(up{job="prometheus-snmp-exporter",namespace="prom",device="unifi-core-switch"})
-            or absent(up{job="prometheus-snmp-exporter",namespace="prom",device="mikrotik-storage-switch"})
+            absent(up{job="snmp-devices",namespace="prom",device="unifi-gateway"})
+            or absent(up{job="snmp-devices",namespace="prom",device="unifi-core-switch"})
+            or absent(up{job="snmp-devices",namespace="prom",device="mikrotik-storage-switch"})
           for: 5m
           labels:
             severity: critical
@@ -99,7 +99,10 @@ spec:
           annotations:
             summary: SNMP scrape target for {{ $labels.device }} is missing.
         - alert: SnmpDeviceUnreachable
-          expr: up{job=~".*snmp.*",namespace="prom",device!=""} == 0
+          expr: >
+            (up{job="snmp-devices",namespace="prom",device!=""} == 0)
+            and on(namespace)
+            (max by(namespace) (up{job="prometheus-snmp-exporter",namespace="prom"}) == 1)
           for: 5m
           labels:
             severity: warning

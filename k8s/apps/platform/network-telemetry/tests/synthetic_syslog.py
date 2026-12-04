@@ -26,6 +26,12 @@ def run(*args):
     subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 def loki_request(port, path, query=None):
     url = f"http://127.0.0.1:{port}{path}"
     if query is not None:
@@ -75,10 +81,10 @@ def make_certs(path):
 
 def main():
     root = Path("/tmp") / f"vfo72-syslog-{os.getpid()}"
-    root.mkdir()
+    root.mkdir(mode=0o700)
     certs = root / "certs"
     make_certs(certs)
-    loki_port, alloy_http = 13100, 12346
+    loki_port, alloy_http, tcp_port, tls_port = [free_port() for _ in range(4)]
     loki_dir = root / "loki"
     loki_dir.mkdir()
     loki_cfg = root / "loki.yaml"
@@ -88,7 +94,9 @@ server:
   http_listen_address: 127.0.0.1
   http_listen_port: {loki_port}
   grpc_listen_port: 0
+  grpc_listen_address: 127.0.0.1
 common:
+  instance_addr: 127.0.0.1
   path_prefix: {loki_dir}
   replication_factor: 1
   ring:
@@ -126,8 +134,8 @@ limits_config:
 
         cfg = (OVERLAY / "alloy-syslog-values.yaml").read_text().split("content: |\n", 1)[1]
         river = "\n".join(line[6:] if line.startswith("      ") else line for line in cfg.splitlines())
-        river = river.replace("0.0.0.0:60514", "127.0.0.1:16514")
-        river = river.replace("0.0.0.0:60614", "127.0.0.1:16614")
+        river = river.replace("0.0.0.0:60514", f"127.0.0.1:{tcp_port}")
+        river = river.replace("0.0.0.0:60614", f"127.0.0.1:{tls_port}")
         river = river.replace(r"10\\.1\\.0\\.1", r"127\\.0\\.0\\.1")
         river = river.replace("/etc/syslog-tls/tls.crt", str(certs / "server.crt"))
         river = river.replace("/etc/syslog-tls/tls.key", str(certs / "server.key"))
@@ -151,27 +159,30 @@ limits_config:
             raise RuntimeError("pinned Alloy did not start: " + alloy_log.read_text()[-3000:])
 
         # Trusted TCP source with deliberately misleading hostname and real dummy secrets.
-        send_tcp(16514, b"<34>Dec  4 01:00:00 forged-known-host app: password=bodysecret token=tokensecret")
+        send_tcp(tcp_port, b"<34>Dec  4 01:00:00 forged-known-host app: password=bodysecret token=tokensecret")
         # TLS is tested end to end; RFC5424 event time is preserved.
         event_time = datetime.now(timezone.utc) - timedelta(minutes=2)
         event_text = event_time.isoformat(timespec="microseconds").replace("+00:00", "Z")
         try:
-            send_tcp(16614, f"<13>1 {event_text} tls-gateway app 12 test - token=communitysecret".encode(),
+            send_tcp(tls_port, f"<13>1 {event_text} tls-gateway app 12 test - token=communitysecret".encode(),
                      tls=True, certs=certs)
         except Exception:
             print(alloy_log.read_text()[-5000:])
             raise
         # A wrong TCP source cannot impersonate an enumerated hostname.
-        send_tcp(16514, b"<11>Dec  4 01:00:01 USW-Pro-Max-48 app: community=wrongsource-secret",
+        send_tcp(tcp_port, b"<11>Dec  4 01:00:01 USW-Pro-Max-48 app: community=wrongsource-secret",
                  source="127.0.0.2")
         # Credential-like hostname tests metadata redaction.
-        send_tcp(16514, b"<11>Dec  4 01:00:02 password=hostsecret app: harmless message", source="127.0.0.2")
+        send_tcp(tcp_port, b"<11>Dec  4 01:00:02 password=hostsecret app: harmless message", source="127.0.0.2")
+        secret_json = '{"password":"tiny","api_key":"two words","authorization":"Bearer abc"}'
+        send_tcp(tls_port, f"<13>1 {event_text} metadata-test token=appsecret secret=pidsecret password=idsecret - {secret_json}".encode(),
+                 tls=True, certs=certs)
 
         result = []
         for _ in range(60):
             try:
                 result = query_loki(loki_port, '{service="syslog"}')
-                if sum(len(stream["values"]) for stream in result) >= 4:
+                if sum(len(stream["values"]) for stream in result) >= 5:
                     break
             except Exception:
                 pass
@@ -182,12 +193,17 @@ limits_config:
             for value in stream.get("values", []):
                 entries.append((stream.get("stream", {}), value))
         checks = []
-        checks.append(("four TCP/TLS syslog events accepted by real Loki", len(entries) >= 4))
+        checks.append(("five TCP/TLS syslog events accepted by real Loki", len(entries) == 5))
         all_json = json.dumps(result)
         checks.append(("synthetic secrets absent from Loki lines and metadata",
                        not any(secret in all_json for secret in
                                ("bodysecret", "tokensecret", "communitysecret",
-                                "wrongsource-secret", "hostsecret"))))
+                                "wrongsource-secret", "hostsecret", "tiny", "two words",
+                                "abc", "appsecret", "pidsecret", "idsecret"))))
+        sanitized_json = [value[1] for _, value in entries if value[1].startswith('{"password"')]
+        checks.append(("credential redaction retains valid JSON for log parsing",
+                       len(sanitized_json) == 1 and
+                       set(json.loads(sanitized_json[0]).values()) == {"[REDACTED]"}))
         serialized = json.dumps(result)
         checks.append(("device and severity retained as structured metadata",
                        "syslog_device" in serialized and "syslog_severity" in serialized))

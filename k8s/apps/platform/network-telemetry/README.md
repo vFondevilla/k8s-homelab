@@ -9,7 +9,7 @@ Unpoller remains the only owner of UniFi controller API polls.
 
 | Component | Owner and behavior |
 | --- | --- |
-| SNMP | `prometheus-snmp-exporter` chart 6.0.0 / exporter v0.27.0, one SNMP poll owner per device, 60s interval / 15s timeout. ExternalSecret provides a JSON/YAML encoded community and a separately gated authPriv profile. |
+| SNMP | `prometheus-snmp-exporter` chart 6.0.0 / exporter v0.27.0, one SNMP poll owner per device, 60s interval / 15s timeout. ExternalSecret provides a JSON/YAML encoded community and an optional separately composed authPriv profile. |
 | Syslog | Alloy chart 0.12.0 / Alloy v1.7.0. TCP RFC3164 on LAN port 514 and TLS RFC5424 on 6514. True TCP peer IP maps to a bounded device enum; declared hostname never establishes identity. |
 | Probes | Blackbox chart 12.0.0 / exporter v0.29.1 from the management cluster network. ICMP, TCP, direct HTTP health endpoints and in-cluster DNS. |
 | Rules | PrometheusRule monitors blackbox, Alloy and SNMP exporter self-scrapes separately from target failures, and detects each expected probe series disappearing. |
@@ -34,9 +34,10 @@ Measured observations were read-only probes from the management LAN on
 | Grafana, LiteLLM, Argo CD | private FQDNs in probe resources | Direct endpoint behavior must be confirmed at activation. | HTTP 2xx, login body rejection and DNS A-answer probes from the cluster. |
 
 **Measured v3 agent discovery is not authenticated SNMPv3 authPriv proof.**
-No authenticated v3 scrape is claimed. The staged profile uses SHA/AES authPriv
-fields but stays unselected by all ServiceMonitors until each device is tested
-with approved credentials. The v2c profile is an explicit fallback and remains
+No authenticated v3 scrape is claimed. The optional composer adds explicit version-3 SHA/AES authPriv fields only
+when requested, and leaves all ServiceMonitors unchanged. The regular overlay
+requires no v3 item. Each device must be tested with approved credentials
+before selecting the profile. The v2c profile is an explicit fallback and remains
 gated on rotating the well-known community and storing it in 1Password. No
 community or authPriv credential is committed here.
 
@@ -59,8 +60,11 @@ community or authPriv credential is committed here.
   UDP, add that specific sender's `/32` and document the limitation before
   enabling it. UDP source IP and declared hostname can be spoofed, and delivery
   is unacknowledged; hostname-based trust must never be used for UDP.
-- Credential-like tokens in the message body and declared hostname metadata
-  are redacted. Device, severity, hostname, source IP and per-message fields
+- Common credential assignments, quoted values and bearer tokens in message
+  bodies are redacted, including short values; quoted JSON remains parseable.
+  Credential-shaped hostname/appname/procid/msgid metadata is replaced as a
+  whole. This is best-effort pattern matching, not protection for arbitrary
+  secrets in free text; devices must not intentionally log secret material. Device, severity, hostname, source IP and per-message fields
   are Loki structured metadata, not indexed stream labels. Indexed labels stay
   within the existing native contract: `service`, `cluster`, and
   `environment` (Loki may add bounded built-in labels such as `service_name`
@@ -73,7 +77,7 @@ community or authPriv credential is committed here.
   1-second batch wait, 10-second remote timeout and five bounded retries.
   There is no durable local queue, so Loki outages can lose logs after retry
   exhaustion. The Alloy `/metrics` ServiceMonitor and self-scrape alerts expose
-  collector health.
+  collector health. The policy explicitly permits Prometheus on TCP/12345.
 
 RFC5424 event timestamps are retained. Alloy v1.7's RFC3164 parser cannot
 reliably infer the year; RFC3164 entries use collector receive time. Device NTP
@@ -91,6 +95,7 @@ ALLOY_BIN=/path/to/alloy-v1.7.0 \
 LOKI_BIN=/path/to/loki-v3.6.7 \
 BLACKBOX_BIN=/path/to/blackbox_exporter-v0.29.1 \
 SNMP_EXPORTER_BIN=/path/to/snmp_exporter-v0.27.0 \
+PROMETHEUS_BIN=/path/to/prometheus-v3.1.0 \
   k8s/apps/platform/network-telemetry/tests/run.sh
 ```
 
@@ -104,11 +109,17 @@ Runtime coverage includes:
   impersonation from the wrong peer, unknown-source collapse, body and hostname
   secret redaction, indexed-label cardinality, structured metadata queries and
   RFC5424 timestamps.
-- SNMP exporter v0.27.0 loading the ESO-rendered configuration with quoted and
-  backslash community characters. CR/LF community input is rejected. This
-  validates exporter parsing, not authenticated v3 against a device.
+- Real Go-template/Sprig evaluation via Helm and SNMP exporter v0.27.0 loading
+  the resulting configuration with quoted/backslash credentials. CR/LF input
+  is rejected by the template itself. The base config succeeds without any v3
+  fields; optional authPriv composition is tested separately. Live ESO and
+  authenticated v3 against a device remain unverified.
+- Prometheus 3.1.0 against a loopback exporter fixture proves three independent
+  device `up`/`scrape_*` identities plus exporter self-health. Target relabels,
+  rather than metric-only relabels, establish those identities.
 - `promtool test rules` exercises collector self-scrape failure, target
-  failure, one missing expected probe target and the sysUpTime threshold.
+  failure, one missing expected probe target, the sysUpTime threshold, and
+  SNMP target failures separated from (and suppressed during) exporter failure.
   ServiceMonitor job labels are checked against the actual pinned chart render.
 
 Live SNMP observations recorded above came from read-only evidence during the

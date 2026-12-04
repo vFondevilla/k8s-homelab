@@ -36,9 +36,13 @@ for sm in sms:
     check(f"snmp {sm['metadata']['name']}: secret-backed auth",
           ep["params"].get("auth") == ["lab-v2c"])
     check(f"snmp {sm['metadata']['name']}: device label",
-          any(m.get("targetLabel") == "device" for m in ep.get("metricRelabelings", [])))
+          any(m.get("targetLabel") == "device" for m in ep.get("relabelings", [])))
     check(f"snmp {sm['metadata']['name']}: actual job label matches alert selector",
           sm["spec"].get("jobLabel") == "prometheus-snmp-exporter")
+    labels = {r["targetLabel"]: r["replacement"] for r in ep.get("relabelings", [])}
+    check(f"snmp {sm['metadata']['name']}: health-series identity",
+          labels.get("job") == "snmp-devices" and labels.get("device")
+          and labels.get("instance") == ep["params"]["target"][0])
 
 esm = next(d for d in snmp if d["kind"] == "ExternalSecret")
 tpl = esm["spec"]["target"]["template"]["data"]["snmp.yml"]
@@ -46,9 +50,9 @@ comm_lines = [l for l in tpl.splitlines() if "community:" in l]
 check("snmp: v2c community JSON/YAML encoded",
       len(comm_lines) == 1 and "{{ .community | toJson }}" in comm_lines[0]
       and "regexMatch" in tpl and "SNMP community must not contain CR or LF" in tpl)
-check("snmp: gated v3 authPriv template present",
-      all(f"{{{{ .{k} | toJson }}}}" in tpl for k in
-          ("v3_username", "v3_auth_password", "v3_priv_password")))
+check("snmp: fallback has no dependency on unverified v3 credentials",
+      set(d["secretKey"] for d in esm["spec"]["data"]) == {"community"}
+      and "v3_" not in tpl)
 def encode_community(value):
     if "\n" in value or "\r" in value:
         raise ValueError("community must not contain CR/LF")
@@ -75,10 +79,6 @@ snmpyml = yaml.safe_load(parseable_tpl)
 check("snmp: snmp.yml parses with both modules",
       set(snmpyml["modules"]) == {"if_mib", "mikrotik-switch"})
 check("snmp: explicit v2c fallback", snmpyml["auths"]["lab-v2c"]["version"] == 2)
-check("snmp: v3 authPriv profile is staged but unused",
-      snmpyml["auths"]["lab-v3-authpriv"]["security_level"] == "authPriv"
-      and all(ep["params"].get("auth") == ["lab-v2c"] for sm in sms
-              for ep in sm["spec"]["endpoints"]))
 check("snmp: sysUpTime defined once per module",
       all(sum(m.get("name") == "sysUpTime" for m in cfg["metrics"]) == 1
           for cfg in snmpyml["modules"].values()))
@@ -105,9 +105,7 @@ check("snmp: reloader annotation present",
           "secret.reloader.stakater.com/reload") == "snmp-exporter-config")
 raw = open(sys.argv[2]).read()
 check("snmp: no plaintext credential fields in render",
-      "{{ .v3_auth_password | toJson }}" in raw
-      and "{{ .v3_priv_password | toJson }}" in raw
-      and "community: \"public\"" not in raw)
+      "{{ .community | toJson }}" in raw and 'community: "public"' not in raw)
 
 # --- network-telemetry overlay --------------------------------------------
 cm_alloy = next(d for d in nt if d["kind"] == "ConfigMap" and "alloy" in d["metadata"]["name"])
@@ -174,14 +172,25 @@ for sm in [d for d in nt if d["kind"] == "ServiceMonitor"]:
 pol = [d for d in nt if d["kind"] == "CiliumNetworkPolicy"]
 sys_pol = next(p for p in pol if p["metadata"]["name"] == "syslog-collector")
 cidrs = [r["cidr"] for i in sys_pol["spec"]["ingress"] for r in i.get("fromCIDRSet", [])]
+check("syslog: Prometheus can scrape collector health through policy",
+      any(i.get("fromEndpoints") == [{"matchLabels": {
+          "io.kubernetes.pod.namespace": "prom", "app.kubernetes.io/name": "prometheus"}}]
+          and i.get("toPorts") == [{"ports": [{"port": "12345", "protocol": "TCP"}]}]
+          for i in sys_pol["spec"]["ingress"]))
 check("syslog: actual enumerated /32 source allowlist",
       set(cidrs) == {"10.1.0.1/32", "10.1.0.147/32", "10.1.0.254/32"})
 check("syslog: egress restricted to Loki and DNS",
       any("loki" in str(e) for e in sys_pol["spec"]["egress"]))
 check("netpol: default-deny staged for the namespace",
-      any(p["metadata"]["name"] == "default-deny-network-telemetry" for p in pol))
+      any(p["kind"] == "NetworkPolicy" and
+          p["metadata"]["name"] == "default-deny-network-telemetry" and
+          p["spec"].get("podSelector") == {} and
+          set(p["spec"].get("policyTypes", [])) == {"Ingress", "Egress"} and
+          not p["spec"].get("ingress") and not p["spec"].get("egress") for p in nt))
 
 svc = next(d for d in nt if d["kind"] == "Service" and d["metadata"]["name"] == "syslog-lan")
+check("syslog: IP pool retains cluster scope after namespace transformation",
+      all("namespace" not in d["metadata"] for d in nt if d["kind"] == "CiliumLoadBalancerIPPool"))
 check("syslog: LAN LB preserves source address",
       svc["spec"].get("externalTrafficPolicy") == "Local")
 check("syslog: standard ports mapped to unprivileged listeners",

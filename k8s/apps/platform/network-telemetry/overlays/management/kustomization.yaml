@@ -12,6 +12,7 @@ resources:
   - syslog-tls-secret.yaml
 transformers:
   - loki-networkpolicy-namespace-transformer.yaml
+  - pool-scope-transformer.yaml
 helmCharts:
   - name: alloy
     repo: https://grafana.github.io/helm-charts
