@@ -1,0 +1,43 @@
+// GATED: do not merge into ../node-collector/values.yaml until the gates in
+// README.md (path existence, read permission for uid 65534, rotation
+// behavior, PodSecurity acceptance of the /var/log mount) are measured on the
+// live Talos nodes. Pod logs and Kubernetes events do not cover these node
+// service streams.
+
+loki.source.file "talos_syslog" {
+  targets = [
+    {
+      __path__ = "/var/log/messages",
+      job      = "talos-syslog",
+    },
+    {
+      __path__ = "/var/log/kmsg.log",
+      job      = "talos-kmsg",
+    },
+  ]
+
+  forward_to = [loki.process.talos_syslog.receiver]
+
+  file_watch {
+    min_poll_frequency = "250ms"
+    max_poll_frequency = "1s"
+  }
+}
+
+loki.process "talos_syslog" {
+  forward_to = [loki.write.loki.receiver]
+
+  // Plain text: no CRI envelope. Keep the line as-is; drop the path label.
+  stage.label_drop {
+    values = ["filename"]
+  }
+}
+
+// Required host mount (add to the node-collector values when enabled):
+//   controller.volumes.extra:
+//     - name: host-etc-log
+//       hostPath: { path: /var/log, type: Directory }
+//   alloy.mounts.extra:
+//     - name: host-etc-log
+//       mountPath: /var/log
+//       readOnly: true

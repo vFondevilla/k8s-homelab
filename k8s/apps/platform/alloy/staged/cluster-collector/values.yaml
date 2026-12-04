@@ -1,0 +1,109 @@
+# Staged VFO-69 cluster-wide events collector. Source-only; not registered
+# with Argo. Single replica so Kubernetes events have exactly one owner.
+alloy:
+  configMap:
+    create: true
+    content: |
+      // alloy-events: the single cluster collector for Kubernetes events in
+      // the management cluster (VFO-69). It watches the Events API once for
+      // the whole cluster; node DaemonSets must not collect events.
+      //
+      // Singleton: one replica with a Recreate strategy so a rollout never
+      // runs two watchers at once. Event positions live in the pod's
+      // ephemeral storage path; after a restart the watcher re-reads events
+      // still available in the API (bounded by the cluster event TTL,
+      // default 1h), so a restart can duplicate at most that window. No
+      // delivery WAL is claimed.
+      //
+      // Talos node service logs are NOT covered by Kubernetes events or pod
+      // logs; they are a separate gated stage (see ../talos-syslog/).
+
+      loki.source.kubernetes_events "events" {
+        job_name   = "kubernetes-events"
+        log_format = "logfmt"
+        forward_to = [loki.process.events.receiver]
+      }
+
+      loki.process "events" {
+        forward_to = [loki.write.loki.receiver]
+
+        // The component ID label is noise; namespace and job carry the
+        // useful dimensions and the event payload is the logfmt line.
+        stage.label_drop {
+          values = ["instance"]
+        }
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url            = "http://loki.loki.svc.cluster.local:3100/loki/api/v1/push"
+          batch_size     = "1MiB"
+          batch_wait     = "1s"
+          remote_timeout = "10s"
+
+          min_backoff_period  = "500ms"
+          max_backoff_period  = "5m"
+          max_backoff_retries = 10
+        }
+
+        external_labels = {
+          "cluster" = "management",
+        }
+      }
+
+  # Ephemeral positions (see header): an emptyDir keeps the read-only root
+  # filesystem writable at the storage path without claiming durability.
+  storagePath: /var/lib/alloy/data
+
+  mounts:
+    extra:
+      - name: alloy-data
+        mountPath: /var/lib/alloy/data
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+
+  resources:
+    requests:
+      cpu: 25m
+      memory: 96Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
+controller:
+  type: deployment
+  replicas: 1
+
+  # Never overlap old and new pods: two watchers would duplicate events.
+  updateStrategy:
+    type: Recreate
+
+  volumes:
+    extra:
+      - name: alloy-data
+        emptyDir: {}
+
+rbac:
+  create: true
+  # Cluster-scoped watch of all namespaces is required to list every Event.
+  # Read-only, events only.
+  rules:
+    - apiGroups: [""]
+      resources: ["events"]
+      verbs: ["get", "list", "watch"]
+
+service:
+  enabled: true
+
+serviceMonitor:
+  enabled: true

@@ -41,3 +41,10 @@ kustomize build --enable-helm k8s/apps/platform/alloy/overlays/management
 Preserve the `in-cluster-alloy` Application name during a source-path migration.
 
 Preserve the DaemonSet and pod identities when the rendered resources do not change.
+
+## Staged VFO-69 composition
+
+`staged/` holds the source-only node-scoped log collector, the events
+singleton, canary/cutover artifacts, and their validation harness. It does
+not change the active release described above and is not registered with
+Argo; see `staged/README.md` and `staged/MIGRATION.md`.

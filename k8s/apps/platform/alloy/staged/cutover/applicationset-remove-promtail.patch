@@ -1,0 +1,11 @@
+diff --git a/k8s/argocd/applicationsets/management/apps-control-plane.yaml b/k8s/argocd/applicationsets/management/apps-control-plane.yaml
+--- a/k8s/argocd/applicationsets/management/apps-control-plane.yaml
++++ b/k8s/argocd/applicationsets/management/apps-control-plane.yaml
+@@ -37,7 +37,6 @@
+                 - path: k8s/apps/workloads/mosquitto/overlays/management
+                 - path: k8s/apps/platform/nfs-subdir/overlays/management
+                 - path: k8s/apps/workloads/zigbee2mqtt/overlays/management
+-                - path: k8s/apps/platform/promtail/overlays/management
+                 - path: k8s/apps/platform/tinkerbell/overlays/management
+                 - path: k8s/apps/platform/argocd/overlays/management
+                 - path: k8s/apps/platform/kamaji/overlays/management
