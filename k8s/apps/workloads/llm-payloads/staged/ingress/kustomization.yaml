@@ -1,0 +1,6 @@
+# Selected access paths; intentionally absent from the management overlay.
+# See README.md for the required DNS/TLS, policy and access evidence.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - lan-and-tailscale.yaml

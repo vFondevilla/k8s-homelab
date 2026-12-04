@@ -11,9 +11,10 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # Both external ingress alternatives remain gated. The known operator
-    # identity is allowed only for the reader's named Tailscale Ingress;
-    # do not substitute a namespace-wide tailscale allowance.
+    # LAN + Tailscale access is selected; activation remains gated. The
+    # Cilium source allowance requires live identity verification. This
+    # known operator identity is only for the reader's named Tailscale
+    # Ingress; do not substitute a namespace-wide tailscale allowance.
     - from:
         - namespaceSelector:
             matchLabels:

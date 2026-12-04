@@ -1,38 +1,53 @@
-# Reader exposure — EXPLICIT GATE, nothing here is applied
+# Reader access: LAN and Tailscale
 
-The reader workload is finished and tested, but the **ingress exposure path is
-not selected**. A user clarification is pending on whether the authenticated
-payload reader must be reachable from LAN + Tailscale (like Grafana) or from
-Tailscale only. Do not apply either option until the parent records the
-answer.
+The user selected authenticated HTTPS on **both LAN and Tailscale** on
+2026-12-04, matching Grafana. LAN access must work without a Tailscale client;
+authorized tailnet clients must also be able to retrieve payloads. The access
+decision is resolved. Live network verification and activation remain open.
 
-Common to both options:
+`kustomization.yaml` selects `lan-and-tailscale.yaml`, containing the Cilium
+LAN Ingress and the Tailscale Ingress. This staged composition is not included
+in the reader's management overlay or registered with Argo.
 
-- The reader enforces its own bearer/session auth; the ingress adds no secret.
-- HTTPS with a valid certificate on every path.
-- No public/WAN exposure. No Garage port (3900/3901/3903) is ever routed.
-- Grafana trace-to-logs payload links point at `https://<reader-host>/payloads/${payload_ref}`
-  after a one-time in-browser reader sign-in (`/login`).
-- The reader NetworkPolicy admits the Prometheus scraper, same-namespace
-  health/maintenance traffic, and only the verified Tailscale Operator pod
-  labels for this named Ingress. The LAN/Cilium source identity is unresolved;
-  do not apply the LAN option until VFO-63's live identity check supplies it.
+## Authentication and links
 
-## Option A — LAN + Tailscale (`lan-and-tailscale.yaml`)
+- The reader enforces bearer/session authentication on both paths. A private
+  network or a Grafana login does not bypass reader authentication.
+- Every browser path uses HTTPS with a valid certificate. Reader sign-in is
+  `/login`; payload links carry only `/payloads/<opaque-ref>`, never a token,
+  signed URL or payload body. Separate hostnames require separate sign-ins.
+- No public/WAN exposure is allowed. Garage S3/admin/RPC ports are not routed
+  through these Ingresses.
+- Grafana opens the link in the user's browser. Select a canonical reader
+  hostname that resolves and routes privately from **both** LAN and Tailscale.
+  The staged LAN candidate is `llm-payloads.apps.fondevilla.io`; its DNS and
+  certificate have not been verified. If tailnet users reach it through a LAN
+  subnet route, verify private DNS and authorized subnet routing. Do not add a
+  public fallback. PR61 keeps its hostname placeholder until this is proven.
 
-Matches the Grafana access requirement (LAN without a Tailscale client +
-authorized tailnet clients). The proposed LAN hostname and certificate still
-need review, the reader NetworkPolicy does not yet admit a guessed Cilium
-identity, and the same WAN-reachability probe acceptance as Grafana is
-required (VFO-63 RUNBOOK).
+The pinned Tailscale Operator 1.102.2 derives the independent HTTPS endpoint
+from namespace and Ingress name when `spec.tls.hosts` is omitted:
+`llm-payloads-llm-payload-reader-tailscale-ingress.<tailnet>.ts.net`.
+Record the actual status hostname and certificate; do not invent a tailnet
+suffix or TLS Secret. Tailnet tag ownership and ACLs remain activation gates.
 
-## Option B — Tailscale only (`tailscale-only.yaml`)
+## Required activation evidence
 
-Tailnet-only via the existing Tailscale Operator ingress class. Operator
-1.102.2 derives the HTTPS hostname from namespace and Ingress name when no
-`spec.tls.hosts` is set; no TLS Secret is guessed. LAN users need a Tailscale
-client, which the Grafana precedent does **not** require — hence the open
-question. Tailnet tag ownership and ACL remain activation gates.
-
-Selection owner: parent thread / user decision on VFO-73. After selection,
-the chosen file moves into `overlays/management/` in a reviewed change.
+1. Verify the canonical hostname, private DNS/routing and trusted certificate
+   from a LAN browser without Tailscale and a remote authorized tailnet client.
+   Verify the independent Tailscale endpoint as well.
+2. Verify Cilium's actual ingress source identity and add the narrow reader
+   policy allowance in the reviewed activation composition. The base policy
+   currently admits the named Tailscale proxy, Prometheus and local maintenance;
+   it does **not** yet admit an unverified Cilium identity. Rendering both
+   Ingresses does not prove that the LAN path can reach the reader.
+3. Compose the selected Ingresses and verified policy with the management
+   overlay only after the remaining VFO-73/VFO-63 gates pass. Confirm the
+   Tailscale proxy labels, ACLs and LAN load-balancer scope.
+4. On both networks, prove reader authentication: unauthenticated payload
+   requests are denied, signed-in reads succeed, expired objects return 410,
+   and cookies remain Secure. Follow the actual Grafana payload link in both
+   contexts, including reader sign-in. Record the canonical hostname for PR61.
+5. From an unauthorized tailnet client and a public-internet vantage point,
+   prove access is denied. No ingress, DNS, policy, credential or Tailnet live
+   changes are performed by this source-only draft.

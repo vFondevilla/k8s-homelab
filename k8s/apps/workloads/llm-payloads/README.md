@@ -17,7 +17,7 @@ and [VFO-15 LLM tracing](https://linear.app/vfondevilla/issue/VFO-15/opentelemet
 base/                        reader workload (namespace, ESO, Deployment, Service, NetworkPolicy)
 overlays/management/         management role — NOT registered in the ApplicationSet
 staged/litellm-integration/  writer callback adapter + namespace-local writer Secret + patches
-staged/ingress/              reader exposure options — EXPLICIT GATE, none applied
+staged/ingress/              selected LAN + Tailscale ingress — staged, not applied
 examples/                    VFO-74 tool-runner capture contract
 tests/                       offline contract tests + disposable Garage v2.6.0 integration
 ```
@@ -320,14 +320,16 @@ the replacement draft; hosted checks must also pass on any subsequent push.
   bucket and the three key identities exist.
 - G2: 1Password items above exist; namespace-local ExternalSecrets report
   `Ready` in `litellm` and `llm-payloads`.
-- G3 (**open user question**): reader exposure path selected — LAN +
-  Tailscale (Grafana parity) or Tailscale only. `staged/ingress/` documents
-  both; neither is applied. No public reader on any path.
+- G3 (**access decision resolved 2026-12-04; live checks open**): authenticated
+  HTTPS on **both LAN and Tailscale**, matching Grafana. `staged/ingress/`
+  selects both paths. Verify DNS, certificates, Cilium source identity,
+  tailnet ACLs and WAN denial before composition. The canonical Grafana
+  payload link must work from both networks; no public reader on any path.
 - G4: apply `overlays/management` (register in the ApplicationSet in a
   reviewed change), verify reader `/healthz`, `/metrics`, a real 200/401/410
   probe with a disposable object, Prometheus scraping, and NetworkPolicy
-  denials. Verify the LAN Cilium source identity before adding or selecting
-  the LAN option; that source identity is not guessed here.
+  denials. Add the selected ingress only after verifying and composing the
+  LAN Cilium source allowance; that source identity is not guessed here.
 - G5: merge the staged LiteLLM integration (callback ConfigMap + deployment
   patch + `litellm_settings.callbacks` snippet), restart LiteLLM via reloader,
   then repeat the already-proven local sync/async/stream/failure contract in

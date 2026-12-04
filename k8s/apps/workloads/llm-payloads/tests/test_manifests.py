@@ -88,11 +88,21 @@ class ManifestTests(unittest.TestCase):
                 "kubernetes.io/metadata.name"] == "prom")
             self.assertEqual(prom["podSelector"]["matchLabels"]["app.kubernetes.io/name"], "prometheus")
 
-    def test_staged_ingress_files_are_yaml_but_unregistered(self):
+    def test_selected_lan_and_tailscale_ingresses_remain_unregistered(self):
         staged = COMPONENT / "staged" / "ingress"
-        for name in ("lan-and-tailscale.yaml", "tailscale-only.yaml"):
-            docs = list(yaml.safe_load_all((staged / name).read_text()))
-            self.assertTrue(docs)
+        selected = yaml.safe_load((staged / "kustomization.yaml").read_text())
+        self.assertEqual(selected["resources"], ["lan-and-tailscale.yaml"])
+        docs = list(yaml.safe_load_all((staged / selected["resources"][0]).read_text()))
+        self.assertEqual(len(docs), 2)
+        self.assertEqual({doc["spec"]["ingressClassName"] for doc in docs},
+                         {"cilium", "tailscale"})
+        self.assertFalse((staged / "tailscale-only.yaml").exists())
+        for doc in docs:
+            self.assertEqual(doc["kind"], "Ingress")
+            for rule in doc["spec"]["rules"]:
+                for path in rule["http"]["paths"]:
+                    self.assertEqual(path["backend"]["service"]["name"],
+                                     "llm-payload-reader")
         base_kustomization = (COMPONENT / "base" / "kustomization.yaml").read_text()
         self.assertNotIn("ingress", base_kustomization)
         overlay = (COMPONENT / "overlays" / "management" / "kustomization.yaml").read_text()

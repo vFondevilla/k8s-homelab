@@ -1,4 +1,5 @@
-# GATED — keep unregistered until the user chooses the reader access mode.
+# SELECTED 2026-12-04: authenticated HTTPS on LAN AND Tailscale, like Grafana.
+# Keep unregistered until DNS/TLS, Cilium policy and private-access checks pass.
 # The Tailscale Ingress follows the verified 1.102.2 namespace-derived TLS
 # hostname; its tag ownership and ACL still require the tailnet access gate.
 apiVersion: networking.k8s.io/v1
