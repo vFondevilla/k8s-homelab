@@ -10,4 +10,19 @@
 
 ## Rejected and superseded source
 
-PR68 is the tenant/VPS replacement for rejected PR62. PR67 is the alerting replacement for PR64; PR63 was previously superseded by PR64. PR38 Garage failed parent render/API review; PR41 is the reviewed replacement source. PR40/48 remain open drafts, not deployments. Verify current issue/PR state before acting because this index is a dated snapshot.
+On 2026-12-04 the superseded drafts were closed with links to their replacements. Their branch history is preserved; closing them did not merge or deploy anything.
+
+| Closed draft | Current replacement |
+|---|---|
+| PR36 | PR39 — access and secrets |
+| PR38 | PR41 — Garage |
+| PR40 | PR43 — Prometheus |
+| PR48 | PR49 — payload capture/reader |
+| PR50 | PR54 — network telemetry |
+| PR51 | PR52 — gateway |
+| PR53 | PR56 — instrumentation |
+| PR55 | PR57 — management collectors |
+| PR62 | PR68 — tenant/VPS collectors |
+| PR64 | PR67 — alerting |
+
+PR63 was previously superseded by PR64. The 17 current component PRs still need combined configuration review and rollout validation; individual fixture results do not prove the integrated deployment. PR56/57 also retain unresolved external GitGuardian failures. Verify current issue/PR state before acting because this index is a dated snapshot.
