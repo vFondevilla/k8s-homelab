@@ -27,6 +27,7 @@ spec:
                 # Keep each path explicit. This prevents a staged overlay from
                 # entering the management cluster by directory convention.
                 - path: k8s/apps/platform/alloy/overlays/management
+                - path: k8s/apps/platform/observability-preflight/overlays/management
                 - path: k8s/apps/workloads/hwpo-flex/overlays/management
                 - path: k8s/apps/platform/external-dns/overlays/management
                 - path: k8s/apps/workloads/home-assistant/overlays/management
