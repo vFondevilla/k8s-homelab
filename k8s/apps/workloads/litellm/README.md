@@ -27,6 +27,13 @@ Keep the LiteLLM Deployment at one replica. LiteLLM uses one process-wide
 ChatGPT token directory and auth file, so this configuration supports one
 ChatGPT subscription account.
 
+The overlay sets `strategy: Recreate` because the OAuth PVC is ReadWriteOnce
+on `truenas-iscsi`. The default rolling update starts the replacement before
+stopping the current pod. If the replacement lands on another node, it cannot
+attach the disk and stays in `ContainerCreating` while the old pod keeps
+running. Recreate releases the volume first. Each config or image rollout is
+a short outage.
+
 ## 1Password prerequisites
 
 Create these items before the first Argo CD sync:
@@ -80,8 +87,9 @@ does not install the CRD. Prometheus Operator must be able to read the
 ServiceMonitor and its referenced Secret in `litellm`.
 
 LiteLLM mounts its config using `subPath`. The existing Stakater reloader
-annotation triggers a rollout on ConfigMap changes; check that a new pod
-actually starts. Keep one replica for the OAuth PVC/account. v1.96.2 defaults
+annotation triggers a rollout on ConfigMap changes. Because the strategy is
+`Recreate`, the serving pod stops before the replacement starts; check that
+the new pod becomes Ready. Keep one replica for the OAuth PVC/account. v1.96.2 defaults
 to one worker and this Deployment does not override `--num_workers`,
 `NUM_WORKERS`, or `DEFAULT_NUM_WORKERS_LITELLM_PROXY`. No multiprocess directory
 or volume is needed. Before changing worker count, recheck upstream

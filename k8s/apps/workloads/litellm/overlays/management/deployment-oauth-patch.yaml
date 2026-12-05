@@ -4,6 +4,8 @@ metadata:
   name: litellm
   namespace: litellm
 spec:
+  strategy:
+    type: Recreate  # Required for the RWO ChatGPT OAuth volume
   template:
     spec:
       securityContext:
