@@ -1,0 +1,24 @@
+[Unit]
+Description=Independent VFO-77 VPS observability watchdog
+After=network-online.target tailscaled.service
+Wants=network-online.target
+ConditionPathExists=/etc/vps-watchdog/secrets.env
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=vps-watchdog
+Group=vps-watchdog
+EnvironmentFile=/etc/vps-watchdog/secrets.env
+ExecStart=/usr/bin/python3 /opt/vps-watchdog/watchdog.py --config /etc/vps-watchdog/config.json
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/vps-watchdog
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

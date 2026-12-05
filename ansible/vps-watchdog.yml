@@ -1,0 +1,66 @@
+---
+# Deliberately opt-in; remains outside ansible/Taskfile.yml defaults.
+- name: Stage the independent VFO-77 VPS watchdog
+  hosts: vps
+  become: true
+  vars:
+    vps_watchdog_enabled: false
+    vps_watchdog_repo_root: "{{ playbook_dir }}/.."
+    vps_watchdog_endpoint_url: "https://REPLACE_WITH_PRIVATE_WRITE_PROXY/loki/api/v1/push"
+    vps_watchdog_management_url: "https://REPLACE_WITH_PRIVATE_MANAGEMENT_TARGET/"
+    vps_watchdog_tailnet_ip: "REPLACE_WITH_VPS_TAILNET_IP"
+    vps_watchdog_tls_cert_file: /etc/vps-watchdog/tls/fullchain.pem
+    vps_watchdog_tls_key_file: /etc/vps-watchdog/tls/privkey.pem
+  tasks:
+    - name: Require explicit staging opt-in
+      ansible.builtin.assert:
+        that:
+          - vps_watchdog_enabled | bool
+          - "'REPLACE_WITH_' not in vps_watchdog_endpoint_url"
+          - "'REPLACE_WITH_' not in vps_watchdog_management_url"
+          - "'REPLACE_WITH_' not in vps_watchdog_tailnet_ip"
+          - vps_watchdog_tls_cert_file | length > 0
+          - vps_watchdog_tls_key_file | length > 0
+        fail_msg: Set reviewed private routes and tailnet IP, then pass -e vps_watchdog_enabled=true.
+    - name: Create watchdog service account
+      ansible.builtin.user:
+        name: vps-watchdog
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+    - name: Create config and state directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /opt/vps-watchdog, owner: root, group: root, mode: '0755' }
+        - { path: /etc/vps-watchdog, owner: root, group: vps-watchdog, mode: '0750' }
+        - { path: /etc/vps-watchdog/tls, owner: root, group: vps-watchdog, mode: '0750' }
+        - { path: /var/lib/vps-watchdog, owner: vps-watchdog, group: vps-watchdog, mode: '0700' }
+    - name: Install watchdog source
+      ansible.builtin.copy:
+        src: "{{ vps_watchdog_repo_root }}/watchdog/vps/watchdog.py"
+        dest: /opt/vps-watchdog/watchdog.py
+        owner: root
+        group: root
+        mode: '0644'
+    - name: Install watchdog config
+      ansible.builtin.template:
+        src: vps-watchdog/config.json.j2
+        dest: /etc/vps-watchdog/config.json
+        owner: root
+        group: vps-watchdog
+        mode: '0640'
+    - name: Install systemd unit
+      ansible.builtin.copy:
+        src: vps-watchdog/vps-watchdog.service
+        dest: /etc/systemd/system/vps-watchdog.service
+        owner: root
+        group: root
+        mode: '0644'
+    - name: Reload unit definitions without activating the watchdog
+      ansible.builtin.systemd_service:
+        daemon_reload: true
