@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-payload-reader-config
+  namespace: llm-payloads
+data:
+  GARAGE_S3_ENDPOINT: "http://garage.garage.svc:3900"
+  GARAGE_S3_REGION: "us-east-1"
+  GARAGE_S3_BUCKET: "llm-payloads"
+  PAYLOAD_READER_PORT: "8080"
+  PAYLOAD_READER_SESSION_TTL_SECONDS: "900"
+  PAYLOAD_RETENTION_DAYS: "7"
+  PAYLOAD_MAX_BODY_BYTES: "8388608"
+  PAYLOAD_MAX_CONNECTIONS: "8"
+  PAYLOAD_CLIENT_TIMEOUT_SECONDS: "5"
+  PAYLOAD_REQUEST_DEADLINE_SECONDS: "15"
+  PAYLOAD_CAPTURE_SKEW_SECONDS: "300"
+  PAYLOAD_S3_TIMEOUT_SECONDS: "10"

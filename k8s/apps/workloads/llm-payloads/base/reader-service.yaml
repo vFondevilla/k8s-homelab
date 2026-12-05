@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-payload-reader
+  namespace: llm-payloads
+  labels:
+    app.kubernetes.io/name: llm-payload-reader
+    app.kubernetes.io/component: payload-reader
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: llm-payload-reader
+    app.kubernetes.io/component: payload-reader
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
