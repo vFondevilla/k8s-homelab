@@ -1,0 +1,13 @@
+apiVersion: builtin
+kind: PatchTransformer
+metadata:
+  name: loki-networkpolicy-namespace
+patch: |-
+  - op: replace
+    path: /metadata/namespace
+    value: loki
+target:
+  group: networking.k8s.io
+  version: v1
+  kind: NetworkPolicy
+  name: loki-ingress-network-telemetry
