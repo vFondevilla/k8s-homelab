@@ -11,7 +11,11 @@ data:
           model: openai/halogen-qwen3.8-flash-next
           api_base: http://llm01.fondevilla.io:8731/v1
           api_key: local-no-auth
-
+      - model_name: local/Qwen4-35B-A3B-FP8
+        litellm_params:
+          model: openai/qwen4-35b-a3b-fp8
+          api_base: http://10.1.1.230:8001/v1
+          api_key: local-no-auth
 
     general_settings:
       master_key: os.environ/LITELLM_MASTER_KEY
