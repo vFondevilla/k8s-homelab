@@ -1,0 +1,20 @@
+name: lab-telemetry
+version: 0.2.0
+manifest_version: 2
+api_version: 1
+license: MIT
+homepage: https://github.com/vFondevilla/k8s-homelab
+tags: [observability, opentelemetry, homelab]
+description: >
+  Opt-in lab telemetry: OpenTelemetry spans for every LLM API request and every
+  actual tool execution, W3C trace propagation to the upstream provider, and
+  full redacted tool arguments/results to the private VFO-73 payload store.
+  Disabled unless profile settings.enabled is true. Reads no chat content beyond the
+  standard observer payloads and never blocks the agent on telemetry failure.
+provides_hooks:
+  - post_api_request
+  - api_request_error
+  - post_tool_call
+  - post_llm_call
+  - on_session_end
+python_runtime: external
