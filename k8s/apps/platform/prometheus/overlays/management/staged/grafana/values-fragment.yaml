@@ -1,0 +1,20 @@
+# Staged values fragment for the management prometheus overlay (VFO-75).
+# Merge the `grafana` keys below into overlays/management/values.yaml during
+# composition. Nothing here changes the existing Prometheus datasource uid
+# (`prometheus`, chart default), ingress, persistence or any other live
+# setting; it adds an isolated dashboard folder and exemplar navigation to the chart-owned
+# datasource. Grafana keeps authenticated HTTPS on both LAN and Tailscale:
+# no ingress or auth values change in this fragment.
+grafana:
+  sidecar:
+    datasources:
+      # Prometheus exemplars carry trace_id (PR56 loopback metrics and OTLP
+      # exemplars; Prometheus exemplar storage is the PR43 stage-c gate).
+      # Clicking an exemplar point opens the Tempo trace.
+      exemplarTraceIdDestinations:
+        traceIdLabelName: trace_id
+        datasourceUid: tempo
+    dashboards:
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true

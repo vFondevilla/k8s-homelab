@@ -1,0 +1,508 @@
+{
+ "panels": [
+  {
+   "gridPos": {
+    "h": 4,
+    "w": 24,
+    "x": 0,
+    "y": 0
+   },
+   "id": 1,
+   "options": {
+    "content": "Management-cluster nodes via node-exporter; inference endpoints via the `local-llm` ScrapeConfig. **Standalone Linux hosts arrive with VFO-71 (Ansible Alloy); GPU telemetry (DCGM) has no verified source in this repo and is intentionally absent.**",
+    "mode": "markdown"
+   },
+   "title": "Host scope",
+   "type": "text"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 4
+   },
+   "id": 2,
+   "title": "Linux hosts",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "percentunit"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 5
+   },
+   "id": 3,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "1 - avg by (instance)(rate(node_cpu_seconds_total{mode=\"idle\",instance=~\"$instance\"}[5m]))",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "title": "CPU % idle-adjusted",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "bytes"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 5
+   },
+   "id": 4,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "node_memory_MemTotal_bytes{instance=~\"$instance\"} - node_memory_MemAvailable_bytes{instance=~\"$instance\"}",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Memory used",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 5
+   },
+   "id": 5,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "node_load1{instance=~\"$instance\"}",
+     "legendFormat": "load1 {{instance}}",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "node_load5{instance=~\"$instance\"}",
+     "legendFormat": "load5 {{instance}}",
+     "refId": "B"
+    }
+   ],
+   "title": "Load 1 / 5",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "bytes"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 13
+   },
+   "id": 6,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "node_filesystem_avail_bytes{instance=~\"$instance\",mountpoint=\"/\"}",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Root filesystem free",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "Bps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 13
+   },
+   "id": 7,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(node_network_receive_bytes_total{instance=~\"$instance\"}[5m])",
+     "legendFormat": "rx {{instance}}",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(node_network_transmit_bytes_total{instance=~\"$instance\"}[5m])",
+     "legendFormat": "tx {{instance}}",
+     "refId": "B"
+    }
+   ],
+   "title": "Network",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 13
+   },
+   "id": 8,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "up{job=~\"node-exporter|host-node|external-node-exporter\",instance=~\"$instance\"}",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Node exporter up",
+   "type": "timeseries"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 21
+   },
+   "id": 9,
+   "title": "Inference endpoints (single owner, job=local-llm)",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 22
+   },
+   "id": 10,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "up{job=\"local-llm\",served_model=~\"$model\"}",
+     "legendFormat": "{{instance}} {{served_model}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Endpoint up",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 22
+   },
+   "id": 11,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "llamacpp:requests_processing",
+     "legendFormat": "processing",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "llamacpp:requests_deferred",
+     "legendFormat": "deferred",
+     "refId": "B"
+    }
+   ],
+   "title": "llama.cpp requests",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 22
+   },
+   "id": 12,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(llamacpp:prompt_tokens_total[5m])",
+     "legendFormat": "prompt/s",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "llamacpp:predicted_tokens_seconds",
+     "legendFormat": "predicted tok/s",
+     "refId": "B"
+    }
+   ],
+   "title": "llama.cpp tokens",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 30
+   },
+   "id": 13,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(halogen:requests_total[5m])",
+     "legendFormat": "req/s",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(halogen:queue_gave_up_total[5m])",
+     "legendFormat": "gave up/s",
+     "refId": "B"
+    }
+   ],
+   "title": "halogen requests",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 30
+   },
+   "id": 14,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "ds4_queue_depth",
+     "legendFormat": "depth",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "ds4_requests_inflight",
+     "legendFormat": "inflight",
+     "refId": "B"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "ds4_decode_tok_s",
+     "legendFormat": "decode tok/s",
+     "refId": "C"
+    }
+   ],
+   "title": "ds4 queue",
+   "type": "timeseries"
+  },
+  {
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 30
+   },
+   "id": 15,
+   "options": {
+    "content": "**GPU telemetry is not collected.** No verified DCGM/GPU source exists in the reviewed contracts; panels remain a hardware support gate in VFO-71.",
+    "mode": "markdown"
+   },
+   "title": "GPU",
+   "type": "text"
+  }
+ ],
+ "refresh": "1m",
+ "schemaVersion": 39,
+ "tags": [
+  "lab",
+  "vfo75"
+ ],
+ "templating": {
+  "list": [
+   {
+    "current": {
+     "text": "All",
+     "value": "$__all"
+    },
+    "datasource": {
+     "type": "prometheus",
+     "uid": "prometheus"
+    },
+    "includeAll": true,
+    "label": "Instance",
+    "multi": true,
+    "name": "instance",
+    "query": {
+     "query": "label_values(up{job=~\"node-exporter|host-node|external-node-exporter\"}, instance)",
+     "refId": "StandardVariableQuery"
+    },
+    "refresh": 2,
+    "sort": 1,
+    "type": "query"
+   },
+   {
+    "current": {
+     "text": "All",
+     "value": "$__all"
+    },
+    "datasource": {
+     "type": "prometheus",
+     "uid": "prometheus"
+    },
+    "includeAll": true,
+    "label": "Model",
+    "multi": true,
+    "name": "model",
+    "query": {
+     "query": "label_values(up{job=\"local-llm\"}, served_model)",
+     "refId": "StandardVariableQuery"
+    },
+    "refresh": 2,
+    "sort": 1,
+    "type": "query"
+   }
+  ]
+ },
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "timezone": "",
+ "title": "Linux & Inference Hosts",
+ "uid": "lab-linux-inference",
+ "version": 1
+}

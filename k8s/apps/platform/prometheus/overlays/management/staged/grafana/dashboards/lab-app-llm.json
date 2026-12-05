@@ -1,0 +1,549 @@
+{
+ "panels": [
+  {
+   "gridPos": {
+    "h": 6,
+    "w": 24,
+    "x": 0,
+    "y": 0
+   },
+   "id": 1,
+   "options": {
+    "content": "Hermes agent operations are **not HTTP requests**: `hermes_agent_operations_total{operation,outcome}` with LLM `ok|error`, tool `ok|error|blocked|cancelled|unknown`, turn `completed|abandoned` (turn `completed` means finalization occurred, not success). Generic instrumented apps expose `<app>_http_requests_total{route,method,status}` and `<app>_http_request_duration_seconds{route,method}` per app namespace; add per-app RED rows when each app opts in. Latency panels carry trace_id exemplars (Prometheus exemplar storage is the PR43 stage-c gate). Payload bodies never appear here: opaque refs open the authenticated reader from log lines.",
+    "mode": "markdown"
+   },
+   "title": "Application RED and LLM",
+   "type": "text"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 6
+   },
+   "id": 2,
+   "title": "Hermes agent",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 7
+   },
+   "id": 3,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "sum by (operation, outcome)(rate(hermes_agent_operations_total[5m]))",
+     "legendFormat": "{{operation}}/{{outcome}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Operations/s",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "s"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 7
+   },
+   "id": 4,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "histogram_quantile(0.50, sum by (le, operation)(rate(hermes_agent_operation_duration_seconds_bucket[5m])))",
+     "legendFormat": "p50 {{operation}}",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "histogram_quantile(0.95, sum by (le, operation)(rate(hermes_agent_operation_duration_seconds_bucket[5m])))",
+     "legendFormat": "p95 {{operation}}",
+     "refId": "B"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "histogram_quantile(0.99, sum by (le, operation)(rate(hermes_agent_operation_duration_seconds_bucket[5m])))",
+     "legendFormat": "p99 {{operation}}",
+     "refId": "C"
+    }
+   ],
+   "title": "Operation duration p50/p95/p99",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 7
+   },
+   "id": 5,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "sum by (outcome)(increase(hermes_tool_payload_capture_total[15m]))",
+     "legendFormat": "{{outcome}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Tool payload capture",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 0,
+    "y": 15
+   },
+   "id": 6,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "sum by (job)(rate(hermes_telemetry_observer_failures_total[5m]))",
+     "legendFormat": "{{job}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Observer failures",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 12,
+    "y": 15
+   },
+   "id": 7,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "sum by (reason)(rate(lab_otel_spans_dropped_total[5m]))",
+     "legendFormat": "{{reason}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Span export drops",
+   "type": "timeseries"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 23
+   },
+   "id": 8,
+   "title": "LiteLLM gateway",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 24
+   },
+   "id": 9,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "sum by (requested_model)(rate(litellm_proxy_total_requests_metric_total[5m]))",
+     "legendFormat": "{{requested_model}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Requests/s by model",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 24
+   },
+   "id": 10,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "sum by (requested_model)(rate(litellm_proxy_failed_requests_metric_total[5m]))",
+     "legendFormat": "{{requested_model}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Failed requests/s",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "s"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 24
+   },
+   "id": 11,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "histogram_quantile(0.95, sum by (le)(rate(litellm_llm_api_time_to_first_token_metric_bucket[5m])))",
+     "legendFormat": "p95",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "histogram_quantile(0.50, sum by (le)(rate(litellm_llm_api_time_to_first_token_metric_bucket[5m])))",
+     "legendFormat": "p50",
+     "refId": "B"
+    }
+   ],
+   "title": "Time to first token p95",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "s"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 32
+   },
+   "id": 12,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "histogram_quantile(0.95, sum by (le)(rate(litellm_request_total_latency_metric_bucket[5m])))",
+     "legendFormat": "p95",
+     "refId": "A"
+    }
+   ],
+   "title": "Total latency p95",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 32
+   },
+   "id": 13,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "sum(rate(litellm_input_tokens_metric_total[5m]))",
+     "legendFormat": "input",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "sum(rate(litellm_output_tokens_metric_total[5m]))",
+     "legendFormat": "output",
+     "refId": "B"
+    }
+   ],
+   "title": "Tokens/s",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 32
+   },
+   "id": 14,
+   "options": {
+    "showHeader": true
+   },
+   "targets": [
+    {
+     "editorMode": "code",
+     "expr": "litellm_deployment_state",
+     "format": "table",
+     "instant": true,
+     "refId": "A"
+    }
+   ],
+   "title": "Deployment state",
+   "type": "table"
+  },
+  {
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 40
+   },
+   "id": 15,
+   "title": "Payload reader (PR49 G4 gate)",
+   "type": "row"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 41
+   },
+   "id": 16,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(llm_payload_reader_served[5m])",
+     "legendFormat": "served",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(llm_payload_reader_expired[5m])",
+     "legendFormat": "expired (410)",
+     "refId": "B"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(llm_payload_reader_not_found[5m])",
+     "legendFormat": "not found (404)",
+     "refId": "C"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(llm_payload_reader_denied[5m])",
+     "legendFormat": "denied (401)",
+     "refId": "D"
+    }
+   ],
+   "title": "Reader outcomes/s",
+   "type": "timeseries"
+  },
+  {
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {},
+     "unit": "reqps"
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 41
+   },
+   "id": 17,
+   "targets": [
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(llm_payload_reader_malformed[5m])",
+     "legendFormat": "malformed",
+     "refId": "A"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(llm_payload_reader_integrity_failure[5m])",
+     "legendFormat": "integrity",
+     "refId": "B"
+    },
+    {
+     "editorMode": "code",
+     "exemplar": true,
+     "expr": "rate(llm_payload_reader_upstream_error[5m])",
+     "legendFormat": "upstream (Garage)",
+     "refId": "C"
+    }
+   ],
+   "title": "Reader failures/s",
+   "type": "timeseries"
+  },
+  {
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 41
+   },
+   "id": 18,
+   "options": {
+    "content": "Reader scrape and ingress are PR49 gates; the reader enforces the 7-day cutoff server-side (410 while bytes may still exist). Links carry only the opaque reference. Reader access is authenticated HTTPS on both LAN and Tailscale; canonical DNS/TLS and network-policy verification remain rollout gates.",
+    "mode": "markdown"
+   },
+   "title": "Reader gates",
+   "type": "text"
+  }
+ ],
+ "refresh": "1m",
+ "schemaVersion": 39,
+ "tags": [
+  "lab",
+  "vfo75"
+ ],
+ "templating": {
+  "list": []
+ },
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "timezone": "",
+ "title": "Applications, Agents & LLM",
+ "uid": "lab-app-llm",
+ "version": 1
+}

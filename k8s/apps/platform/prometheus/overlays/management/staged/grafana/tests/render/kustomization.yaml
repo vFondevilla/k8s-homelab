@@ -1,0 +1,74 @@
+# Render test for the staged VFO-75 composition (does NOT touch the live
+# overlay). `kustomize build` here must produce the datasource + six dashboard
+# ConfigMaps with the sidecar labels, mirroring kustomization-fragment.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: grafana-datasource-lab
+    namespace: prom
+    files:
+      - lab-datasources.yaml=../../datasources/lab-datasources.yaml
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_datasource: "1"
+  - name: grafana-dashboard-lab-overview
+    namespace: prom
+    files:
+      - lab-overview.json=../../dashboards/lab-overview.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "/tmp/dashboards/Whole Lab"
+  - name: grafana-dashboard-lab-fleet-kubernetes
+    namespace: prom
+    files:
+      - lab-fleet-kubernetes.json=../../dashboards/lab-fleet-kubernetes.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "/tmp/dashboards/Whole Lab"
+  - name: grafana-dashboard-lab-linux-inference
+    namespace: prom
+    files:
+      - lab-linux-inference.json=../../dashboards/lab-linux-inference.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "/tmp/dashboards/Whole Lab"
+  - name: grafana-dashboard-lab-network
+    namespace: prom
+    files:
+      - lab-network.json=../../dashboards/lab-network.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "/tmp/dashboards/Whole Lab"
+  - name: grafana-dashboard-lab-app-llm
+    namespace: prom
+    files:
+      - lab-app-llm.json=../../dashboards/lab-app-llm.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "/tmp/dashboards/Whole Lab"
+  - name: grafana-dashboard-lab-pipeline-storage
+    namespace: prom
+    files:
+      - lab-pipeline-storage.json=../../dashboards/lab-pipeline-storage.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: "/tmp/dashboards/Whole Lab"
