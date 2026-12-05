@@ -1,0 +1,94 @@
+---
+# Opt-in gate. Hosts only receive the agent when explicitly enabled
+# Inventory membership only marks eligibility; explicit per-host opt-in is required.
+alloy_enabled: false
+
+# Identity stamped on every exported signal. Standalone hosts carry
+# host.name only; this role never fabricates k8s.cluster.name.
+alloy_host_name: "{{ inventory_hostname }}"
+alloy_log_level: info
+
+# system: root-managed service with a dedicated alloy user.
+# user: systemd --user service (hosts without sudo, e.g. gx10).
+alloy_service_scope: system
+alloy_service_user: alloy
+alloy_service_group: alloy
+# Least-required supplementary groups for the system service.
+# systemd-journal grants journal access. Add existing groups/ACLs only for
+# explicitly selected files; adm is not present on every supported distro.
+alloy_supplementary_groups:
+  - systemd-journal
+
+alloy_config_dir: "{{ '/etc/alloy' if alloy_service_scope == 'system' else ansible_env.HOME ~ '/.config/alloy' }}"
+alloy_state_dir: "{{ '/var/lib/alloy' if alloy_service_scope == 'system' else ansible_env.HOME ~ '/.local/state/alloy' }}"
+alloy_install_prefix: "{{ '/usr/local' if alloy_service_scope == 'system' else ansible_env.HOME ~ '/.local/opt' }}"
+alloy_binary_path: "{{ '/usr/local/bin/alloy' if alloy_service_scope == 'system' else ansible_env.HOME ~ '/.local/bin/alloy' }}"
+# systemd --user invocations need the caller's runtime directory.
+alloy_user_env: "{{ {'XDG_RUNTIME_DIR': '/run/user/' ~ ansible_facts.user_uid | string} if alloy_service_scope == 'user' else {} }}"
+# Alloy's own status/metrics endpoint stays loopback-only.
+alloy_http_listen: 127.0.0.1:12345
+alloy_scrape_interval: 30s
+
+# Remote destinations. Empty means the pipeline is not configured and the
+# agent performs no outbound traffic for it. Real values arrive with the
+# accepted PR39 proxy inventory (per-host credential and listener mapping).
+alloy_remote_write_url: ""
+alloy_loki_push_url: ""
+alloy_otlp_endpoint: ""
+
+# Full value of the Authorization header, e.g. "Basic <base64(user:pass)>".
+# Injected through the root:alloy 0640 EnvironmentFile, never into the
+# world-readable config file and never into Ansible output. Empty disables
+# authenticated export: preflight rejects any configured endpoint without it.
+alloy_telemetry_auth_header: ""
+
+# Node resource collection: builtin (Alloy's embedded unix exporter),
+# scrape (an existing standalone node_exporter; avoids duplicate owners)
+# or none.
+alloy_node_collection: none
+alloy_node_exporter_target: 127.0.0.1:9100
+
+# Additional loopback scrape jobs: {job, target: "127.0.0.1:port", labels: {..}}.
+alloy_extra_scrape_jobs: []
+
+# Scrape Alloy's own operational metrics when remote-write is configured.
+alloy_self_scrape: true
+
+# Journal units collected explicitly, one source per unit. No broad
+# journal scraping by default.
+alloy_journal_units: []
+# Empty discovers /var/log/journal and /run/log/journal. User scope filters
+# by _SYSTEMD_USER_UNIT and _UID; it does not invent a per-user journal path.
+alloy_journal_path: ""
+
+# Explicitly selected container/application log files: list of
+# { path, labels: {..} }. Empty collects nothing.
+alloy_container_log_targets: []
+
+# Redact credential-looking material before the native Loki push.
+alloy_redact_credentials: true
+
+# Bounded native remote-write queue/WAL.
+alloy_rw_queue_capacity: 10000
+alloy_rw_max_samples_per_send: 2000
+# Reject samples older than this at enqueue time (bounds replay age).
+alloy_rw_sample_age_limit: 30m
+alloy_wal_truncate_frequency: 15m
+alloy_wal_min_keepalive_time: 5m
+# Bounds WAL disk and replay age: samples older than this are dropped.
+alloy_wal_max_keepalive_time: 60m
+
+# Candidate local OTLP forwarding. The role rejects activation until queue
+# residency/expiry is implemented: exporter retry time does not bound age.
+# PR56 applications send directly using their deadline-aware transport.
+alloy_otlp_receiver: false
+alloy_otlp_grpc_listen: 127.0.0.1:4317
+alloy_otlp_http_listen: 127.0.0.1:4318
+alloy_otlp_export_timeout: 10s
+# Retry duration applies after dequeue, NOT to total queue residence.
+alloy_otlp_retry_max_interval: 30s
+alloy_otlp_retry_max_elapsed: 240s
+alloy_otlp_queue_size: 256
+
+alloy_service_name: alloy
+alloy_unit_path: "{{ '/etc/systemd/system/' ~ alloy_service_name ~ '.service' if alloy_service_scope == 'system' else ansible_env.HOME ~ '/.config/systemd/user/' ~ alloy_service_name ~ '.service' }}"

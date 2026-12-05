@@ -1,0 +1,3 @@
+---
+# Render fixture: fully inert host (no endpoints, no sources).
+alloy_host_name: inert

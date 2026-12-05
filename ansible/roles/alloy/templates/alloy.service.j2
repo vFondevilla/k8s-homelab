@@ -1,0 +1,38 @@
+#jinja2: trim_blocks: False
+# Managed by Ansible (VFO-71). Do not edit on the host.
+[Unit]
+Description=Grafana Alloy host telemetry agent (Ansible-managed)
+{% if alloy_service_scope == 'system' %}
+Wants=network-online.target
+After=network-online.target
+{% endif %}
+
+[Service]
+{% if alloy_service_scope == 'system' %}
+User={{ alloy_service_user }}
+Group={{ alloy_service_group }}
+SupplementaryGroups={{ alloy_supplementary_groups | join(' ') }}
+{% endif %}
+EnvironmentFile=-{{ alloy_config_dir }}/telemetry.env
+ExecStart={{ alloy_binary_path }} run {{ alloy_config_dir }}/config.alloy \
+  --storage.path={{ alloy_state_dir }} \
+  --server.http.listen-addr={{ alloy_http_listen }}
+Restart=always
+RestartSec=5s
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+{% if alloy_service_scope == 'system' %}
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ReadWritePaths={{ alloy_state_dir }}
+{% endif %}
+
+[Install]
+WantedBy={% if alloy_service_scope == 'system' %}multi-user.target{% else %}default.target{% endif %}

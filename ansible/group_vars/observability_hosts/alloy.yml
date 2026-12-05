@@ -1,0 +1,31 @@
+---
+# VFO-71 host telemetry agents. Eligibility is not activation; the role
+# defaults keep every pipeline inert until remote endpoints and per-host
+# credentials are configured from the accepted PR39 proxy inventory.
+alloy_enabled: false
+
+# Remote destinations stay empty until the PR39 proxy and the per-host
+# credential/listener mapping are accepted (VFO-63/VFO-68 gates).
+# alloy_remote_write_url: https://telemetry.<tailnet-domain>/api/v1/write
+# alloy_loki_push_url: https://telemetry.<tailnet-domain>/loki/api/v1/push
+# alloy_otlp_endpoint: https://telemetry.<tailnet-domain>
+#
+# Per-host credentials follow the existing 1Password convention used by
+# group_vars/all/secrets.yml. One dedicated item per host; never reuse a
+# credential across hosts and never print the looked-up value:
+# alloy_telemetry_auth_header: >-
+#   Basic {{ lookup('community.general.onepassword', 'Telemetry host <host>',
+#   field='credential', vault='Lab') }}
+
+# VFO-74 integration: the staged Hermes plugin (PR56) exposes its own
+# loopback-only Prometheus endpoint at http://127.0.0.1:9465/metrics
+# (profile-configurable port). Enable this scrape job only on the host
+# where the plugin is actually activated; the listener must stay on
+# loopback. Metric names (hermes_agent_operations_total,
+# hermes_agent_operation_duration_seconds, lab_otel_* and
+# hermes_tool_payload_capture_total/hermes_telemetry_observer_failures_total)
+# are owned by PR56; this role only scrapes the endpoint and never
+# rewrites those series.
+# alloy_extra_scrape_jobs:
+#   - job: hermes
+#     target: 127.0.0.1:9465

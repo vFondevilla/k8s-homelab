@@ -1,0 +1,231 @@
+{# Managed by Ansible (VFO-71). Do not edit on the host; changes are reverted. #}
+{#
+  Trust boundary (VFO-68 contract): native remote-write and Loki push payloads
+  are NOT re-stamped by the central gateway. This agent stamps host_name itself
+  and the PR39 proxy authenticates the source but does not validate payload
+  labels. Local OTLP is stamped here; the gateway overwrites spoofed identity
+  on its per-source listener. Standalone hosts never emit k8s.cluster.name.
+#}
+logging {
+  level  = "{{ alloy_log_level }}"
+  format = "logfmt"
+}
+{% if alloy_remote_write_url != "" %}
+
+prometheus.remote_write "central" {
+  external_labels = {
+    host_name = "{{ alloy_host_name }}",
+  }
+
+  endpoint {
+    url     = "{{ alloy_remote_write_url }}"
+{% if alloy_telemetry_auth_header != "" %}
+    headers = { "Authorization" = sys.env("ALLOY_TELEMETRY_AUTH_HEADER") }
+{% endif %}
+    queue_config {
+      capacity             = {{ alloy_rw_queue_capacity }}
+      max_samples_per_send = {{ alloy_rw_max_samples_per_send }}
+      sample_age_limit     = "{{ alloy_rw_sample_age_limit }}"
+    }
+  }
+
+  wal {
+    truncate_frequency = "{{ alloy_wal_truncate_frequency }}"
+    min_keepalive_time = "{{ alloy_wal_min_keepalive_time }}"
+    max_keepalive_time = "{{ alloy_wal_max_keepalive_time }}"
+  }
+}
+{% endif %}
+{% if alloy_remote_write_url != "" and alloy_node_collection == "builtin" %}
+
+prometheus.exporter.unix "host" {
+  // Default collector set. Unprivileged collectors degrade on user-scope
+  // installs; see the role README for per-host caveats.
+}
+
+discovery.relabel "node" {
+  targets = prometheus.exporter.unix.host.targets
+  rule {
+    target_label = "instance"
+    replacement  = "{{ alloy_host_name }}"
+  }
+}
+
+prometheus.scrape "node" {
+  job_name        = "host-node"
+  targets         = discovery.relabel.node.output
+  scrape_interval = "{{ alloy_scrape_interval }}"
+  forward_to      = [prometheus.remote_write.central.receiver]
+}
+{% elif alloy_remote_write_url != "" and alloy_node_collection == "scrape" %}
+
+prometheus.scrape "node" {
+  job_name        = "host-node"
+  targets = [{
+    __address__ = "{{ alloy_node_exporter_target }}",
+    instance    = "{{ alloy_host_name }}",
+  }]
+  scrape_interval = "{{ alloy_scrape_interval }}"
+  forward_to      = [prometheus.remote_write.central.receiver]
+}
+{% endif %}
+{% if alloy_remote_write_url != "" %}
+{% for job in alloy_extra_scrape_jobs %}
+
+prometheus.scrape "extra_{{ loop.index }}" {
+  job_name        = "{{ job.job }}"
+  targets = [{
+    __address__ = "{{ job.target }}",
+{% for key, value in (job.labels | default({})).items() %}
+    {{ key }} = "{{ value }}",
+{% endfor %}
+  }]
+  metrics_path    = "{{ job.metrics_path | default('/metrics') }}"
+  scheme          = "{{ job.scheme | default('http') }}"
+  scrape_interval = "{{ job.scrape_interval | default(alloy_scrape_interval) }}"
+  forward_to      = [prometheus.remote_write.central.receiver]
+}
+{% endfor %}
+{% if alloy_self_scrape %}
+
+prometheus.scrape "self" {
+  job_name        = "host-alloy"
+  targets = [{
+    __address__ = "{{ alloy_http_listen }}",
+    instance    = "{{ alloy_host_name }}",
+  }]
+  scrape_interval = "{{ alloy_scrape_interval }}"
+  forward_to      = [prometheus.remote_write.central.receiver]
+}
+{% endif %}
+{% endif %}
+{% if alloy_loki_push_url != "" %}
+
+loki.write "central" {
+  endpoint {
+    url     = "{{ alloy_loki_push_url }}"
+{% if alloy_telemetry_auth_header != "" %}
+    headers = { "Authorization" = sys.env("ALLOY_TELEMETRY_AUTH_HEADER") }
+{% endif %}
+  }
+}
+
+loki.process "host" {
+  forward_to = [loki.write.central.receiver]
+
+  stage.static_labels {
+    values = {
+      host_name = "{{ alloy_host_name }}",
+    }
+  }
+{% if alloy_redact_credentials %}
+  // Redact known credential values while preserving JSON keys/quoting.
+  stage.replace {
+    expression = "(?i)Bearer\\s+([^\\s\"\\x27,;]+)"
+    replace    = "[REDACTED]"
+  }
+  stage.replace {
+    expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)\"?\\s*[:=]\\s*\"((?:\\\\.|[^\"\\\\])*)\""
+    replace    = "[REDACTED]"
+  }
+  stage.replace {
+    expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)'?\\s*[:=]\\s*'([^']*)'"
+    replace    = "[REDACTED]"
+  }
+  stage.replace {
+    expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)[\"\\x27]?\\s*[:=]\\s*([^\\s\"\\x27,;]+)"
+    replace    = "[REDACTED]"
+  }
+  stage.replace {
+    expression = "(sk-[A-Za-z0-9_-]+)"
+    replace    = "[REDACTED]"
+  }
+{% endif %}
+}
+{% for unit in alloy_journal_units %}
+
+loki.source.journal "unit_{{ loop.index }}" {
+  matches    = "{{ '_SYSTEMD_UNIT' if alloy_service_scope == 'system' else '_SYSTEMD_USER_UNIT' }}={{ unit }}{% if alloy_service_scope == 'user' %} _UID={{ ansible_facts.user_uid }}{% endif %}"
+  labels     = { service_name = "{{ unit }}", unit = "{{ unit }}" }
+{% if alloy_journal_path != "" %}
+  path       = "{{ alloy_journal_path }}"
+{% endif %}
+  forward_to = [loki.process.host.receiver]
+}
+{% endfor %}
+{% for target in alloy_container_log_targets %}
+
+loki.source.file "logs_{{ loop.index }}" {
+  targets = [{
+    __path__ = "{{ target.path }}",
+{% for key, value in (target.labels | default({})).items() %}
+    {{ key }} = "{{ value }}",
+{% endfor %}
+  }]
+  forward_to = [loki.process.host.receiver]
+}
+{% endfor %}
+{% endif %}
+{% if alloy_otlp_endpoint != "" and alloy_otlp_receiver %}
+
+otelcol.exporter.otlphttp "central" {
+  client {
+    endpoint = "{{ alloy_otlp_endpoint }}"
+{% if alloy_telemetry_auth_header != "" %}
+    headers  = { "authorization" = sys.env("ALLOY_TELEMETRY_AUTH_HEADER") }
+{% endif %}
+    timeout  = "{{ alloy_otlp_export_timeout }}"
+  }
+
+  retry_on_failure {
+    enabled          = true
+    max_interval     = "{{ alloy_otlp_retry_max_interval }}"
+    max_elapsed_time = "{{ alloy_otlp_retry_max_elapsed }}"
+  }
+
+  sending_queue {
+    enabled    = true
+    queue_size = {{ alloy_otlp_queue_size }}
+  }
+}
+
+otelcol.processor.transform "identity" {
+  error_mode = "ignore"
+
+  trace_statements {
+    context    = "resource"
+    statements = ["set(resource.attributes[\"host.name\"], \"{{ alloy_host_name }}\")", "delete_key(resource.attributes, \"k8s.cluster.name\")"]
+  }
+
+  metric_statements {
+    context    = "resource"
+    statements = ["set(resource.attributes[\"host.name\"], \"{{ alloy_host_name }}\")", "delete_key(resource.attributes, \"k8s.cluster.name\")"]
+  }
+
+  log_statements {
+    context    = "resource"
+    statements = ["set(resource.attributes[\"host.name\"], \"{{ alloy_host_name }}\")", "delete_key(resource.attributes, \"k8s.cluster.name\")"]
+  }
+
+  output {
+    traces  = [otelcol.exporter.otlphttp.central.input]
+    metrics = [otelcol.exporter.otlphttp.central.input]
+    logs    = [otelcol.exporter.otlphttp.central.input]
+  }
+}
+
+otelcol.receiver.otlp "local" {
+  grpc {
+    endpoint = "{{ alloy_otlp_grpc_listen }}"
+  }
+  http {
+    endpoint = "{{ alloy_otlp_http_listen }}"
+  }
+
+  output {
+    traces  = [otelcol.processor.transform.identity.input]
+    metrics = [otelcol.processor.transform.identity.input]
+    logs    = [otelcol.processor.transform.identity.input]
+  }
+}
+{% endif %}

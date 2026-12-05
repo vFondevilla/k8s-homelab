@@ -1,0 +1,17 @@
+---
+# Pinned to the same Alloy release as the VFO-68 gateway (chart 1.16.0).
+# Checksums are the upstream release SHA256SUMS for v1.22.0, verified
+# against https://github.com/grafana/alloy/releases/download/v1.22.0/SHA256SUMS
+alloy_version: 1.22.0
+alloy_release_url_base: https://github.com/grafana/alloy/releases/download/v{{ alloy_version }}
+alloy_arch_map:
+  x86_64:
+    asset: alloy-linux-amd64.zip
+    binary: alloy-linux-amd64
+    sha256: 62d177feb18c9b6ffd636c8273aa82a6afc75a507d096ff951749df23c3176f9
+  aarch64:
+    asset: alloy-linux-arm64.zip
+    binary: alloy-linux-arm64
+    sha256: cc2c4d7bc25d3ef7df8c95395759879ba4eb0d016db068c07dcb7aa88f436ad3
+alloy_prereq_packages:
+  - unzip
