@@ -1,0 +1,29 @@
+{
+  "state_file": "/var/lib/vps-watchdog/state.json",
+  "maintenance_file": "/etc/vps-watchdog/maintenance",
+  "check_interval_seconds": 60,
+  "http_timeout_seconds": 5,
+  "recovery_successes": 2,
+  "endpoint": {
+    "url": {{ vps_watchdog_endpoint_url | to_json }},
+    "fail_threshold": 3,
+    "probe_body": "{\"streams\":[]}"
+  },
+  "management": {
+    "url": {{ vps_watchdog_management_url | to_json }},
+    "fail_threshold": 3
+  },
+  "heartbeat": {
+    "max_age_seconds": 300,
+    "startup_grace_seconds": 300,
+    "fail_threshold": 2,
+    "receiver_bind": {{ vps_watchdog_tailnet_ip | to_json }},
+    "receiver_port": 9787,
+    "tls_cert_file": {{ vps_watchdog_tls_cert_file | to_json }},
+    "tls_key_file": {{ vps_watchdog_tls_key_file | to_json }}
+  },
+  "slack": {
+    "window_seconds": 300,
+    "max_per_window": 6
+  }
+}
