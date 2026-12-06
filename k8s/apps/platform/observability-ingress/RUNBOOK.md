@@ -5,6 +5,72 @@ manifests. Keep secret input in the provider UI or a protected pipe; never
 print values or hashes. Perform rotations from an operator machine with
 `kubectl` configured.
 
+## codex-agent LAN metrics
+
+The management ApplicationSet deploys `overlays/codex-agent-lan`. Cilium terminates
+HTTPS for `otel-metrics.prod.fondevilla.io` and routes the exact path
+`/v1/metrics` to the write proxy. The proxy authenticates the `codex-agent`
+user and forwards metrics to its dedicated Alloy receiver on port 4348.
+Prometheus stores the authoritative `host_name="codex-agent"` label.
+
+1. Before merging, prepare the **Lab / Codex Agent OTLP Metrics** 1Password
+   item. Store a generated password in `password`. Run
+   `htpasswd -nBC 10 codex-agent` interactively with that password and store its complete
+   one-line bcrypt output in `htpasswd`. External Secrets reads only the hash
+   field into `observability-ingress/telemetry-proxy-auth`. Keep the plaintext
+   and the Basic header in the private T3 service environment.
+2. After Argo syncs the gateway and ingress, check the following resources.
+   From `codex-agent`, resolve the new hostname to the Cilium LAN VIP
+   (currently `10.253.0.131`). ExternalDNS watches the Ingress host.
+   An explicit private DNS record may be needed on resolvers with a local
+   wildcard override. Verify HTTPS certificate trust and confirm that the VIP
+   has no WAN port-forward. This host uses the management LAN and KubeVirt
+   pod network. The proxy accepts the rightmost peer appended by Cilium on
+   those networks, with Envoy configured for zero trusted forwarded hops.
+   Recheck that setting when changing the ingress topology.
+
+   ```sh
+   ns=observability-ingress
+   kubectl -n "$ns" get externalsecret telemetry-proxy-auth
+   kubectl -n "$ns" rollout status deployment/telemetry-proxy
+   kubectl -n "$ns" get ingress otlp-metrics-lan
+   kubectl -n "$ns" get certificate otel-metrics-lan-tls
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://otel-metrics.prod.fondevilla.io/v1/metrics
+   ```
+
+   The unauthenticated POST from the VM should return 401. A 403 warrants
+   checking the source network and the Cilium ingress configuration.
+3. Configure the **T3 server process** on `codex-agent` with these
+   signal-specific variables. Inject the header from the service's secret
+   store. Its value has the form `Authorization=Basic%20<base64>`, where
+   `<base64>` encodes `codex-agent:password` as one line.
+
+   ```text
+   OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://otel-metrics.prod.fondevilla.io/v1/metrics
+   OTEL_EXPORTER_OTLP_METRICS_PROTOCOL=http/protobuf
+   OTEL_EXPORTER_OTLP_METRICS_HEADERS=<secret-backed header>
+   ```
+
+   A pre-existing `T3CODE_OTLP_METRICS_URL` takes precedence over the standard
+   endpoint. Use one configuration source. Restart the server when idle and
+   run a turn. In Grafana Explore, query Prometheus for a fresh sample:
+
+   ```promql
+   {service_name="t3code-server",host_name="codex-agent"}
+   ```
+
+   Check the sample timestamp against the run and confirm the series has no
+   `k8s_cluster_name` label. The gateway rejects stale data by dropping
+   datapoints over five minutes old; a successful HTTP response alone
+   cannot establish delivery. T3 exporter settings apply to new activity.
+4. For rotation update the vault password and hash together, reconcile the
+   ExternalSecret, refresh the T3 service credential and repeat the query.
+   To roll back, disable the sender, revert this change and verify the
+   management canary. The ApplicationSet uses `create-update` and preserves
+   resources when applications are removed. During a cluster rollback also
+   retire the LAN Ingress and the LAN Argo Application and its owned proxy
+   resources deliberately. Retain the shared Alloy gateway.
+
 ## 1. Rotate the Alertmanager Slack webhook
 
 The webhook previously committed in Git is compromised until revoked.

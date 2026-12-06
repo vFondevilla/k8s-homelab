@@ -4,7 +4,7 @@ The management canary sends one metric, one log and one trace through
 `alloy-otlp-gateway.alloy.svc:4318`. Grafana queries Prometheus, Loki and Tempo
 using its existing authenticated LAN ingress. The gateway admits the named
 canary from this namespace. Its Service exposes the management intake and
-scrape ports. Remote senders and the dedicated Grafana Tailscale ingress are staged.
+scrape ports, plus the [codex-agent LAN metrics route](../observability-ingress/RUNBOOK.md#codex-agent-lan-metrics). Fleet intake and the dedicated Grafana Tailscale ingress are staged.
 
 ## Live evidence, December 5–6, 2026 UTC
 

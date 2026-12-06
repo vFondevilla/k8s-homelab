@@ -4,7 +4,7 @@ The management cluster runs the VFO-68 gateway. It is a distinct, single-replica
 
 ## Routing and identity
 
-The normal receiver on `4317/4318` is reserved for the management-cluster route. Remote HTTP sources use separate listener ports selected by the authenticated PR39 proxy mapping. The checked-in `tenant_fixture_a` and `standalone_linux_fixture` identities and ports (`4328` and `4338`) are synthetic test values. A source must not be added until its real cluster or host identity is in the accepted inventory and its credential is explicitly mapped. Unknown credentials have no proxy mapping and are denied. Client headers, resource attributes, and service names cannot select an identity.
+The normal receiver on `4317/4318` is reserved for the management-cluster route. The LAN proxy maps authenticated `codex-agent` writes to the metrics-only HTTP receiver on `4348`. Fleet HTTP sources use separate listener ports selected by the staged proxy mapping. The checked-in `tenant_fixture_a` and `standalone_linux_fixture` identities and ports (`4328` and `4338`) are synthetic test values. A source must not be added until its real cluster or host identity is in the accepted inventory and its credential is explicitly mapped. Unknown credentials have no proxy mapping and are denied. Client headers, resource attributes, and service names cannot select an identity.
 
 Identity is overwritten per receiver before records enter the shared limiter, redaction, or batch path. Cluster routes set `k8s.cluster.name`; standalone hosts remove that key and set `host.name`. The staged source-routing config and `compose.py` renderer are in `staged/proxy-compat/`; the renderer reads the actual PR39 ConfigMap and composes with PR39's exact POST-only routes, Basic auth, stripped `Authorization`, and body/query-safe logs. Basic authentication completes on the front server before a private Unix-socket listener applies per-source request limits. Invalid passwords cannot consume a valid source quota. The sender header is overwritten and stripped before the gateway. The additive proxy egress policy permits the new source ports; gateway policy also allows its Prometheus self-scrape. It is not activated here.
 
@@ -30,8 +30,11 @@ To inspect the staged PR39 composition, run `python3 staged/proxy-compat/compose
 
 Run `tests/verify.sh` with pinned Alloy and Kustomize/Helm binaries. Set `KUBECONFORM` for Kubernetes schema validation (the default registry skips ServiceMonitor; parent validation also checked it directly against the CRD shipped in kube-prometheus-stack 68.4.5), `TEMPO_BINARY`, `LOKI_BINARY`, and `PROMETHEUS_BINARY` to run the disposable three-backend fixture, and `NGINX_BINARY` plus `ACCESS_COMPONENT=/path/to/observability-ingress` to exercise the composed proxy with fake credentials. The fixtures use synthetic source mappings only. Runtime validation covers source identity, adversarial redaction contexts, real metric datapoint/resource/scope label filtering, all three routes, actual queue-full loss and retry expiry with unchanged production timings, and backend recovery. A SIGKILL with queued metrics proves the documented loss; a fresh trace ID proves delivery after restart. Staged proxy config has its own optional loopback test when the pinned nginx binary is available.
 
-The live Service admits the management canary on 4317/4318. Its network policy
-restricts those ports to the canary, and Prometheus scrapes 12345. Remote source
-mappings, private remote ingestion, and payload capture remain staged. The pod
+The management Service admits the canary on 4317/4318 and the LAN metrics
+proxy on 4348. Prometheus scrapes 12345. The LAN receiver stamps
+`host.name=codex-agent`, clears Kubernetes resource attributes and filters
+datapoints older than five minutes before batching. See the [LAN metrics
+runbook](../observability-ingress/RUNBOOK.md#codex-agent-lan-metrics).
+Fleet write routes and payload capture remain staged. The pod
 mounts a bounded disposable directory at `/tmp/alloy`. Queued telemetry may
 be lost on restart. [Management acceptance record](../observability-preflight/README.md)

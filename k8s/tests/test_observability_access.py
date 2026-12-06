@@ -131,6 +131,27 @@ class RenderableLayout(unittest.TestCase):
         self.assertNotIn("observability-ingress/overlays/management", appset)
         self.assertTrue((COMPONENT / "staged/backend-networkpolicies/kustomization.yaml").is_file())
 
+    def test_codex_agent_lan_metrics_route(self):
+        lan = COMPONENT / "overlays/codex-agent-lan"
+        appset = (ROOT / "k8s/argocd/applicationsets/management/apps-control-plane.yaml").read_text()
+        self.assertIn("observability-ingress/overlays/codex-agent-lan", appset)
+        docs = docs_under(lan)
+        ingress = resource(docs, "Ingress", "otlp-metrics-lan")["spec"]
+        self.assertEqual(ingress["ingressClassName"], "cilium")
+        rule, = ingress["rules"]
+        self.assertEqual(ingress["tls"][0]["hosts"], [rule["host"]])
+        route, = rule["http"]["paths"]
+        self.assertEqual((route["pathType"], route["path"]), ("Exact", "/v1/metrics"))
+        self.assertEqual(route["backend"]["service"], {"name": "telemetry-proxy", "port": {"name": "http"}})
+        policy = resource(docs, "CiliumNetworkPolicy", "telemetry-proxy-lan")["spec"]
+        self.assertEqual(policy["ingress"], [{"fromEntities": ["ingress"], "toPorts": [
+            {"ports": [{"port": "8080", "protocol": "TCP"}]}]}])
+        self.assertEqual({port["port"] for rule in policy["egress"] for group in rule["toPorts"]
+                          for port in group["ports"]}, {"53", "4348"})
+        item, = resource(docs, "ExternalSecret", "telemetry-proxy-auth")["spec"]["data"]
+        self.assertEqual((item["secretKey"], item["remoteRef"]["key"], item["remoteRef"]["property"]),
+                         ("htpasswd", "Codex Agent OTLP Metrics", "htpasswd"))
+
     def test_all_component_and_staged_yaml_parses(self):
         files = list(COMPONENT.rglob("*.yaml")) + list((PROM / "staged").rglob("*.yaml"))
         self.assertTrue(files)
@@ -261,7 +282,7 @@ class RuntimeSecurityAndMatrix(unittest.TestCase):
         self.assertIn("alloy-otlp-gateway.alloy.svc.cluster.local", (COMPONENT / "base/configmap-proxy.yaml").read_text())
 
     def test_proxy_runtime_is_nonroot_and_readonly(self):
-        deployment = load_docs(COMPONENT / "base/deployment-proxy.yaml")[0]
+        deployment = load_docs(COMPONENT / "base/workload/deployment-proxy.yaml")[0]
         pod = deployment["spec"]["template"]["spec"]
         container = pod["containers"][0]
         self.assertTrue(pod["securityContext"]["runAsNonRoot"])

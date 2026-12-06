@@ -1,0 +1,24 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: otlp-metrics-lan
+  namespace: observability-ingress
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    ingress.cilium.io/force-https: enabled
+    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
+spec:
+  ingressClassName: cilium
+  tls:
+    - hosts: [otel-metrics.prod.fondevilla.io]
+      secretName: otel-metrics-lan-tls
+  rules:
+    - host: otel-metrics.prod.fondevilla.io
+      http:
+        paths:
+          - path: /v1/metrics
+            pathType: Exact
+            backend:
+              service:
+                name: telemetry-proxy
+                port: {name: http}

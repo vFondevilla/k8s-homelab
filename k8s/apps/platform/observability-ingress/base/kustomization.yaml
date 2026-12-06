@@ -1,11 +1,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - namespace.yaml
+  - workload
   - externalsecret-proxy-auth.yaml
   - configmap-proxy.yaml
-  - deployment-proxy.yaml
-  - service-proxy.yaml
   - networkpolicy.yaml
   - ingress-telemetry.yaml
   - ingress-grafana-tailscale.yaml

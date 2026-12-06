@@ -30,6 +30,7 @@ spec:
                 - path: k8s/apps/platform/alloy-otlp-gateway/overlays/management
                 - path: k8s/apps/platform/garage/overlays/management
                 - path: k8s/apps/platform/tempo/overlays/management
+                - path: k8s/apps/platform/observability-ingress/overlays/codex-agent-lan
                 - path: k8s/apps/platform/observability-preflight/overlays/management
                 - path: k8s/apps/workloads/hwpo-flex/overlays/management
                 - path: k8s/apps/platform/external-dns/overlays/management
