@@ -87,6 +87,12 @@ prometheus:
       targetPort: 9153
       selector:
         k8s-app: kube-dns
+kubeEtcd:
+  # cp2 is the live cluster's only control-plane node. Its etcd metrics
+  # endpoint is plain HTTP on 2381, so the chart-rendered bearerTokenFile
+  # is stripped by the Kustomize patch in kustomization.yaml.
+  endpoints:
+    - 10.1.0.11
 alertmanager:
   alertmanagerSpec:
     # Keep the operator's current config until the replacement Slack item is Ready.
