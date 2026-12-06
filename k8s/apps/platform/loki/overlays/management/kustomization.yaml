@@ -1,11 +1,26 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - ../../base
-helmCharts:
-  - name: loki
-    repo: https://grafana.github.io/helm-charts
-    version: 6.55.0
-    releaseName: loki
-    namespace: loki
-    valuesFile: values.yaml
+  - ../management-garage
+  - networkpolicy.yaml
+patches:
+  # A separate claim preserves storage-loki-0 for an isolated MinIO restore.
+  - target:
+      kind: StatefulSet
+      name: loki
+    patch: |-
+      - op: test
+        path: /spec/volumeClaimTemplates/0/metadata/name
+        value: storage
+      - op: replace
+        path: /spec/volumeClaimTemplates/0/metadata/name
+        value: garage-wal
+      - op: test
+        path: /spec/template/spec/containers/0/volumeMounts/3/mountPath
+        value: /var/loki
+      - op: replace
+        path: /spec/template/spec/containers/0/volumeMounts/3/name
+        value: garage-wal
+      - op: add
+        path: /spec/persistentVolumeClaimRetentionPolicy
+        value: {whenDeleted: Retain, whenScaled: Retain}

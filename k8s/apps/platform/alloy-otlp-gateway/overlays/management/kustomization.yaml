@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: alloy
 resources:
   - ../../base
+  - ../../staged/networkpolicies
 patches:
   - target:
       kind: ConfigMap
@@ -34,3 +35,35 @@ patches:
       - op: add
         path: /metadata/namespace
         value: alloy
+  - target:
+      kind: NetworkPolicy
+      name: alloy-otlp-gateway-ingress
+    patch: |-
+      - op: test
+        path: /spec/ingress/0/ports/0/port
+        value: 4328
+      - op: remove
+        path: /spec/ingress/0
+      - op: replace
+        path: /spec/ingress/1/from
+        value:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: observability-preflight
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: otel-core-canary
+  - target:
+      kind: Service
+      name: alloy-otlp-gateway
+    patch: |-
+      - op: test
+        path: /spec/ports/3/port
+        value: 4328
+      - op: test
+        path: /spec/ports/4/port
+        value: 4338
+      - op: remove
+        path: /spec/ports/4
+      - op: remove
+        path: /spec/ports/3

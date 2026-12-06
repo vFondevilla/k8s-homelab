@@ -1,0 +1,5 @@
+# Add only after the ExternalSecret is Ready and its alertmanager.yaml passes amtool.
+alertmanager:
+  alertmanagerSpec:
+    useExistingSecret: true
+    configSecret: alertmanager-slack-config

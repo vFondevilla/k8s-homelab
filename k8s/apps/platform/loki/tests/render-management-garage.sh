@@ -24,7 +24,7 @@ if sys.argv[3]:
     path.write_text(yaml.safe_dump(k))
 PY
 "$KUSTOMIZE" build --enable-helm --helm-command "$HELM" \
-  "$work/loki/overlays/management-garage" >"$work/rendered.yaml"
+  "$work/loki/overlays/management" >"$work/rendered.yaml"
 python3 "$component/tests/check-rendered-config.py" "$work/rendered.yaml"
 if [[ -n "${RENDER_OUTPUT:-}" ]]; then
   cp -- "$work/rendered.yaml" "$RENDER_OUTPUT"

@@ -5,6 +5,9 @@ garage:
   # Single-node mode: StatefulSet replica 1, `garage server --single-node`,
   # replication_factor = 1 in the rendered garage.toml.
   singleNode: true
+  # The single-node server does not need cluster-wide CRD administration.
+  noClusterRole: true
+  kubernetesSkipCrd: true
   replicationFactor: "1"
 
   # sqlite is the durability-first engine choice. On a single iSCSI zvol behind

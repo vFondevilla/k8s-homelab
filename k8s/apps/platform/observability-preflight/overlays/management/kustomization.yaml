@@ -4,8 +4,8 @@ namespace: observability-preflight
 resources:
   - namespace.yaml
   - pvc.yaml
-  - jobs.yaml
+  - canary.yaml
 configMapGenerator:
-  - name: storage-probe
+  - name: otel-core-canary
     files:
-      - probe.py
+      - canary.py

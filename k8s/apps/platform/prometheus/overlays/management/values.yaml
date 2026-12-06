@@ -1,6 +1,13 @@
 namespaceOverride: prom
 crds:
   enabled: false
+prometheus-node-exporter:
+  # Cover the control plane. Let other administrator and Cilium taints keep
+  # the DaemonSet off nodes that cannot currently run a collector.
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
 grafana:
   enabled: true
   persistence:
@@ -37,9 +44,26 @@ prometheus:
           - prometheus.prod.fondevilla.io
         secretName: prometheus-tls
   prometheusSpec:
-    # VFO-65 stages OTLP/remote-write activation after the private access
-    # controls are verified. This secret cutover must not enable writes
-    # through the existing Cilium ingress before those controls are ready.
+    retention: 30d
+    retentionSize: 130GB
+    # The management gateway uses OTLP. Remote-write senders are staged separately.
+    enableFeatures: [exemplar-storage]
+    exemplars:
+      maxSize: 100000
+    tsdb:
+      outOfOrderTimeWindow: 1h
+    additionalConfig:
+      enableOTLPReceiver: true
+      otlp:
+        translationStrategy: UnderscoreEscapingWithSuffixes
+        promoteResourceAttributes:
+          - service.name
+          - service.namespace
+          - service.instance.id
+          - service.version
+          - deployment.environment.name
+          - k8s.cluster.name
+          - host.name
     ruleSelectorNilUsesHelmValues: false
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false
@@ -47,8 +71,10 @@ prometheus:
     scrapeconfigSelectorNilUsesHelmValues: false
     storageSpec:
       volumeClaimTemplate:
+        metadata:
+          name: iscsi-db
         spec:
-          storageClassName: nfs-csi
+          storageClassName: truenas-iscsi
           accessModes:
             - ReadWriteOnce
           resources:
@@ -63,8 +89,6 @@ prometheus:
         k8s-app: kube-dns
 alertmanager:
   alertmanagerSpec:
-    # kube-prometheus-stack 68.4.5 wires these fields into the Alertmanager
-    # CR. ExternalSecret creates this Secret from 1Password; it is staged
-    # separately and must be Ready before the chart cutover is synced.
-    configSecret: alertmanager-slack-config
+    # Keep the operator's current config until the replacement Slack item is Ready.
+    # This chart must never generate or prune the running credentials.
     useExistingSecret: true

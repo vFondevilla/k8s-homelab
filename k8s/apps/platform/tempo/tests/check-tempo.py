@@ -97,13 +97,13 @@ sm = yaml.safe_load((COMPONENT / "overlays/management/servicemonitor.yaml").read
 check(sm["spec"]["endpoints"][0]["port"] == "tempo-prom-metrics", "ServiceMonitor must scrape tempo-prom-metrics")
 check(values["serviceMonitor"]["enabled"] is False, "chart ServiceMonitor must stay off (phantom jaeger-metrics endpoint)")
 check(values["tempoQuery"]["enabled"] is False, "tempo-query sidecar must stay disabled; query API is internal")
-check(values["networkPolicy"]["enabled"] is False, "network policy stays staged until live labels are verified")
+check(values["networkPolicy"]["enabled"] is False, "the management overlay supplies the scoped ingress policy")
 
-# Registration must remain staged: patch exists, ApplicationSet untouched.
+# The management ApplicationSet owns the deployed overlay.
 patch = json.loads((COMPONENT / "registration/applicationset-tempo.patch.json").read_text())
 check(patch[0]["value"]["path"] == "k8s/apps/platform/tempo/overlays/management", "registration patch path mismatch")
 appset = (ROOT / "k8s/argocd/applicationsets/management/apps-control-plane.yaml").read_text()
-check("tempo/overlays/management" not in appset, "tempo must NOT be registered in the live ApplicationSet yet")
+check(appset.count("path: k8s/apps/platform/tempo/overlays/management") == 1, "expected one Tempo registration")
 
 # When supplied, verify key identities from the complete Helm/Kustomize output.
 rendered_path = os.environ.get("RENDERED_MANIFEST")

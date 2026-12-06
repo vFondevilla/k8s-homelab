@@ -1,58 +1,59 @@
-# Core OTel storage preflight
+# Management OpenTelemetry rollout
 
-The first rollout covers Garage, Tempo, the Alloy OTLP gateway, Prometheus/Loki
-storage and receivers, and Grafana correlation. Fleet/device onboarding remains
-separate. This application checks a **new dedicated 1 GiB iSCSI PVC** before any
-existing database volume is changed.
+The management canary sends one metric, one log and one trace through
+`alloy-otlp-gateway.alloy.svc:4318`. Grafana queries Prometheus, Loki and Tempo
+using its existing authenticated LAN ingress. The gateway admits the named
+canary from this namespace. Its Service exposes the management intake and
+scrape ports. Remote senders and the dedicated Grafana Tailscale ingress are staged.
 
-Argo runs the write hook on `worker01`, removes the completed writer pod, then
-runs the readback Job on `node09`. Those are healthy management nodes in the
-2026-12-05 inventory. Both jobs run as UID/GID 65534 with `fsGroup: 65534`, no
-service-account token, and restricted pod security. They write about 66 MiB and
-record 256 synchronous 4 KiB writes. The reader verifies both file sizes and
-SHA-256 digests after the node handoff. Its JSON log contains the measured fsync
-latencies and available filesystem space.
+## Live evidence, December 5–6, 2026 UTC
 
-This verifies provisioning, ordinary detach/attach, unprivileged volume access,
-and readback. It does **not** prove power-loss durability, forced-detach fencing,
-production throughput, or Prometheus migration correctness. A failed Job blocks
-the storage rollout. No existing Prometheus, Loki, MinIO or NAS data is mounted.
+| Check | Result |
+| --- | --- |
+| iSCSI handoff | A 1 GiB disposable claim was written on `worker01` and mounted read-only on cordoned `node07`. Both file checksums matched. The 256 fsyncs measured 4.899 ms median and 16.325 ms p99. Bulk write throughput was 43.35 MiB/s. The storage Jobs are retired. |
+| Prometheus | Copied 17 immutable blocks, stopped the original writer, then compared the entire TSDB and WAL by SHA-256 before publishing the destination. The single writer mounts `iscsi-db-prometheus-kube-prometheus-stack-prometheus-0`, a 200 GiB iSCSI claim. The six-day historical `count(up)` returned 43 before and after the migration. |
+| Capacity | The preflight observed 7.69 GB of logical data over about 10.5 days, 149k series and 5.45k samples/s. At this volume a 30-day projection is about 22 GB. The 130 GB retention cap leaves headroom on the 200 GiB claim. Alert rules watch size-triggered deletion and less than 30% free space. Re-measure when onboarding senders. |
+| Garage | All eight ESO items synced from the Lab vault. The bootstrap verified scoped S3 credentials, bucket grants and the seven-day payload lifecycle. Garage holds Loki chunks and Tempo blocks on its 10 GiB metadata and 100 GiB data claims. Full LLM payload capture remains staged. |
+| Loki | `loki-0` serves new logs using `garage-wal-loki-0` and the Garage `loki-chunks` bucket. The old `storage-loki-0` claim remains bound, with its StatefulSet owner reference removed. Historical MinIO datasets are reserved for a separate restore. Loki retention is 336 hours. |
+| Correlation | At 23:54:31 UTC on December 5, Grafana returned `lab_otel_canary` with value `1796514871`, the Loki log carrying the matching span and trace IDs, and the Tempo span named `otel-core-canary`. Trace ID `8ae9694252705b26cb31f302e8bd660e` was also retrievable using Tempo's blocks-only query after a flush to Garage. Tempo retention is 168 hours. |
+| Access | LAN HTTPS returned 401 for anonymous datasource access and 200 with an authenticated Grafana account. The dedicated Tailscale ingress is pending the tailnet tag policy. Fleet ingestion and a WAN reachability check remain separate. |
 
-The claim is protected from Argo pruning and its StorageClass is `Retain`.
-Record its actual PV and zvol identity before cleanup. Remove only this test
-claim/volume after the rollout evidence is captured; preserve unrelated datasets.
-The writer refuses to overwrite a previous test. For a repeat, use a fresh test
-claim and explicitly recreate the Jobs after the earlier pods have terminated.
+The old Prometheus NFS claim and its Retain PV `prometheus-pv` remain bound for
+recovery. Grafana's existing volume and manually configured Loki datasource UID
+remain available. The new `Loki (Garage)` and `Tempo` sources use stable UIDs
+`loki` and `tempo`. Elapsed retention and storage failure recovery need longer
+observation. The TrueNAS snapshot and replication exclusions for both Garage
+volumes must be reconfirmed before enabling LLM payload capture.
 
-## Live baseline, 2026-12-05
+## Repeat the canary
 
-- Prometheus/Grafana/Alertmanager are running. The Prometheus Application has
-  automatic sync disabled and a running operation blocked by node-exporter on
-  `node08`. Its Secret and Alertmanager resources are out of sync. Do not
-  terminate the operation or change its reconciliation policy without resolving
-  the workload and replacement-Secret prerequisites.
-- Prometheus still uses a Bound 200 GiB `nfs-csi` claim and ten-day retention.
-  Its NFS data must be copied with all writers stopped and retained for rollback.
-- Loki's main container is running but unready. The old MinIO Secret and PVC
-  remain present; historical MinIO files and snapshots must be preserved.
-- Garage, Tempo, OTLP gateway, private telemetry ingress and payload reader have
-  no registered Argo Applications yet.
-- TrueNAS reports 1,621,599,010,624 bytes available in
-  `flash/democratic-csi/control-plane/iscsi`; `truenas-iscsi` is ext4/RWO with
-  `Retain`. The configured snapshot task covers `flash/couchdb`; the replication
-  task covers `SSD`. Neither currently includes the Garage destination parent.
-  Verify the actual new zvol paths again before payload capture starts.
-- `10.1.0.11` is a reachable management API/Talos endpoint. The old VIP is
-  unreachable from the operator environment. The available Argo account is
-  read-only; both repository Talos bundles have CAs different from this node.
-  Current Kubernetes deployment credentials are still required for the controlled
-  database migration and direct in-cluster acceptance checks.
-- The `argocd` and `in-cluster-argocd` root Applications also have automatic
-  sync disabled. Merging the ApplicationSet registration alone will not apply
-  it. A credential with the required write access is needed to reconcile this
-  targeted change; do not enable broad root auto-sync as an access workaround.
+The CronJob is suspended. To send a fresh flow on demand, use a unique Job
+name and read its trace ID and Unix timestamp from the completed pod.
 
-Only storage preflight is registered by this change. Register Garage after this
-test and its root/RPC ExternalSecrets succeed; create native Garage credentials
-before starting dependent backends. Preserve the staged migration sequencing in
-the existing Prometheus and Loki runbooks.
+```sh
+namespace=observability-preflight
+run=otel-canary-$(date -u +%s)
+kubectl -n "$namespace" create job "$run" --from=cronjob/otel-core-canary
+kubectl -n "$namespace" wait --for=condition=complete "job/$run" --timeout=120s
+kubectl -n "$namespace" logs "job/$run"
+```
+
+Open Explore on Grafana with the canary's time range. Query
+`lab_otel_canary{service_name="otel-core-canary",k8s_cluster_name="management"}`
+in Prometheus. Filter `{service_name="otel-core-canary",k8s_cluster_name="management"}`
+by the printed trace ID in Loki. Paste that ID into Tempo's trace-ID query.
+
+## Operational handoff
+
+The replacement Slack webhook belongs in the Lab item `Alertmanager Slack Webhook`,
+field `webhook_url`. The current Alertmanager keeps the operator's existing
+config Secret. Its live metadata protects it from pruning during this handoff.
+Once the replacement is stored, apply the staged ExternalSecret, verify its
+Ready condition and validate its config with amtool. Then apply the staged
+`cutover-values.yaml` setting and verify delivery. Revoke the exposed webhook
+at Slack and retire the old Secret after confirming the receiver transition.
+
+The `jobs.yaml` storage worksheet is outside the active Kustomization. Its
+node07 reader was approved for a single isolated run. Future preflights need
+a new empty claim and a pair of suitable nodes. The current canary uses no PVC
+and follows normal scheduling.

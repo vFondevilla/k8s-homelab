@@ -1,11 +1,9 @@
-# STAGED ONLY. Deliberately absent from k8s/argocd/applicationsets/management/
-# apps-control-plane.yaml, whose explicit directory list is what registers an
-# overlay. Activation requires the gates in ../../migration/README.md.
+# Garage chart inputs shared by the management cutover overlay.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: loki
 resources:
-  - namespace.yaml
+  - ../../base
   - external-secret.yaml
 helmCharts:
   - name: loki

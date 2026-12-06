@@ -23,10 +23,15 @@ def digest(path):
 
 def write(directory, node):
     directory.mkdir(exist_ok=True)
-    # Do not overwrite any data, including an earlier probe. A repeat run
-    # must use a fresh, explicitly identified test PVC.
+    # An Argo resync can rerun the hook. Reuse only a fully verified earlier
+    # probe from this writer; never overwrite existing bytes or measurements.
     if any(directory.iterdir()):
-        raise ValueError("probe directory is not empty")
+        if {p.name for p in directory.iterdir()} != {"data.bin", "sync.bin", "manifest.json"}:
+            raise ValueError("probe directory contains unrecognized files")
+        result = verify(directory)
+        if result["writer_node"] != node:
+            raise ValueError("existing probe belongs to another writer")
+        return {"phase": "write", "reused": True, **result}
     data = directory / "data.bin"
     started = time.monotonic()
     with data.open("xb") as stream:
@@ -69,10 +74,10 @@ def write(directory, node):
     return {"phase": "write", **result}
 
 
-def read(directory, node):
+def verify(directory):
     result = json.loads((directory / "manifest.json").read_text())
-    if result.get("schema") != 1 or result.get("writer_node") == node:
-        raise ValueError("readback requires schema 1 and a different node")
+    if result.get("schema") != 1 or result.get("bytes") != len(BLOCK) * BLOCKS or result.get("sync_bytes") != SYNCS * 4096:
+        raise ValueError("unrecognized probe manifest")
     for filename, size_key, hash_key in [
         ("data.bin", "bytes", "sha256"),
         ("sync.bin", "sync_bytes", "sync_sha256"),
@@ -80,6 +85,13 @@ def read(directory, node):
         data = directory / filename
         if data.stat().st_size != result[size_key] or digest(data) != result[hash_key]:
             raise ValueError("persistent data verification failed")
+    return result
+
+
+def read(directory, node):
+    result = verify(directory)
+    if result.get("writer_node") == node:
+        raise ValueError("readback requires a different node")
     return {"phase": "readback", "reader_node": node, "verified": True, **result}
 
 

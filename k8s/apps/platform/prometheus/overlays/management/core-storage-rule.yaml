@@ -1,0 +1,23 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: prometheus-iscsi-storage
+  namespace: prom
+spec:
+  groups:
+    - name: management-prometheus-storage
+      rules:
+        - alert: PrometheusHistoryRemovedBySize
+          expr: increase(prometheus_tsdb_size_retentions_total{namespace="prom"}[1h]) > 0
+          labels: {severity: warning}
+          annotations:
+            summary: Size retention removed management Prometheus history
+            description: Compare TSDB ingestion and volume headroom with the 30-day target before raising the size limit.
+        - alert: PrometheusDatabaseLowFreeSpace
+          expr: |
+            kubelet_volume_stats_available_bytes{namespace="prom",persistentvolumeclaim="iscsi-db-prometheus-kube-prometheus-stack-prometheus-0"}
+            / kubelet_volume_stats_capacity_bytes{namespace="prom",persistentvolumeclaim="iscsi-db-prometheus-kube-prometheus-stack-prometheus-0"} < 0.30
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: Management Prometheus iSCSI volume has less than 30% free space

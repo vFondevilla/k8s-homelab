@@ -291,12 +291,8 @@ def test_registration_patch():
           patch[0]["value"]["path"] == "k8s/apps/platform/garage/overlays/management")
     appset = load_yaml_docs(ROOT.parent.parent.parent / "argocd" / "applicationsets" / "management" / "apps-control-plane.yaml")[0]
     dirs = appset["spec"]["generators"][0]["matrix"]["generators"][1]["git"]["directories"]
-    check("component is NOT yet registered (staged)",
-          "k8s/apps/platform/garage/overlays/management" not in [d["path"] for d in dirs])
-    # Simulate applying the JSON6902 add to prove the path resolves.
-    dirs.append(patch[0]["value"])
-    check("patch applies to the live ApplicationSet",
-          dirs[-1]["path"] == "k8s/apps/platform/garage/overlays/management")
+    check("management overlay is registered exactly once",
+          [d["path"] for d in dirs].count(patch[0]["value"]["path"]) == 1)
 
 
 def main():

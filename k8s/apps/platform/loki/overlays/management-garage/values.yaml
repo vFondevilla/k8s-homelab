@@ -1,7 +1,3 @@
-# STAGED ONLY. This overlay is deliberately NOT registered in the management
-# ApplicationSet. Merging this file changes nothing live. Apply it only after
-# every gate in ../../migration/README.md passes.
-#
 # Target: the existing single-binary Loki (Application `in-cluster-loki`,
 # namespace `loki`, Helm release `loki`, chart 6.55.0 / Loki 3.6.7) moved from
 # the dead MinIO endpoints to Garage (`garage.garage.svc:3900`, region
@@ -123,7 +119,7 @@ singleBinary:
     # only affects fresh provisioning, never a rebind of the existing claim.
     size: 10Gi
     storageClass: truenas-iscsi
-    # Preserve WAL/cache data and the `storage-loki-0` PVC identity. The
+    # The management overlay supplies the separate WAL claim name. The
     # chart only emits persistentVolumeClaimRetentionPolicy when
     # enableStatefulSetAutoDeletePVC is true; its defaults (true + Delete)
     # would destroy the WAL/cache volume on scale or delete events.

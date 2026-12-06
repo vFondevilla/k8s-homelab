@@ -1,6 +1,6 @@
 # Alloy OTLP gateway
 
-Source-only gateway component for VFO-68. It is a distinct, single-replica Alloy release (chart `1.16.0`, Alloy `v1.22.0`) in the existing `alloy` namespace. The existing node/cluster Alloy release is not changed. This role receives OTLP only; it does not scrape or tail files.
+The management cluster runs the VFO-68 gateway. It is a distinct, single-replica Alloy release (chart `1.16.0`, Alloy `v1.22.0`) in the existing `alloy` namespace. The existing node/cluster Alloy release is not changed. This role receives OTLP only; it does not scrape or tail files.
 
 ## Routing and identity
 
@@ -30,4 +30,8 @@ To inspect the staged PR39 composition, run `python3 staged/proxy-compat/compose
 
 Run `tests/verify.sh` with pinned Alloy and Kustomize/Helm binaries. Set `KUBECONFORM` for Kubernetes schema validation (the default registry skips ServiceMonitor; parent validation also checked it directly against the CRD shipped in kube-prometheus-stack 68.4.5), `TEMPO_BINARY`, `LOKI_BINARY`, and `PROMETHEUS_BINARY` to run the disposable three-backend fixture, and `NGINX_BINARY` plus `ACCESS_COMPONENT=/path/to/observability-ingress` to exercise the composed proxy with fake credentials. The fixtures use synthetic source mappings only. Runtime validation covers source identity, adversarial redaction contexts, real metric datapoint/resource/scope label filtering, all three routes, actual queue-full loss and retry expiry with unchanged production timings, and backend recovery. A SIGKILL with queued metrics proves the documented loss; a fresh trace ID proves delivery after restart. Staged proxy config has its own optional loopback test when the pinned nginx binary is available.
 
-Still gated: actual inventory and credential-to-source mapping; acceptance and composition of PR39/PR43 stage-c/PR45/PR47/PR49; live selectors and rates; production resource sizing; live cluster/API/PVC verification; real Garage outage and retention proof; and Argo ApplicationSet registration. Payload-reader access was selected on 2026-12-04: authenticated HTTPS on both LAN and Tailscale, matching Grafana. Its DNS/TLS, Cilium policy, ACL and private-access evidence remain separate rollout gates. No live endpoint or Argo application is created by this component.
+The live Service admits the management canary on 4317/4318. Its network policy
+restricts those ports to the canary, and Prometheus scrapes 12345. Remote source
+mappings, private remote ingestion, and payload capture remain staged. The pod
+mounts a bounded disposable directory at `/tmp/alloy`. Queued telemetry may
+be lost on restart. [Management acceptance record](../observability-preflight/README.md)

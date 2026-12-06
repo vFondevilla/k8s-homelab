@@ -5,7 +5,7 @@ metadata:
   annotations:
     argocd.argoproj.io/hook: Sync
     argocd.argoproj.io/sync-wave: "1"
-    # Release the first pod's mount before scheduling the reader on node09.
+    # Release the first pod's mount before scheduling the reader on node07.
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
 spec:
   backoffLimit: 0
@@ -72,7 +72,13 @@ spec:
       restartPolicy: Never
       automountServiceAccountToken: false
       nodeSelector:
-        kubernetes.io/hostname: node09
+        kubernetes.io/hostname: node07
+      # User-approved temporary readback on this healthy, cordoned node.
+      # Keep the cordon in place; do not tolerate unreachable/not-ready taints.
+      tolerations:
+        - key: node.kubernetes.io/unschedulable
+          operator: Exists
+          effect: NoSchedule
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534

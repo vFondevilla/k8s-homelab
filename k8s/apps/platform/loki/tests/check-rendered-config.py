@@ -51,9 +51,12 @@ if any(value == 'Delete' for value in sts['spec'].get('persistentVolumeClaimRete
     fail('Loki PVCs must not be automatically deleted')
 claim_templates = [claim for sts in statefulsets
                    for claim in sts["spec"].get("volumeClaimTemplates", [])]
-if not any(claim["metadata"]["name"] == "storage" for claim in claim_templates):
-    fail("storage-loki-0 PVC identity is missing")
-claim = next(c for c in claim_templates if c['metadata']['name'] == 'storage')['spec']
+if not any(claim["metadata"]["name"] == "garage-wal" for claim in claim_templates):
+    fail("a separate Garage WAL claim is required")
+claim = next(c for c in claim_templates if c['metadata']['name'] == 'garage-wal')['spec']
+writer = next(c for c in sts["spec"]["template"]["spec"]["containers"] if c["name"] == "loki")
+if not any(m["name"] == "garage-wal" and m["mountPath"] == "/var/loki" for m in writer["volumeMounts"]):
+    fail("Loki must mount the fresh claim at its storage path")
 if (claim.get('storageClassName') != 'truenas-iscsi'
         or claim['resources']['requests']['storage'] != '10Gi'):
     fail('staged WAL class/size differs from the provisional contract')
