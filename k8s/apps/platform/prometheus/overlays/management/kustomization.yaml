@@ -4,6 +4,7 @@ resources:
   - ../../base
   - scrapeconfig-external.yaml
   - scrapeconfig-local-llm.yaml
+  - scrapeconfig-gx10-vllm.yaml
   - core-access.yaml
   - core-storage-rule.yaml
 configMapGenerator:
@@ -35,6 +36,14 @@ configMapGenerator:
     namespace: prom
     files:
       - dashboards/local-llm-inference.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+  - name: grafana-dashboard-gx10-vllm
+    namespace: prom
+    files:
+      - dashboards/gx10-vllm.json
     options:
       disableNameSuffixHash: true
       labels:
