@@ -1,0 +1,44 @@
+---
+- name: Create the Alloy configuration directory
+  ansible.builtin.file:
+    path: '{{ alloy_config_dir }}'
+    state: directory
+    mode: '0750'
+    owner: '{{ "root" if alloy_service_scope == "system" else omit }}'
+    group: '{{ alloy_service_group if alloy_service_scope == "system" else omit }}'
+
+- name: Create the Alloy state directory
+  ansible.builtin.file:
+    path: '{{ alloy_state_dir }}'
+    state: directory
+    mode: '0750'
+    owner: '{{ alloy_service_user if alloy_service_scope == "system" else omit }}'
+    group: '{{ alloy_service_group if alloy_service_scope == "system" else omit }}'
+
+- name: Install the private telemetry credential file
+  ansible.builtin.template:
+    src: telemetry.env.j2
+    dest: '{{ alloy_config_dir }}/telemetry.env'
+    mode: '0640'
+    owner: '{{ "root" if alloy_service_scope == "system" else omit }}'
+    group: '{{ alloy_service_group if alloy_service_scope == "system" else omit }}'
+  no_log: true
+  when: alloy_telemetry_auth_header | length > 0
+  notify: Restart Alloy
+
+- name: Remove a stale credential file when no credential is configured
+  ansible.builtin.file:
+    path: '{{ alloy_config_dir }}/telemetry.env'
+    state: absent
+  when: alloy_telemetry_auth_header | length == 0
+  notify: Restart Alloy
+
+- name: Render and validate the Alloy configuration
+  ansible.builtin.template:
+    src: config.alloy.j2
+    dest: '{{ alloy_config_dir }}/config.alloy'
+    mode: '0644'
+    owner: '{{ "root" if alloy_service_scope == "system" else omit }}'
+    group: '{{ alloy_service_group if alloy_service_scope == "system" else omit }}'
+    validate: '{{ alloy_binary_path }} validate %s'
+  notify: Restart Alloy

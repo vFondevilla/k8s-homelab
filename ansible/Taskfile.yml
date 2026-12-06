@@ -56,6 +56,16 @@ tasks:
     cmds:
       - ansible-playbook -i inventory.yml proxmox.yml
 
+  observability:
+    desc: Reconcile VFO-71 Alloy telemetry agents on observability_hosts
+    cmds:
+      - ansible-playbook -i inventory.yml observability.yml {{.CLI_ARGS}}
+
+  observability:check:
+    desc: Preview VFO-71 Alloy telemetry changes
+    cmds:
+      - ansible-playbook -i inventory.yml observability.yml --check --diff {{.CLI_ARGS}}
+
   router:restart-nextdns:
     desc: Restart NextDNS on the UniFi gateway
     cmds:

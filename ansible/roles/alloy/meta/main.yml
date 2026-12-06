@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  author: vFondevilla
+  description: >-
+    Pinned, opt-in Grafana Alloy host telemetry agent for standalone Linux
+    hosts (VFO-71). Inert until remote endpoints and per-host credentials
+    are supplied from the accepted PR39 proxy inventory.
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Fedora
+      versions: ["43"]
+    - name: Ubuntu
+      versions: ["24.04"]
+    - name: Debian
+      versions: ["12"]
+dependencies: []

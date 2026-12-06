@@ -1,0 +1,31 @@
+---
+- name: Ensure the unit directory exists on a fresh user account
+  ansible.builtin.file:
+    path: "{{ alloy_unit_path | dirname }}"
+    state: directory
+    mode: '0755'
+
+- name: Install the Alloy systemd unit
+  ansible.builtin.template:
+    src: alloy.service.j2
+    dest: '{{ alloy_unit_path }}'
+    mode: '0644'
+    owner: '{{ "root" if alloy_service_scope == "system" else omit }}'
+    group: '{{ "root" if alloy_service_scope == "system" else omit }}'
+  register: alloy_unit
+  notify: Restart Alloy
+
+- name: Reload the systemd manager when the unit changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    scope: '{{ alloy_service_scope }}'
+  environment: '{{ alloy_user_env }}'
+  when: alloy_unit.changed
+
+- name: Enable and start Alloy
+  ansible.builtin.systemd_service:
+    name: '{{ alloy_service_name }}.service'
+    enabled: true
+    state: started
+    scope: '{{ alloy_service_scope }}'
+  environment: '{{ alloy_user_env }}'

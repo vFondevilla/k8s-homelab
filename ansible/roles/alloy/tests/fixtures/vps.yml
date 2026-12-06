@@ -1,0 +1,12 @@
+---
+# Render fixture: VPS host profile with placeholder endpoints.
+alloy_host_name: vps
+alloy_remote_write_url: https://telemetry.invalid.example/api/v1/write
+alloy_loki_push_url: https://telemetry.invalid.example/loki/api/v1/push
+alloy_otlp_endpoint: https://telemetry.invalid.example
+alloy_otlp_receiver: true
+alloy_telemetry_auth_header: Basic ZmFrZTpmYWtl
+alloy_node_collection: builtin
+alloy_journal_units:
+  - sshd.service
+  - k0scontroller.service

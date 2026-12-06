@@ -1,0 +1,10 @@
+# VFO-71 host telemetry (see roles/alloy/README.md).
+# This role owns VPS host resource collection. VPS Kubernetes cluster
+# metrics belong to the VFO-70 cluster Alloy collector, and the
+# independent watchdog (VFO-77/PR44) is a separate owner and untouched.
+alloy_node_collection: builtin
+alloy_journal_units:
+  - sshd.service
+  # Present only if the k0s deployment is active; absent units collect
+  # nothing. Verify the live unit name before relying on it.
+  - k0scontroller.service
