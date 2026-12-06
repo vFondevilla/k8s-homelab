@@ -1,8 +1,138 @@
 ---
+- name: Reconcile the GX10 Qwen4 inference service
+  hosts: gx10
+  become: false
+  gather_facts: true
+  vars:
+    gx10_qwen_revision: 4d35041fcd017a5608bd83bb65388757919d029c
+    gx10_qwen_model_cache: '{{ ansible_facts.user_dir }}/.cache/huggingface/hub'
+
+  pre_tasks:
+    - name: Require a single inference service selection
+      ansible.builtin.assert:
+        that: gx10_inference_service in ['qwen4', 'ds4']
+
+    - name: Skip Qwen when DS4 is selected
+      ansible.builtin.meta: end_host
+      when: gx10_inference_service == 'ds4'
+
+  tasks:
+    - name: Inspect the pinned Qwen model snapshot
+      ansible.builtin.stat:
+        path: '{{ gx10_qwen_model_cache }}/models--Qwen--Qwen4-35B-A3B-FP8/snapshots/{{ gx10_qwen_revision }}/config.json'
+        follow: true
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: gx10_qwen_snapshot
+
+    - name: Require the offline model cache
+      ansible.builtin.assert:
+        that: gx10_qwen_snapshot.stat.isreg | default(false)
+        fail_msg: 'Restore the cached Qwen4 model revision {{ gx10_qwen_revision }} before reconciling the service.'
+
+    - name: Inspect the Qwen container before reconciliation
+      community.docker.docker_container_info:
+        name: qwen4-gx10
+      register: gx10_qwen_existing
+
+    - name: Inspect the local DS4 user unit
+      ansible.builtin.stat:
+        path: '{{ ansible_facts.user_dir }}/.config/systemd/user/ds4-server.service'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: gx10_qwen_ds4_unit
+
+    # The full-context Qwen configuration and DS4 share the GB10's memory.
+    - name: Stop DS4 and disable automatic startup while Qwen is selected
+      ansible.builtin.systemd_service:
+        name: ds4-server.service
+        scope: user
+        enabled: false
+        state: stopped
+      environment:
+        XDG_RUNTIME_DIR: '/run/user/{{ ansible_facts.user_uid }}'
+      when: gx10_qwen_ds4_unit.stat.exists
+
+    - name: Reconcile the Qwen vLLM container and its restart policy
+      community.docker.docker_container:
+        name: qwen4-gx10
+        image: vllm/vllm-openai@sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67
+        state: "{{ 'started' if not gx10_qwen_existing.exists or gx10_qwen_existing.container.State.Running else 'present' }}"
+        restart_policy: unless-stopped
+        command_handling: correct
+        command:
+          - Qwen/Qwen4-35B-A3B-FP8
+          - --revision
+          - '{{ gx10_qwen_revision }}'
+          - --served-model-name
+          - qwen4-35b-a3b-fp8
+          - --trust-remote-code
+          - --enable-prefix-caching
+          - --tensor-parallel-size
+          - '1'
+          - --max-model-len
+          - auto
+          - --max-num-seqs
+          - '4'
+          - --max-num-batched-tokens
+          - '4096'
+          - --disable-flashinfer-autotune
+          - --attention-config.indexer_kv_dtype
+          - fp8
+          - --kv-cache-dtype
+          - fp8
+          - --gpu-memory-utilization
+          - '0.90'
+          - --enable-auto-tool-choice
+          - --tool-call-parser
+          - qwen4
+          - --reasoning-parser
+          - qwen4
+          - --speculative-config
+          - '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
+        env:
+          HF_HUB_OFFLINE: '1'
+          VLLM_USE_RUST_FRONTEND: '1'
+        device_requests:
+          - driver: ''
+            count: -1
+            capabilities: [[gpu]]
+            options: {}
+        ipc_mode: host
+        published_ports:
+          - '{{ ansible_host }}:8001:8000'
+        mounts:
+          - type: bind
+            source: '{{ gx10_qwen_model_cache }}'
+            target: /root/.cache/huggingface/hub
+            read_only: true
+      register: gx10_qwen_container
+
+    - name: Wait for Qwen to advertise its model
+      ansible.builtin.uri:
+        url: 'http://{{ ansible_host }}:8001/v1/models'
+        use_proxy: false
+        return_content: true
+        timeout: 5
+      register: gx10_qwen_api
+      until: >-
+        gx10_qwen_api.status == 200 and
+        'qwen4-35b-a3b-fp8' in (gx10_qwen_api.json.data | map(attribute='id') | list)
+      retries: 48
+      delay: 5
+      when: not ansible_check_mode and gx10_qwen_container.container.State.Running
+
 - name: Reconcile the GX10 DS4 inference service
   hosts: gx10
   become: false
   gather_facts: true
+  pre_tasks:
+    - name: Skip DS4 when Qwen is selected
+      ansible.builtin.meta: end_host
+      when: gx10_inference_service == 'qwen4'
+
   tasks:
     - name: Require the existing GX10 operating system and service account
       ansible.builtin.assert:
@@ -43,6 +173,17 @@
       loop: '{{ gx10_ds4_prerequisites.results }}'
       loop_control:
         label: '{{ item.item.path }}'
+
+    - name: Inspect Qwen before starting DS4
+      community.docker.docker_container_info:
+        name: qwen4-gx10
+      register: gx10_ds4_qwen_container
+
+    - name: Stop Qwen while DS4 is selected
+      community.docker.docker_container:
+        name: qwen4-gx10
+        state: stopped
+      when: gx10_ds4_qwen_container.exists and gx10_ds4_qwen_container.container.State.Running
 
     - name: Inspect the current unit for first-install check mode
       ansible.builtin.stat:
