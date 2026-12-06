@@ -90,3 +90,22 @@ patches:
       - op: add
         path: /metadata/namespace
         value: garage
+  # Argo's Helm renderer omits namespaces for the chart's namespace-scoped RBAC.
+  - target:
+      group: rbac.authorization.k8s.io
+      version: v1
+      kind: Role
+      name: manage-crds-garage-garage
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage
+  - target:
+      group: rbac.authorization.k8s.io
+      version: v1
+      kind: RoleBinding
+      name: allow-crds-for-garage-garage
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: garage
