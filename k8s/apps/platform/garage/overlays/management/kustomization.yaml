@@ -81,6 +81,24 @@ patches:
       - op: add
         path: /metadata/namespace
         value: garage
+      - op: test
+        path: /spec/volumeClaimTemplates/0/metadata/name
+        value: meta
+      - op: add
+        path: /spec/volumeClaimTemplates/0/apiVersion
+        value: v1
+      - op: add
+        path: /spec/volumeClaimTemplates/0/kind
+        value: PersistentVolumeClaim
+      - op: test
+        path: /spec/volumeClaimTemplates/1/metadata/name
+        value: data
+      - op: add
+        path: /spec/volumeClaimTemplates/1/apiVersion
+        value: v1
+      - op: add
+        path: /spec/volumeClaimTemplates/1/kind
+        value: PersistentVolumeClaim
   - target:
       group: monitoring.coreos.com
       version: v1
