@@ -202,11 +202,10 @@ physical object deletion, including after any approved restore.
   the management Prometheus selects all ServiceMonitors.
 - `/health` on 3903 is the pod liveness/readiness probe (quorum check; trivially healthy
   at RF1, so also alert on the pod and PVC conditions).
-- Metrics exposed by Garage include S3 request/error counters and duration
-  (`api_s3_request_counter`, `api_s3_error_counter`, `api_s3_request_duration`), table
-  and replication queue state, and per-node disk statistics. Exact series names must be
-  recorded from the live `/metrics` output during gate G6 before dashboards/alerts are
-  written (VFO-75/76); do not guess them.
+- Grafana shows Garage health, S3 traffic, errors, request latency, free space on the
+  data and metadata volumes, and block I/O and resync activity. Use the S3 operation
+  filter to inspect individual calls such as `GetObject` and `PutObject`.
+  [Garage S3 dashboard](https://grafana.prod.fondevilla.io/d/garage-s3/garage-s3)
 - Capacity: `GetClusterStatistics` (admin API) and the disk metrics are the sources for
   the "full disk" alert. At RF1, data volume full = write outage.
 

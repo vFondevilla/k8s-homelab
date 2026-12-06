@@ -15,6 +15,14 @@ configMapGenerator:
       disableNameSuffixHash: true
       labels:
         grafana_datasource: "1"
+  - name: grafana-dashboard-garage-s3
+    namespace: prom
+    files:
+      - dashboards/garage-s3.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
   - name: grafana-dashboard-litellm-gateway
     namespace: prom
     files:
