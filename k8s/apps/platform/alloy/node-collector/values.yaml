@@ -1,0 +1,335 @@
+# Staged VFO-69 node log collector. Source-only; not registered with Argo.
+# Distinct release name (`alloy-logs`) so it cannot collide with the active
+# `alloy` release until the reviewed cutover in ../cutover/.
+global:
+  podSecurityContext: {}
+
+alloy:
+  configMap:
+    create: true
+    content: |
+      // alloy-logs: node-scoped container log collector for the management
+      // cluster (VFO-69). One Alloy pod per node (DaemonSet) tails only the
+      // CRI log files kubelet writes on its own node. It never uses kubelet
+      // API log access and never tails pods scheduled on other nodes.
+      //
+      // Ownership after cutover: this DaemonSet is the only owner of
+      // management-cluster container stdout/stderr streams. Kubernetes events
+      // are owned by the separate alloy-events cluster collector. The
+      // alloy-otlp-gateway release (VFO-68) owns OTLP application telemetry
+      // only and never tails files. SDK/OTLP application logs must not also
+      // emit the same lines to stdout; that is an onboarding rule, not
+      // enforced here.
+      //
+      // Durability: loki.source.file persists read positions under
+      // --storage.path (release-isolated hostPath). Positions are a resume
+      // hint, not a delivery WAL: lines written while Alloy is down are
+      // re-read on restart only while the file still exists and has not been
+      // rotated away. loki.write queues are in memory; entries dropped after
+      // retry exhaustion are permanent and observable via
+      // loki_write_dropped_entries_total.
+      //
+      // Talos: Talos has no journald. Container streams come from kubelet CRI
+      // files under /var/log/pods. Talos node service logs are a separate,
+      // gated stage (see ../talos-syslog/); pod logs do not cover them.
+
+      discovery.kubernetes "pods" {
+        role = "pod"
+      }
+
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+
+        // Own-node filter: kubelet writes CRI files only for pods scheduled
+        // on this node, so every foreign-pod target is dropped before any
+        // file reader is created. NODE_NAME comes from the downward API.
+        rule {
+          source_labels = ["__meta_kubernetes_pod_node_name"]
+          regex         = "^" + sys.env("NODE_NAME") + "$"
+          action        = "keep"
+        }
+
+        // Collector ownership allowlist. The production value is ".*" (this
+        // node owns all local pod streams). The canary composition narrows
+        // this value so deliberate overlap for parity stays bounded
+        // to the chosen namespaces. An unset value matches nothing, so the
+        // DaemonSet fails closed instead of silently collecting everything.
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          regex         = sys.env("ALLOY_LOGS_NAMESPACE_KEEP")
+          action        = "keep"
+        }
+
+        // CRI file path: /var/log/pods/<namespace>_<pod>_<uid>/<container>/*.log
+        // The glob covers container restarts (0.log, 1.log, ...).
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_name", "__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          regex         = "([^/]+)/([^/]+)/([^/]+)/([^/]+)"
+          target_label  = "__path__"
+          replacement   = "/var/log/pods/${1}_${2}_${3}/${4}/*.log"
+        }
+
+        // Label set kept identical to the retired Promtail scrape config so
+        // existing Grafana LogQL queries continue to resolve.
+        rule {
+          source_labels = ["__meta_kubernetes_pod_controller_name"]
+          regex         = "([0-9a-z-.]+?)(-[0-9a-f]{8,10})?"
+          replacement   = "${1}"
+          target_label  = "__tmp_controller_name"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name", "__meta_kubernetes_pod_label_app", "__tmp_controller_name", "__meta_kubernetes_pod_name"]
+          regex         = "^;*([^;]+)(;.*)?$"
+          replacement   = "${1}"
+          target_label  = "app"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_instance", "__meta_kubernetes_pod_label_release"]
+          regex         = "^;*([^;]+)(;.*)?$"
+          replacement   = "${1}"
+          target_label  = "instance"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_component", "__meta_kubernetes_pod_label_component"]
+          regex         = "^;*([^;]+)(;.*)?$"
+          replacement   = "${1}"
+          target_label  = "component"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_node_name"]
+          target_label  = "node"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+      }
+
+      loki.source.file "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.process.pods.receiver]
+
+        // Glob discovery for the per-container __path__ patterns. New pod
+        // directories and rotated files are picked up on each sync.
+        file_match {
+          enabled     = true
+          sync_period = "15s"
+        }
+
+        file_watch {
+          min_poll_frequency = "250ms"
+          max_poll_frequency = "1s"
+        }
+      }
+
+      loki.process "pods" {
+        forward_to = [loki.write.loki.receiver]
+
+        // CRI envelope: "<time> <stream> <flags> <content>" where time is
+        // RFC3339Nano with an explicit zone (kubelet writes `...Z`).
+        //
+        // Measured on the pinned Alloy v1.22.0 executable: the envelope is
+        // unpacked explicitly (regex + timestamp) so entries carry the source
+        // timestamp instead of the collection time, and so the content is
+        // available to the redaction stages below. `stage.cri` is kept after
+        // them for partial-line (P flag) reassembly, which only that stage
+        // implements.
+        stage.regex {
+          expression = "^(?P<time>\\S+) (?P<stream>stdout|stderr) (?P<flags>\\S+) ?(?P<content>.*)"
+        }
+
+        stage.timestamp {
+          source = "time"
+          format = "RFC3339Nano"
+        }
+
+        stage.cri {}
+
+        // Multiline: fold continuation lines (stack traces, pretty-printed
+        // JSON) into the preceding entry. Entries that already start with a
+        // non-whitespace character (including JSON objects) start a new entry.
+        stage.multiline {
+          firstline     = "^\\S"
+          max_wait_time = "2s"
+          max_lines     = 128
+        }
+
+        // Credential redaction, best effort. Known credential-shaped values
+        // are replaced before the line leaves the node. This is regex-based
+        // and deliberately not claimed to catch arbitrary secrets in free
+        // text; applications must not log credentials or full LLM payloads
+        // to stdout (payload capture is the OTLP path with its own
+        // redaction, VFO-68/VFO-74).
+        //
+        // Measured on the pinned executable: `stage.replace` replaces the
+        // capture-group region (not the whole match) and does not expand
+        // `$n` references, so each group must span the entire text to
+        // remove, and the stages act on the log line itself (no `source`,
+        // which would write back to an extracted key and be invisible to
+        // the emitted line after `stage.cri`).
+        stage.replace {
+          expression = "(?i)Bearer\\s+([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)\"?\\s*[:=]\\s*\"((?:\\\\.|[^\"\\\\])*)\""
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)'?\\s*[:=]\\s*'([^']*)'"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)[\"\\x27]?\\s*[:=]\\s*([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(sk-[A-Za-z0-9_-]+)"
+          replace    = "[REDACTED]"
+        }
+
+        // The per-file path label is high cardinality (restart counters) and
+        // duplicates pod/container labels.
+        stage.label_drop {
+          values = ["filename"]
+        }
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url            = "http://loki.loki.svc.cluster.local:3100/loki/api/v1/push"
+          batch_size     = "1MiB"
+          batch_wait     = "1s"
+          remote_timeout = "10s"
+
+          // Finite retry budget: after max_backoff_retries the batch is
+          // dropped and loki_write_dropped_entries_total increases. Capacity
+          // alone is not durability; watch the drop counter.
+          min_backoff_period  = "500ms"
+          max_backoff_period  = "5m"
+          max_backoff_retries = 10
+        }
+
+        external_labels = {
+          "cluster" = "management",
+          "collector" = sys.env("ALLOY_COLLECTOR_ID"),
+        }
+
+        // Guard against unbounded stream cardinality from pod churn.
+        max_streams = 1000
+      }
+
+  # Positions and component state. Persisted on the node via hostPath below.
+  storagePath: /var/lib/alloy/data
+
+  extraEnv:
+    - name: NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    - name: ALLOY_LOGS_NAMESPACE_KEEP
+      value: ".*"
+    - name: ALLOY_COLLECTOR_ID
+      value: "alloy-logs"
+
+
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+
+  mounts:
+    extra:
+      - name: host-pods-log
+        mountPath: /var/log/pods
+        readOnly: true
+      - name: alloy-data
+        mountPath: /var/lib/alloy/data
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+controller:
+  type: daemonset
+
+  # Include control-plane/tainted nodes intentionally: control-plane container
+  # streams need an owner too.
+  tolerations:
+    - operator: Exists
+
+  volumes:
+    extra:
+      - name: host-pods-log
+        hostPath:
+          path: /var/log/pods
+          type: Directory
+      - name: alloy-data
+        hostPath:
+          path: /var/lib/alloy/data/alloy-logs
+          type: DirectoryOrCreate
+
+  # kubelet creates hostPath directories as root; fsGroup does not chown
+  # hostPath. This init container prepares only this release's data directory.
+  # It has no host mounts beyond the one directory and exits before Alloy.
+  initContainers:
+    - name: prepare-alloy-data
+      image: busybox:1.36.1
+      command: ["sh", "-c", "chown 0:0 /var/lib/alloy/data && chmod 0700 /var/lib/alloy/data && chown 65534:65534 /var/lib/alloy/data"]
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+          add: ["CHOWN"]
+      volumeMounts:
+        - name: alloy-data
+          mountPath: /var/lib/alloy/data
+
+rbac:
+  create: true
+  # Minimal set for pod discovery only. No nodes/proxy (no kubelet log API),
+  # no secrets, no write verbs.
+  rules:
+    - apiGroups: [""]
+      resources: ["nodes", "namespaces", "pods"]
+      verbs: ["get", "list", "watch"]
+  # The chart appends default cluster rules (kubelet nodes/pods, node
+  # metrics); the kustomization replaces the rendered ClusterRole rules with
+  # exactly the minimal set above.
+
+service:
+  enabled: true
+
+serviceMonitor:
+  enabled: true
