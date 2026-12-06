@@ -84,6 +84,17 @@ def test_overlay_values():
     chart = kustomization["helmCharts"][0]
     check("chart pinned to garage 0.10.7", chart["name"] == "garage" and chart["version"] == "0.10.7")
     check("chart repo is official", chart["repo"] == "https://garagehq.deuxfleurs.fr/_helm")
+    # The deployed Argo renderer needs explicit namespaces on these Helm objects.
+    rbac_namespaces = {
+        (patch["target"]["kind"], patch["target"]["name"])
+        for patch in load_yaml_docs(OVERLAY / "kustomization.yaml")[0]["patches"]
+        if patch.get("target", {}).get("group") == "rbac.authorization.k8s.io"
+        and {"op": "add", "path": "/metadata/namespace", "value": "garage"}
+        in yaml.safe_load(patch["patch"])
+    }
+    check("namespace-scoped Garage RBAC is explicitly placed for Argo",
+          rbac_namespaces == {("Role", "manage-crds-garage-garage"),
+                              ("RoleBinding", "allow-crds-for-garage-garage")})
     garage = values["garage"]
     check("single-node mode", garage["singleNode"] is True and garage["replicationFactor"] == "1")
     check("region us-east-1 (matches Loki/Tempo clients)", garage["s3"]["api"]["region"] == "us-east-1")
