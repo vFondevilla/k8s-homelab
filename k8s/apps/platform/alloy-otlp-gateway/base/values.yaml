@@ -416,6 +416,10 @@ alloy:
 
   # In-memory only by design. No persistence component is enabled; see README.
   storagePath: /tmp/alloy
+  mounts:
+    extra:
+      - name: runtime
+        mountPath: /tmp/alloy
 
   enableReporting: false
 
@@ -468,6 +472,11 @@ alloy:
 controller:
   type: deployment
   replicas: 1
+  volumes:
+    extra:
+      - name: runtime
+        emptyDir:
+          sizeLimit: 64Mi
 
 # The gateway performs no Kubernetes discovery; it only routes OTLP.
 rbac:

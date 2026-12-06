@@ -20,14 +20,16 @@ def one(ds, kind, name=None):
 active, staged = (docs(work / f'{name}.yaml') for name in ('active', 'stage-c'))
 a, c = (one(ds, 'Prometheus') for ds in (active, staged))
 assert a['metadata']['name'] == c['metadata']['name'] == 'kube-prometheus-stack-prometheus'
-assert a['spec']['storage']['volumeClaimTemplate']['spec']['storageClassName'] == 'nfs-csi'
-assert a['spec']['retention'] == '10d'
-assert not any(k in a['spec'] for k in ('enableOTLPReceiver', 'enableRemoteWriteReceiver', 'otlp'))
+claim = a['spec']['storage']['volumeClaimTemplate']
+assert claim['metadata']['name'] == 'iscsi-db'
+assert claim['spec']['storageClassName'] == 'truenas-iscsi'
+assert a['spec']['retention'] == '30d' and a['spec']['retentionSize'] == '130GB'
+assert a['spec']['enableOTLPReceiver'] and not a['spec'].get('enableRemoteWriteReceiver')
 cs = c['spec']
 assert cs['enableRemoteWriteReceiver'] is True and cs['enableOTLPReceiver'] is True
 assert cs['otlp']['translationStrategy'] == 'UnderscoreEscapingWithSuffixes'
 assert cs['tsdb']['outOfOrderTimeWindow'] == '1h'
-assert cs['retention'] == a['spec']['retention'] and 'retentionSize' not in cs
+assert cs['retention'] == a['spec']['retention'] and cs['retentionSize'] == a['spec']['retentionSize']
 assert 'exemplar-storage' in cs['enableFeatures']
 assert cs['exemplars']['maxSize'] == 100000
 

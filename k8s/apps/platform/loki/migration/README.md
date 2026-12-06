@@ -1,16 +1,19 @@
-# Loki to Garage migration and recovery gates
+# Loki Garage cutover
 
-This is a source-side plan. The Garage overlay at `../overlays/management-garage/`
-is intentionally outside the management ApplicationSet's explicit directory
-list. Merging this change does not change the running Loki or its storage.
+The active management overlay composes the Garage chart and uses the fresh
+`garage-wal-loki-0` iSCSI claim. Before scaling the old StatefulSet, both PVC
+retention settings were set to Retain and the old PVC controller reference
+was confirmed absent. The stopped controller was recreated with the new claim
+template. Both PVs have Retain policy. Keep `storage-loki-0`, the MinIO
+credential and the old datasets for an isolated historical restore.
+[Management acceptance record](../../observability-preflight/README.md)
 
 ## Runtime contract
 
 - Keep the Application `in-cluster-loki`, namespace `loki`, Helm release
   `loki`, StatefulSet `loki`, and service `loki.loki.svc:3100`.
 - Keep the current single-binary Loki chart `6.55.0` / Loki `3.6.7`, one
-  replica, schema v13/TSDB, RF1, and a persistent local WAL/cache claim (the chart renders `storage-loki-0`;
-  verify the actual live name before cutover). The staged claim requests 10Gi on `truenas-iscsi` (ext4, Retain), a
+  replica, schema v13/TSDB, RF1, and a persistent local WAL/cache claim (the management overlay mounts `garage-wal-loki-0`). The staged claim requests 10Gi on `truenas-iscsi` (ext4, Retain), a
   provisional size pending the VFO-62 capacity and performance gates.
 - Garage S3 is `http://garage.garage.svc:3900`, region `us-east-1`, path-style.
   Loki writes chunks/index objects to `loki-chunks`; ruler rules and compactor

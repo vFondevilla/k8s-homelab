@@ -4,8 +4,8 @@ Single-instance Garage S3 object store for the observability stack (VFO-64). It 
 chunks/ruler, Tempo blocks and the LLM payload bucket. This is **not** HA: the TrueNAS
 iSCSI backend is a deliberate shared failure dependency, agreed in VFO-12.
 
-This component is a platform component in the management cluster and is **staged**: it is
-not yet registered with Argo CD discovery. See "Activation" below.
+The management ApplicationSet registers this component. Loki and Tempo use its
+cluster-private S3 endpoint. [Management acceptance record](../observability-preflight/README.md)
 
 ## Pinned versions
 
@@ -21,7 +21,7 @@ not yet registered with Argo CD discovery. See "Activation" below.
 ```text
 base/                     namespace + ExternalSecrets (no values in Git)
 overlays/management/      Helm release values + idempotent bootstrap Job
-registration/             Argo CD ApplicationSet patch (NOT applied yet)
+registration/             Original management registration patch
 tests/                    offline manifest/signer checks (no cluster needed)
 ```
 
@@ -278,19 +278,11 @@ unknown. The 10 GiB metadata and 100 GiB data PVC requests in `values.yaml` are 
 provisional placeholders, not approved capacities. Do not register this overlay until
 VFO-62 replaces them with measured sizes and confirms no data migration is needed.
 
-## Activation (staged; do not run until gates pass)
+## Management registration
 
-Apply the prepared JSON6902 patch to the management ApplicationSet, which adds the
-overlay to the explicit directory list:
-
-```sh
-kubectl patch applicationset apps-control-plane -n argocd --type json \
-  --patch-file k8s/apps/platform/garage/registration/applicationset-garage.patch.json
-```
-
-This creates the `<control-plane-cluster>-garage` Application (generator matches clusters
-labelled `type: control-plane`).
-Review the rendered diff and keep pruning scoped to the `garage` namespace.
+The management ApplicationSet includes the Garage overlay once. Bootstrap
+verifies the existing native keys against the ESO records on each run.
+Use the secret handoff procedure above when rebuilding a fresh store.
 
 ## Validation
 
@@ -316,7 +308,7 @@ and image, single-node/RF1/region/storage-class settings, bucket+key plan (reade
 read-only, only the bootstrap lifecycle identity has owner), lifecycle XML against the
 Garage-supported subset, SigV4 signer determinism/golden signatures, deny-based
 permission-drift reconciliation, Job security hygiene, and that the component is still
-unregistered in Argo discovery. These tests do **not** prove live Garage behaviour.
+registered once in management Argo discovery. These tests do **not** prove live Garage behaviour.
 
 ### Disposable Garage v2.6.0 integration (performed for this draft)
 

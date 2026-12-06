@@ -1,6 +1,25 @@
-# VFO-65 staged Prometheus migration
+# Prometheus iSCSI cutover
 
-**Status: source preparation only.** Nothing in this directory is referenced by Argo. No retention, receiver, storage, ingress, Grafana or Secret configuration changes are active. Stage A's PVC is a preparatory resource only; this commit does not copy data or change the live workload.
+The management rollout uses a distinct claim template named `iscsi-db`. Both
+the original NFS claim and the new iSCSI claim retain their own bound PVs.
+The live cutover did not delete or rebind either claim. See the [management
+acceptance record](../../observability-preflight/README.md).
+
+For this method, copy immutable blocks with `copy-tsdb.py precopy` while the
+original writer is running. Stop the Prometheus CR at zero replicas and verify
+all writer pods terminated. Mount the original claim read-only and the new claim
+read-write in the copy Job. Run `copy-tsdb.py finish SOURCE VOLUME IDENTITY`,
+using the same source/destination paths and PVC UID pair for both phases.
+The final pass verifies the full tree and WAL before publishing the database.
+At zero replicas, change the CR's storage class and template name, wait for
+the Operator to recreate the StatefulSet with that exact template, then restore
+one replica. Verify the pod mount and a fixed-time historical query.
+
+Rollback requires stopping the new writer first and retaining its data.
+Switch the stopped CR back to its original template, verify the expected NFS
+claim, then start one replica. Samples accepted only on iSCSI after cutover
+require a separate recovery decision before reverting. The original Stage A/B
+files below are historical worksheets for a different binding method.
 
 ## Fixed identities and constraints
 

@@ -1,0 +1,37 @@
+# Preserve the existing manual Loki UID used by older dashboards.
+apiVersion: 1
+datasources:
+- name: Loki (Garage)
+  uid: loki
+  type: loki
+  access: proxy
+  url: http://loki.loki.svc.cluster.local:3100
+  isDefault: false
+  editable: false
+  jsonData:
+    maxLines: 1000
+    derivedFields:
+    - name: TraceID
+      matcherType: regex
+      matcherRegex: '"trace_id"\s*:\s*"([0-9a-f]{32})"'
+      url: $${__value.raw}
+      datasourceUid: tempo
+- name: Tempo
+  uid: tempo
+  type: tempo
+  access: proxy
+  url: http://tempo.tempo.svc.cluster.local:3200
+  isDefault: false
+  editable: false
+  jsonData:
+    httpMethod: GET
+    tracesToLogsV2:
+      datasourceUid: loki
+      customQuery: true
+      query: '{service_name=~".+"} |= "$${__span.traceId}"'
+      filterByTraceID: false
+      filterBySpanID: false
+      spanStartTimeShift: -10m
+      spanEndTimeShift: 10m
+    lokiSearch:
+      datasourceUid: loki

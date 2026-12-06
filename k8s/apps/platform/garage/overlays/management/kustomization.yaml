@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: garage
 resources:
   - ../../base
+  - networkpolicy.yaml
   - bootstrap-job.yaml
 helmCharts:
   - name: garage

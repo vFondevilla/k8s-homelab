@@ -51,6 +51,22 @@ class StorageProbeTest(unittest.TestCase):
         self.write()
         self.assertNotEqual(self.run_probe("read", "writer").returncode, 0)
 
+    def test_repeated_hook_preserves_original_data_and_measurement(self):
+        original = self.write()
+        before = {p.name: (p.stat().st_ino, p.stat().st_mtime_ns) for p in self.directory.iterdir()}
+        repeated = self.run_probe("write", "writer")
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        result = json.loads(repeated.stdout)
+        self.assertTrue(result.pop("reused"))
+        self.assertEqual(result, original)
+        self.assertEqual(before, {p.name: (p.stat().st_ino, p.stat().st_mtime_ns) for p in self.directory.iterdir()})
+
+    def test_repeated_hook_refuses_corrupted_existing_probe(self):
+        self.write()
+        with (self.directory / "data.bin").open("r+b") as stream:
+            stream.write(b"corrupt")
+        self.assertNotEqual(self.run_probe("write", "writer").returncode, 0)
+
     def test_corrupted_bulk_data_fails_readback(self):
         self.write()
         with (self.directory / "data.bin").open("r+b") as stream:

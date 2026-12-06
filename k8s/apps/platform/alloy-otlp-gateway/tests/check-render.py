@@ -23,7 +23,7 @@ by_kind = {}
 for d in docs:
     by_kind.setdefault(d["kind"], []).append(d)
 
-assert sorted(by_kind) == ["ConfigMap", "Deployment", "Service", "ServiceAccount", "ServiceMonitor"], sorted(by_kind)
+assert sorted(by_kind) == ["ConfigMap", "Deployment", "NetworkPolicy", "Service", "ServiceAccount", "ServiceMonitor"], sorted(by_kind)
 
 # --- PR39 Management Service contract ---------------------------------------
 svc = by_kind["Service"][0]
@@ -33,7 +33,15 @@ service_ports = svc["spec"]["ports"]
 assert len({p["name"] for p in service_ports}) == len(service_ports), "duplicate Service port name"
 assert len({(p["port"], p.get("protocol", "TCP")) for p in service_ports}) == len(service_ports), "duplicate Service port"
 ports = {p["port"] for p in service_ports}
-assert {4317, 4318, 4328, 4338} <= ports, ports
+assert ports == {4317, 4318, 12345}, ports
+ingress = next(p for p in by_kind["NetworkPolicy"] if "Ingress" in p["spec"]["policyTypes"])
+accepted = {port["port"] for rule in ingress["spec"]["ingress"] for port in rule["ports"]}
+assert accepted == ports
+otlp = next(rule for rule in ingress["spec"]["ingress"] if any(p["port"] == 4318 for p in rule["ports"]))
+assert otlp["from"] == [{
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "observability-preflight"}},
+    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "otel-core-canary"}},
+}]
 assert svc["spec"]["selector"] == {
     "app.kubernetes.io/name": "alloy",
     "app.kubernetes.io/instance": "alloy-otlp-gateway",
@@ -49,6 +57,8 @@ container_ports = container["ports"]
 assert len({p["name"] for p in container_ports}) == len(container_ports), "duplicate container port name"
 assert all(len(p["name"]) <= 15 for p in container_ports), "container port name exceeds Kubernetes 15-character limit"
 assert container["resources"]["limits"]["memory"], "memory limit required"
+runtime = next(m for m in container["volumeMounts"] if m["mountPath"] == "/tmp/alloy")
+assert any(v["name"] == runtime["name"] and "emptyDir" in v for v in dep["spec"]["template"]["spec"]["volumes"])
 sc = container["securityContext"]
 assert sc.get("readOnlyRootFilesystem") is True and sc.get("runAsNonRoot") is True
 

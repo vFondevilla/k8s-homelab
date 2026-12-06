@@ -86,7 +86,9 @@ class AlertmanagerContract(unittest.TestCase):
     def test_chart_values_use_pinned_supported_secret_fields(self):
         values = load_docs(PROM_VALUES)[0]
         spec = values["alertmanager"]["alertmanagerSpec"]
-        self.assertEqual(spec["configSecret"], "alertmanager-slack-config")
+        self.assertNotIn("configSecret", spec)
+        cutover = load_docs(PROM / "staged/alertmanager-secret-bootstrap/cutover-values.yaml")[0]
+        self.assertEqual(cutover["alertmanager"]["alertmanagerSpec"]["configSecret"], "alertmanager-slack-config")
         self.assertIs(spec["useExistingSecret"], True)
         self.assertNotIn("configFromSecret", values["alertmanager"])
 
@@ -247,10 +249,11 @@ class RuntimeSecurityAndMatrix(unittest.TestCase):
             with self.subTest(flow=label):
                 self.assertTrue(policy_peer(policy, direction, namespace, labels, port))
 
-    def test_gateway_role_is_explicit_and_receivers_wait_for_private_access(self):
+    def test_management_gateway_uses_otlp_and_remote_write_remains_staged(self):
         values = load_docs(PROM_VALUES)[0]
         spec = values["prometheus"]["prometheusSpec"]
         self.assertFalse(spec.get("enableRemoteWriteReceiver", False))
+        self.assertIs(spec["additionalConfig"]["enableOTLPReceiver"], True)
         self.assertFalse(any(arg["name"] == "web.enable-otlp-receiver"
                              for arg in spec.get("additionalArgs", [])))
         alloy = self.named(self.backend_policies, "alloy-otlp-ingress")

@@ -4,7 +4,17 @@ resources:
   - ../../base
   - scrapeconfig-external.yaml
   - scrapeconfig-local-llm.yaml
+  - core-access.yaml
+  - core-storage-rule.yaml
 configMapGenerator:
+  - name: grafana-core-datasources
+    namespace: prom
+    files:
+      - core-datasources.yaml
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_datasource: "1"
   - name: grafana-dashboard-litellm-gateway
     namespace: prom
     files:

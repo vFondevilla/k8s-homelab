@@ -1,11 +1,13 @@
 # Tempo trace backend
 
-This source component stages a single Tempo 2.9.0 process with Grafana chart
+The management cluster runs a single Tempo 2.9.0 process with Grafana chart
 1.24.4 and Garage S3 blocks. Chart 1.24.4 is marked deprecated upstream; it
 was selected because its pinned package renders the required single-binary
 mode. Re-evaluate the chart in a separate compatibility change before changing
 the pin. There is no Kafka, distributed topology, metrics generator, or
 sampling override: initial trace capture remains 100%.
+
+[Management acceptance record](../observability-preflight/README.md)
 
 ## Contracts
 

@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - ../../base
   - servicemonitor.yaml
+  - networkpolicy.yaml
 helmCharts:
   - name: tempo
     repo: https://grafana.github.io/helm-charts
