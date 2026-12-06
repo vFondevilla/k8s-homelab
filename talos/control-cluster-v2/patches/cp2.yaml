@@ -1,0 +1,4 @@
+cluster:
+    etcd:
+        extraArgs:
+            listen-metrics-urls: http://10.1.0.11:2381
