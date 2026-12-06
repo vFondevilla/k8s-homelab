@@ -1,0 +1,17 @@
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: gx10-vllm
+  namespace: prom
+  labels:
+    release: kube-prometheus-stack
+spec:
+  jobName: gx10-vllm
+  scrapeInterval: 30s
+  metricsPath: /metrics
+  staticConfigs:
+    - targets:
+        # Pin the LAN IP while GX10 DNS still resolves to its old address.
+        - 10.1.1.230:8001
+      labels:
+        instance: gx10
