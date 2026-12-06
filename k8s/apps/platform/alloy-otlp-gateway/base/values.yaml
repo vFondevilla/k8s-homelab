@@ -22,14 +22,9 @@ alloy:
       // ---------------------------------------------------------------------------
       // Intake
       // ---------------------------------------------------------------------------
-      // In-cluster senders reach this Service directly (alloy-otlp-gateway.alloy.svc
-      // :4317 gRPC, :4318 HTTP/protobuf). Remote senders arrive through the
-      // authenticated observability-ingress write proxy (PR39/VFO-63), which
-      // terminates Basic auth, strips the Authorization header, and proxies only
-      // POST /v1/{traces,metrics,logs} to :4318. No public receiver exists.
-
-      // Standard ports are management-only. Remote sources are mapped by the
-      // authenticated PR39 proxy to distinct receiver ports below.
+      // Management canary: 4317 (gRPC) or 4318 (HTTP).
+      // LAN proxy: authenticated codex-agent metrics only on 4348.
+      // Fleet fixture ports are omitted from the management Service and policy.
       otelcol.receiver.otlp "management" {
         grpc {
           endpoint          = "0.0.0.0:4317"
@@ -45,6 +40,42 @@ alloy:
           traces  = [otelcol.processor.transform.identity_management.input]
           metrics = [otelcol.processor.transform.identity_management.input]
           logs    = [otelcol.processor.transform.identity_management.input]
+        }
+      }
+
+      // Dedicated LAN write-proxy route. Only the authenticated codex-agent
+      // principal is sent here, and only the metrics pipeline is connected.
+      otelcol.receiver.otlp "codex_agent" {
+        http {
+          endpoint = "0.0.0.0:4348"
+          max_request_body_size = "16MiB"
+        }
+        output {
+          metrics = [otelcol.processor.transform.identity_codex_agent.input]
+        }
+      }
+
+      otelcol.processor.transform "identity_codex_agent" {
+        metric_statements {
+          context = "resource"
+          statements = [
+            "delete_matching_keys(attributes, \"^k8s[.].*\")",
+            "set(attributes[\"host.name\"], \"codex-agent\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        output {
+          metrics = [otelcol.processor.filter.codex_agent_freshness.input]
+        }
+      }
+
+      // Enforce the lab's five-minute freshness window on native exporters.
+      otelcol.processor.filter "codex_agent_freshness" {
+        metrics {
+          datapoint = ["time_unix_nano < UnixNano(Now()) - 300000000000"]
+        }
+        output {
+          metrics = [otelcol.processor.memory_limiter.main.input]
         }
       }
 
@@ -263,7 +294,11 @@ alloy:
           context = "datapoint"
           statements = [
             "delete_matching_keys(attributes, \"(?i)^(authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api[_-]?key|access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|credential|credentials|private[_-]?key|client[_-]?secret|gen_ai.*(prompt|completion|messages|instructions|tool.call|tool.definitions).*|llm.*(prompt|completion|messages|request.functions|response).*|prompt|prompts|completion|completions|messages|http.*(header|body).*|request.body|response.body|exception.(message|stacktrace))$\")",
-            "keep_keys(attributes, [\"http.request.method\", \"http.route\", \"gen_ai.tool.name\", \"http.response.status_code\", \"error.type\", \"gen_ai.operation.name\", \"gen_ai.provider.name\", \"gen_ai.request.model\", \"gen_ai.response.model\", \"gen_ai.token.type\", \"llm.token.type\"])",
+            // Native T3 counters can have several outcomes in one export.
+            // Preserve their operational dimensions as distinct series.
+            "set(cache[\"t3\"], true) where resource.attributes[\"host.name\"] == \"codex-agent\" and resource.attributes[\"service.name\"] == \"t3code-server\" and IsMatch(metric.name, \"^t3_\")",
+            "keep_keys(attributes, [\"http.request.method\", \"http.route\", \"gen_ai.tool.name\", \"http.response.status_code\", \"error.type\", \"gen_ai.operation.name\", \"gen_ai.provider.name\", \"gen_ai.request.model\", \"gen_ai.response.model\", \"gen_ai.token.type\", \"llm.token.type\"]) where cache[\"t3\"] != true",
+            "keep_keys(attributes, [\"method\", \"operation\", \"outcome\", \"provider\", \"modelFamily\", \"commandType\", \"result\", \"reason\", \"delegated\", \"effect_type\", \"lifecycle\", \"signal\", \"source\"]) where cache[\"t3\"] == true",
           ]
         }
 
@@ -446,6 +481,11 @@ alloy:
     - name: otlp-linux
       port: 4338
       targetPort: 4338
+      protocol: TCP
+      appProtocol: http
+    - name: codex-metrics
+      port: 4348
+      targetPort: 4348
       protocol: TCP
       appProtocol: http
 

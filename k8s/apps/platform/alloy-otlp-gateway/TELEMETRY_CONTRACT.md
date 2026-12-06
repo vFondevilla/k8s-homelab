@@ -7,7 +7,8 @@ Source-side contract for the whole-lab OpenTelemetry rollout. It covers the mana
 | Path | Endpoint | Contract |
 | --- | --- | --- |
 | Management OTLP | `alloy-otlp-gateway.alloy.svc:4317` gRPC; `:4318` HTTP/protobuf | Management-only route; staged internal reach policy |
-| Remote OTLP | HTTPS write proxy, PR39/VFO-63 | Basic auth; exact POST `/v1/traces`, `/v1/metrics`, `/v1/logs`; auth removed before proxying; explicit credential-to-listener mapping required |
+| codex-agent LAN metrics | `https://otel-metrics.prod.fondevilla.io/v1/metrics` | Dedicated Basic credential → proxy → Alloy HTTP `:4348`; authoritative `host.name=codex-agent`. |
+| Fleet OTLP | HTTPS write proxy, PR39/VFO-63 | Basic auth; exact POST `/v1/traces`, `/v1/metrics`, `/v1/logs`; auth removed before proxying; explicit credential-to-listener mapping required |
 | Tenant fixture | proxy to gateway `:4328` HTTP | Synthetic `tenant-fixture-a` cluster fixture only |
 | Host fixture | proxy to gateway `:4338` HTTP | Synthetic `linux-fixture` host fixture only; no cluster identity |
 | Traces | `tempo.tempo.svc:4317` | Tempo 2.9.0 monolithic, 7 day retention, 5 MiB trace / 2048 byte attribute caps |
@@ -32,6 +33,8 @@ Resource identity is authoritative. Prometheus promotes `service.name`, `service
 Metric resources retain only approved identity keys and metric scope attributes are cleared. This prevents arbitrary resource/scope keys from creating target-info or scope label series. Metric datapoint attributes are allowlisted to bounded operational dimensions: HTTP method/status and templated route, allowlisted tool name, `error.type`, GenAI operation/provider/request model/response model/token type, and `llm.token.type`. Model dimensions must remain from a bounded deployment-owned list. Request IDs, trace IDs, span IDs, payload refs, prompts, arbitrary URLs, and arbitrary user values do not become metric datapoint labels. Latency and token quantities belong in metric values, not high-cardinality labels. Loki indexes only `service_name`, `deployment_environment_name`, `k8s_cluster_name`, and `k8s_namespace_name`; other permitted metadata stays structured. Native Loki label names remain unchanged until VFO-69 consolidates log pipelines.
 
 Tempo may return success while discarding an oversized trace. Watch `tempo_discarded_spans_total{reason="trace_too_large"}`. Loki drops such as over-age samples appear in `loki_discarded_samples_total`. Exporter 2xx alone is not delivery proof.
+
+For native `t3_*` metrics from `t3code-server` on the codex-agent receiver, the datapoint allowlist retains operational dimensions such as provider, model family, RPC method and outcome. This preserves distinct counter and histogram series while excluding thread and request IDs.
 
 ## Redaction and payloads
 

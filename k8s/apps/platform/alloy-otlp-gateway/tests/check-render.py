@@ -33,7 +33,7 @@ service_ports = svc["spec"]["ports"]
 assert len({p["name"] for p in service_ports}) == len(service_ports), "duplicate Service port name"
 assert len({(p["port"], p.get("protocol", "TCP")) for p in service_ports}) == len(service_ports), "duplicate Service port"
 ports = {p["port"] for p in service_ports}
-assert ports == {4317, 4318, 12345}, ports
+assert ports == {4317, 4318, 4348, 12345}, ports
 ingress = next(p for p in by_kind["NetworkPolicy"] if "Ingress" in p["spec"]["policyTypes"])
 accepted = {port["port"] for rule in ingress["spec"]["ingress"] for port in rule["ports"]}
 assert accepted == ports
@@ -41,6 +41,12 @@ otlp = next(rule for rule in ingress["spec"]["ingress"] if any(p["port"] == 4318
 assert otlp["from"] == [{
     "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "observability-preflight"}},
     "podSelector": {"matchLabels": {"app.kubernetes.io/name": "otel-core-canary"}},
+}]
+host_route = next(rule for rule in ingress["spec"]["ingress"] if any(p["port"] == 4348 for p in rule["ports"]))
+assert host_route["ports"] == [{"port": 4348, "protocol": "TCP"}]
+assert host_route["from"] == [{
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "observability-ingress"}},
+    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "telemetry-proxy"}},
 }]
 assert svc["spec"]["selector"] == {
     "app.kubernetes.io/name": "alloy",

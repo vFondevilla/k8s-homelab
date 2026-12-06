@@ -6,6 +6,11 @@ paths, the Garage S3 endpoint contract, backend NetworkPolicy templates
 and the secret wiring. Backends themselves (Prometheus, Loki, Tempo,
 Garage) are owned by their own components and tasks.
 
+The management ApplicationSet selects `overlays/codex-agent-lan` for the
+first host writer. Its Cilium HTTPS ingress routes only `POST /v1/metrics` to
+the proxy. See [codex-agent LAN metrics](RUNBOOK.md#codex-agent-lan-metrics)
+for credential setup, T3 configuration, acceptance and rollback.
+
 ## Layout
 
 - `base/` — write proxy (nginx), Tailscale Ingresses, proxy-namespace
@@ -26,7 +31,8 @@ deploy this ingress component.
 
 | Surface | LAN | Tailscale | Auth |
 | --- | --- | --- | --- |
-| Telemetry writes (OTLP/HTTP, remote-write, Loki push) | not required | `telemetry-write` Ingress (`tag:telemetry-ingress`) | per-source credentials (htpasswd) + tailnet ACL |
+| codex-agent metrics | `otel-metrics.prod.fondevilla.io` | — | dedicated Basic credential; LAN proxy maps it to the Alloy host receiver |
+| Fleet telemetry writes (OTLP/HTTP, remote-write, Loki push) | not required | `telemetry-write` Ingress (`tag:telemetry-ingress`) | per-source credentials (htpasswd) + tailnet ACL |
 | Grafana | existing cilium ingress `grafana.prod.fondevilla.io` is retained | `grafana-tailscale` Ingress (`tag:grafana`) | normal Grafana login; no anonymous access |
 | Prometheus admin | existing cilium ingress retained until private admin cutover | `prometheus-tailscale` Ingress (`tag:prometheus-admin`) | tailnet ACL (operators only) |
 | Garage S3 | — | staged `garage-s3` Ingress (`tag:garage-s3`) | SigV4 per-bucket keys |
@@ -41,7 +47,7 @@ probe from a VPS) before treating `grafana.prod.fondevilla.io` as
 public, and do not remove any existing ingress until both private paths
 are verified (see RUNBOOK).
 
-## Write proxy allowlist
+## Staged fleet write proxy allowlist
 
 Only these method/path pairs are routed; everything else returns 403.
 Backends' query/admin/UI paths are never exposed through the proxy.
@@ -87,7 +93,7 @@ and authentication changes take effect.
 No secret value may appear in Git, issues, logs or command arguments.
 Rotation and verification steps are in [RUNBOOK.md](RUNBOOK.md).
 
-## Deployment inputs / gates (do not guess)
+## Fleet and administration deployment inputs
 
 1. **VFO-62 live baseline**: actual Service endpoints, pod labels,
    PVCs, Grafana data-source UIDs, running chart versions and backend
@@ -127,6 +133,7 @@ Rotation and verification steps are in [RUNBOOK.md](RUNBOOK.md).
 From the repository root:
 
 ```sh
+kustomize build k8s/apps/platform/observability-ingress/overlays/codex-agent-lan
 kustomize build k8s/apps/platform/observability-ingress/overlays/management
 kustomize build k8s/apps/platform/observability-ingress/staged/backend-networkpolicies
 kustomize build k8s/apps/platform/prometheus/staged/alertmanager-secret-bootstrap

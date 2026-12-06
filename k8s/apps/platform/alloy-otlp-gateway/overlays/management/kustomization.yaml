@@ -42,10 +42,13 @@ patches:
       - op: test
         path: /spec/ingress/0/ports/0/port
         value: 4328
-      - op: remove
-        path: /spec/ingress/0
+      # Only the LAN telemetry proxy may write to the codex-agent receiver.
       - op: replace
-        path: /spec/ingress/1/from
+        path: /spec/ingress/0/ports
+        value:
+          - {port: 4348, protocol: TCP}
+      - op: replace
+        path: /spec/ingress/2/from
         value:
           - namespaceSelector:
               matchLabels:
