@@ -1,0 +1,24 @@
+# Minimal staged compatibility extension to VFO-63/VFO-66 Loki ingress:
+# network-telemetry Alloy pushes to the native Loki service on TCP/3100.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loki-ingress-network-telemetry
+  namespace: loki
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: network-telemetry
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
+              app.kubernetes.io/instance: network-syslog
+      ports:
+        - port: 3100
+          protocol: TCP
