@@ -1,0 +1,203 @@
+{
+  "output_version": {
+    "command": "zpool status",
+    "vers_major": 0,
+    "vers_minor": 1
+  },
+  "pools": {
+    "flash": {
+      "name": "flash",
+      "state": "ONLINE",
+      "txg": 18446744,
+      "pool_guid": 1983217024831653694,
+      "spa_version": "5000",
+      "zpl_version": "5",
+      "scan_stats": {
+        "function": "SCRUB",
+        "state": "SCANNING",
+        "start_time": 1765000000,
+        "end_time": 0,
+        "to_examine": 3985729650688,
+        "examined": 996432412672,
+        "skipped": 0,
+        "processed": 0,
+        "errors": 0,
+        "bytes_per_scan": 134217728,
+        "pass_start": 0,
+        "scrub_pause": 0,
+        "scrub_spent_paused": 0,
+        "issued_bytes_per_scan": 0,
+        "issued": 0
+      },
+      "vdevs": {
+        "flash": {
+          "name": "flash",
+          "vdev_type": "root",
+          "state": "ONLINE",
+          "read_errors": 7,
+          "write_errors": 3,
+          "checksum_errors": 11,
+          "vdevs": {
+            "raidz2-0": {
+              "name": "raidz2-0",
+              "vdev_type": "raidz2",
+              "state": "ONLINE",
+              "read_errors": 5,
+              "write_errors": 2,
+              "checksum_errors": 9,
+              "vdevs": {
+                "sdb": {
+                  "name": "sdb",
+                  "vdev_type": "disk",
+                  "state": "ONLINE",
+                  "read_errors": 0,
+                  "write_errors": 0,
+                  "checksum_errors": 0,
+                  "path": "/dev/sdb"
+                },
+                "sdc": {
+                  "name": "sdc",
+                  "vdev_type": "disk",
+                  "state": "ONLINE",
+                  "read_errors": 0,
+                  "write_errors": 0,
+                  "checksum_errors": 0,
+                  "path": "/dev/sdc"
+                },
+                "sdd": {
+                  "name": "sdd",
+                  "vdev_type": "disk",
+                  "state": "ONLINE",
+                  "read_errors": 0,
+                  "write_errors": 0,
+                  "checksum_errors": 0,
+                  "path": "/dev/sdd"
+                },
+                "sde": {
+                  "name": "sde",
+                  "vdev_type": "disk",
+                  "state": "ONLINE",
+                  "read_errors": 0,
+                  "write_errors": 0,
+                  "checksum_errors": 0,
+                  "path": "/dev/sde"
+                },
+                "sda": {
+                  "name": "sda",
+                  "vdev_type": "disk",
+                  "state": "ONLINE",
+                  "read_errors": 5,
+                  "write_errors": 2,
+                  "checksum_errors": 9,
+                  "path": "/dev/sda"
+                }
+              }
+            }
+          }
+        }
+      },
+      "spares": {
+        "sdf": {
+          "name": "sdf",
+          "vdev_type": "spare",
+          "state": "AVAIL",
+          "path": "/dev/sdf"
+        }
+      }
+    },
+    "SSD": {
+      "name": "SSD",
+      "state": "ONLINE",
+      "txg": 91230,
+      "pool_guid": 6284173901226301889,
+      "spa_version": "5000",
+      "zpl_version": "5",
+      "scan_stats": {
+        "function": "NONE",
+        "state": "NONE",
+        "start_time": 0,
+        "end_time": 0,
+        "to_examine": 0,
+        "examined": 0,
+        "skipped": 0,
+        "processed": 0,
+        "errors": 0,
+        "bytes_per_scan": 0,
+        "pass_start": 0,
+        "scrub_pause": 0,
+        "scrub_spent_paused": 0,
+        "issued_bytes_per_scan": 0,
+        "issued": 0
+      },
+      "vdevs": {
+        "SSD": {
+          "name": "SSD",
+          "vdev_type": "root",
+          "state": "ONLINE",
+          "read_errors": 0,
+          "write_errors": 0,
+          "checksum_errors": 0,
+          "vdevs": {
+            "sda": {
+              "name": "sda",
+              "vdev_type": "disk",
+              "state": "ONLINE",
+              "read_errors": 12,
+              "write_errors": 0,
+              "checksum_errors": 3,
+              "path": "/dev/sda"
+            }
+          }
+        }
+      }
+    },
+    "main_pool": {
+      "name": "main_pool",
+      "state": "ONLINE",
+      "txg": 55219887,
+      "pool_guid": 13570294652198730412,
+      "spa_version": "5000",
+      "zpl_version": "5",
+      "vdevs": {
+        "main_pool": {
+          "name": "main_pool",
+          "vdev_type": "root",
+          "state": "ONLINE",
+          "read_errors": 0,
+          "write_errors": 0,
+          "checksum_errors": 0,
+          "vdevs": {
+            "raidz1-0": {
+              "name": "raidz1-0",
+              "vdev_type": "raidz1",
+              "state": "ONLINE",
+              "read_errors": 1,
+              "write_errors": 0,
+              "checksum_errors": 0,
+              "vdevs": {
+                "nvme1n1": {
+                  "name": "nvme1n1",
+                  "vdev_type": "disk",
+                  "state": "ONLINE",
+                  "read_errors": 0,
+                  "write_errors": 0,
+                  "checksum_errors": 0,
+                  "path": "/dev/nvme1n1"
+                },
+                "nvme2n1": {
+                  "name": "nvme2n1",
+                  "vdev_type": "disk",
+                  "state": "ONLINE",
+                  "read_errors": 4,
+                  "write_errors": 1,
+                  "checksum_errors": 0,
+                  "path": "/dev/nvme2n1"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
