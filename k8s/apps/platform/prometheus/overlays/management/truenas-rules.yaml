@@ -1,0 +1,78 @@
+# TrueNAS capacity and health alerts (TRUENAS-MONITORING.md).
+#
+# The truenas-node target is the pinned node_exporter v1.10.2 Custom App on the
+# NAS plus its textfile ZFS sampler (job="truenas-node", host="truenas",
+# instance="truenas"). Capacity and health queries require a successful ZFS
+# sample less than three minutes old, so every storage alert below is gated on
+# truenas_zfs_collection_success == 1 and a fresh
+# truenas_zfs_last_success_timestamp_seconds. A failed or stopped sampler is
+# detected from the age of its last successful file, not from a transient
+# collection failure.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: prometheus-truenas-storage
+  namespace: prom
+spec:
+  groups:
+    - name: management-prometheus-truenas
+      rules:
+        - alert: TrueNASNodeExporterDown
+          expr: |
+            absent(up{job="truenas-node"})
+            or
+            up{job="truenas-node"} == 0
+          for: 3m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS node_exporter target is down or missing
+            description: The truenas-node scrape target is not reporting or has disappeared from discovery. NAS performance metrics and ZFS capacity samples are unavailable until the target at 10.1.0.3:9100 returns.
+        - alert: TrueNASZfsSamplerStale
+          expr: |
+            time() - truenas_zfs_last_success_timestamp_seconds{job="truenas-node"} > 180
+          for: 3m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS ZFS sampler has no successful collection for more than three minutes
+            description: The last successful ZFS collection is {{ $value | humanize }} seconds old. Capacity panels and storage alerts only trust samples less than three minutes old. Check the truenas-monitoring Cron Job on the NAS.
+        - alert: TrueNASZfsPoolUnhealthy
+          expr: |
+            truenas_pool_healthy{job="truenas-node"} == 0
+              and on(job, instance, host)
+            (
+              truenas_zfs_collection_success{job="truenas-node"} == 1
+              and (time() - truenas_zfs_last_success_timestamp_seconds{job="truenas-node"} < 180)
+            )
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS ZFS pool {{ $labels.pool }} is not ONLINE
+            description: Pool {{ $labels.pool }} reported a non-ONLINE state from a fresh ZFS sample. Compare with zpool status on the NAS before acting.
+        - alert: TrueNASZfsPoolLowPhysicalFree
+          expr: |
+            truenas_pool_free_bytes{job="truenas-node"}
+              / truenas_pool_size_bytes{job="truenas-node"} < 0.15
+              and on(job, instance, host)
+            (
+              truenas_zfs_collection_success{job="truenas-node"} == 1
+              and (time() - truenas_zfs_last_success_timestamp_seconds{job="truenas-node"} < 180)
+            )
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS pool {{ $labels.pool }} physical free space is below 15%
+            description: Pool {{ $labels.pool }} has {{ $value | humanizePercentage }} of its raw size physically free from a fresh ZFS sample. Pool physical free space is not the same as any dataset's usable capacity. Review growth, snapshots and backups before expanding.
+        - alert: TrueNASZfsCsiDatasetLowAvailable
+          expr: |
+            truenas_dataset_available_bytes{job="truenas-node",dataset=~"flash/democratic-csi/(control-plane|workload)/(iscsi|nfs)"}
+              < 32 * 1024 * 1024 * 1024
+              and on(job, instance, host)
+            (
+              truenas_zfs_collection_success{job="truenas-node"} == 1
+              and (time() - truenas_zfs_last_success_timestamp_seconds{job="truenas-node"} < 180)
+            )
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS CSI parent {{ $labels.dataset }} has less than 32 GiB available
+            description: Dataset {{ $labels.dataset }} can still write {{ $value | humanize1024 }}B from a fresh ZFS sample. Child zvols, snapshots and other datasets on the pool draw from the same space, so this answers how much the parent can still write.

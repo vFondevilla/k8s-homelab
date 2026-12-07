@@ -45,6 +45,7 @@ p.write_text(yaml.safe_dump(values))
 PY
 "$KUSTOMIZE" build --enable-helm --helm-command "$HELM" "$OVERLAY" >"$WORK/stage-c.yaml"
 python3 "$COMP/tests/check-render.py" "$WORK" "$OVERLAY/charts/kube-prometheus-stack"
+python3 "$COMP/tests/test-truenas-rules.py"
 "$PROMTOOL" check config "$WORK/native.yaml"
 bash -n "$COMP/migration/preflight-measure.sh" "$COMP/tests/verify.sh"
 python3 "$COMP/tests/test-preflight.py"
