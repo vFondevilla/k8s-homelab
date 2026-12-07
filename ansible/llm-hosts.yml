@@ -15,7 +15,7 @@
         mode: '0440'
         validate: /usr/sbin/visudo -cf %s
 
-- name: Reconcile the llm01 baseline and Halogen workload
+- name: Reconcile the llm01 baseline and Gufo workload
   ansible.builtin.import_playbook: llm01.yml
 
 - name: Reconcile the selected GX10 inference service

@@ -1,8 +1,8 @@
 # Reconcile the LLM hosts
 
-`llm-hosts.yml` runs the GX10 inference playbook, the llm01 Fedora and Halogen
+`llm-hosts.yml` runs the GX10 inference playbook, the llm01 Fedora and Gufo
 plays, and the shared node_exporter playbook. Inventory selects Qwen4 on GX10.
-Halogen and the Fedora baseline run on llm01. The exporter uses the same
+Gufo serves Qwen4 on llm01 after the playbook is applied. The exporter uses the same
 release on both architectures, with an NVIDIA sampler on GX10 and the DRM
 collector on llm01.
 
@@ -63,7 +63,7 @@ using the new policy and ignoring cached credentials.
 | Scope | Observed state | Playbook result |
 | --- | --- | --- |
 | GX10 inference | Ubuntu 24.04 ARM64. The pinned Qwen4 vLLM container served `qwen4-35b-a3b-fp8` on port 8001 with 1,048,576 tokens. DS4 was disabled and inactive. | Image digest, model revision, arguments, cache mount, GPU request and restart policy matched. The DS4 launcher, model catalog and unit matched the repository files. |
-| llm01 inference | Fedora 43 x86_64. Halogen API and engine 0.18.5 reported healthy on port 8731, with 262,144 KV positions and medium reasoning. LiveSync and the real-estate service were disabled and inactive. | Launcher, environment file and three user units matched byte-for-byte. The running process had an 8 MiB locked-memory ceiling. [Halogen runtime](llm01.md) |
+| llm01 inference | Fedora 43 x86_64. Halogen API and engine 0.18.5 reported healthy on port 8731, with 262,144 KV positions and medium reasoning. LiveSync and the real-estate service were disabled and inactive. | Launcher, environment file and three user units matched byte-for-byte. The running process had an 8 MiB locked-memory ceiling. [llm01 runbook](llm01.md) |
 | llm01 system | The listed packages, Europe/Madrid timezone, console boot, masked sleep targets, SSH, firewalld and lingering matched. All three AMD tuning arguments were present in the running kernel, `/etc/default/grub` and all three boot entries, including rescue. | A full privileged dry run of `llm01.yml` reported 17 tasks OK and zero changes. |
 | Host metrics | The initial audit found both port 9100 targets down and the GX10 sampler absent. | After installation, node_exporter v1.10.2 was active and enabled on both hosts. Management Prometheus reported both hardware targets up and ingested AMD and NVIDIA GPU samples. |
 

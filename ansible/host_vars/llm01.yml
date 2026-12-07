@@ -17,6 +17,11 @@ llm01_kernel_args:
   - amd_iommu=off
   - amdgpu.gttsize=126976
   - ttm.pages_limit=32505856
+llm01_gufo_image: ghcr.io/gufo-org/toolboxes/gufo-runtime:0.40.0@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec
+llm01_gufo_models_dir: /home/victor/gufo-models
+llm01_gufo_model: qwen4-35b-a3b-q4
+llm01_gufo_served_model: qwen4-35b-a3b-q4
+llm01_gufo_port: 8731
 # node_exporter scrape endpoint for the management Prometheus external-hosts
 # ScrapeConfig (10.1.0.162:9100, job external-node-exporter). The DRM collector
 # exposes the amdgpu counters; the default hwmon collector covers temperatures.

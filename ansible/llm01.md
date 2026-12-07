@@ -6,7 +6,7 @@ network DNS; the machine's transient hostname is `fedora` (no static hostname).
 ## Scope
 
 `llm01.yml` reconciles the existing Fedora 43 Workstation installation and its
-Halogen workload. It requires an existing `victor` account with UID 1000, sudo,
+Gufo workload. It requires an existing `victor` account with UID 1000, sudo,
 and SSH access. This is not a bare-metal installer or a complete home-directory
 backup. No disk formatting, reboot, or OS upgrade is performed.
 
@@ -17,17 +17,22 @@ Managed state:
 - Europe/Madrid timezone, console boot, masked sleep/hibernate/suspend targets.
 - Kernel arguments `amd_iommu=off amdgpu.gttsize=126976 ttm.pages_limit=32505856`.
   Changed boot arguments take effect after a separately scheduled reboot.
-- Persistent victor user manager and the exact captured user unit definitions.
-- Enabled/running Halogen 0.18.5, serving port 8731 with GPU devices, host IPC,
-  and `/home/victor/halogen-models` mounted into `/models`. The launcher
-  requests `--ulimit memlock=-1:-1` from rootless Podman.
-- Disabled/stopped LiveSync and real-estate dashboard, matching their observed state.
+- A persistent victor user manager and disabled LiveSync and real-estate
+  dashboard services.
+- Gufo 0.40.0 in a digest-pinned rootless Podman container. The system unit
+  runs as `victor` and sets an unlimited locked-memory limit. SELinux labeling
+  is disabled for this container so ROCm can access the passed-through GPU devices.
+- Qwen4 35B-A3B UD-Q4_K_XL with built-in MTP, two sessions and 32,768 tokens per
+  session. The model store is `/home/victor/gufo-models`. The first run downloads
+  about 37 GB of weights and image projector data, plus the runtime image.
+  Gufo verifies the files against the hashes in its pinned model catalog.
+  [Gufo Qwen4 documentation](https://github.com/gufo-org/gufo/blob/v0.40.0/docs/models/qwen4-35b-a3b.md)
 
-The launcher defaults to `peonist-ai/halogen-qwen3.8-flash-next`. Starting on a
-fresh host can download large model files. Existing models included
-`qwen38-flash-next-ngram.hgn`, `qwen38-flash-next-v2.hgn`,
-`qwen38-flash-next-vision.hgn`, and a tokenizer directory. Model files are not
-versioned here. The image is version-tagged as observed, not digest-pinned.
+The LAN API stays at `http://llm01.fondevilla.io:8731/v1`. Its primary model ID
+is `qwen4-35b-a3b-q4`. Gufo also accepts `halogen-qwen3.8-flash-next` for the
+existing LiteLLM route, so requests to that legacy route return Qwen4 after cutover.
+Gufo serves Prometheus metrics on the same port. Panels querying Halogen-specific
+metrics need Gufo queries to show the new server's inference metrics.
 
 ## Observed state outside management
 
@@ -74,24 +79,33 @@ ansible-playbook -i ansible/inventory.yml ansible/llm01.yml \
   --private-key "$key_dir/key" --check --diff
 ```
 
-Remove `--check --diff` to apply. Applying changed launcher/unit files can restart
-Halogen. Review the dry run first. SSH host-key verification remains enabled.
+Remove `--check --diff` to apply. Check mode previews file changes. Image pulls,
+model downloads, service cutover and HTTP verification run in apply mode.
 
-## Validation
+The playbook stages Gufo and its weights while Halogen is serving. It waits for
+Halogen to report zero active and queued requests, stops it, and checks Gufo's
+model listing and a chat completion. If activation fails during the cutover,
+the playbook restores the previously active Halogen service and reports the
+failed task. There is an interruption while Gufo loads the model on port 8731.
 
-Syntax check and bash syntax validation passed. Before excluding the obsolete
-Hermes definitions, live check mode completed with
-`ok=15 changed=0 failed=0 unreachable=0`. Syntax validation was repeated after
-that exclusion. No apply or fresh-host rebuild was run.
-
-On 2026-12-07 the deployed launcher, environment file and three user units
-matched the repository SHA-256 checksums. Halogen reported API and engine
-0.18.5, 262,144 KV positions and medium reasoning. The service inherited its
-locked-memory limit from the systemd user manager. The unit and container PID
-1 both reported 8 MiB (8,388,608 bytes) for the soft and hard limits. To read
-both limits on llm01, run these commands as `victor`.
+## Verify and roll back
 
 ```bash
-systemctl --user show halogen-server.service -p LimitMEMLOCK -p LimitMEMLOCKSoft
-podman exec halogen-server grep '^Max locked memory' /proc/1/limits
+systemctl status gufo-server.service
+journalctl -u gufo-server.service -n 100
+curl -fsS http://127.0.0.1:8731/v1/models
+curl -fsS http://127.0.0.1:8731/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen4-35b-a3b-q4","messages":[{"role":"user","content":"Hello"}],"max_tokens":32,"reasoning_effort":"none"}'
 ```
+
+The existing Halogen unit, launcher, settings and weights stay on the host for
+rollback. As `victor`, stop Gufo before re-enabling Halogen on the same port.
+
+```bash
+sudo systemctl disable --now gufo-server.service
+systemctl --user enable --now halogen-server.service
+```
+
+Wait for Halogen's `/health` endpoint before resuming traffic. Applying this
+playbook again will attempt the Gufo cutover again.
