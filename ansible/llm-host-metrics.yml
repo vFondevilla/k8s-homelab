@@ -78,15 +78,17 @@
         dest: '{{ node_exporter_cache_dir }}/{{ node_exporter_archive }}'
         checksum: '{{ node_exporter_checksums[ansible_facts.architecture] }}'
         mode: '0644'
+      when: not ansible_check_mode
 
     - name: Extract the pinned node_exporter release
       ansible.builtin.unarchive:
         src: '{{ node_exporter_cache_dir }}/{{ node_exporter_archive }}'
         dest: '{{ node_exporter_install_dir }}'
         remote_src: true
-        creates: '{{ node_exporter_install_dir }}/node_exporter'
         extra_opts:
           - --strip-components=1
+      register: node_exporter_release
+      when: not ansible_check_mode
 
     - name: Inspect the existing node_exporter service definition
       ansible.builtin.stat:
@@ -105,7 +107,7 @@
 
     - name: Create the NVIDIA textfile directories
       ansible.builtin.file:
-        path: '{{ item }}'
+        path: '{{ item.path }}'
         state: directory
         mode: '{{ item.mode }}'
       loop:
@@ -145,40 +147,24 @@
       register: node_exporter_nvidia_units
       when: node_exporter_nvidia_textfile | default(false)
 
-    # A user manager must reload changed definitions before the units can be
-    # enabled or started.
-    - name: Reload changed node_exporter definitions
-      ansible.builtin.systemd_service:
-        scope: user
-        daemon_reload: true
-      environment:
-        XDG_RUNTIME_DIR: '/run/user/{{ ansible_facts.user_uid }}'
-      when: node_exporter_unit.changed
-
-    - name: Reload changed NVIDIA textfile definitions
-      ansible.builtin.systemd_service:
-        scope: user
-        daemon_reload: true
-      environment:
-        XDG_RUNTIME_DIR: '/run/user/{{ ansible_facts.user_uid }}'
-      when: node_exporter_nvidia_textfile | default(false) and node_exporter_nvidia_units.changed
-
-    - name: Enable and start node_exporter
+    - name: Reconcile the node_exporter service
       ansible.builtin.systemd_service:
         name: node-exporter.service
         scope: user
         enabled: true
-        state: started
+        daemon_reload: '{{ node_exporter_unit.changed }}'
+        state: "{{ 'restarted' if node_exporter_unit.changed or node_exporter_release.changed else 'started' }}"
       environment:
         XDG_RUNTIME_DIR: '/run/user/{{ ansible_facts.user_uid }}'
       when: not ansible_check_mode or node_exporter_unit_before.stat.exists
 
-    - name: Enable and start the NVIDIA textfile timer
+    - name: Reconcile the NVIDIA textfile timer
       ansible.builtin.systemd_service:
         name: node-exporter-nvidia-textfile.timer
         scope: user
         enabled: true
-        state: started
+        daemon_reload: '{{ node_exporter_nvidia_units.changed }}'
+        state: "{{ 'restarted' if node_exporter_nvidia_units.changed else 'started' }}"
       environment:
         XDG_RUNTIME_DIR: '/run/user/{{ ansible_facts.user_uid }}'
       when: >-
@@ -214,7 +200,7 @@
     - name: Verify the host contract metrics are exported
       ansible.builtin.assert:
         that:
-          - item in node_exporter_metrics.content
+          - 'node_exporter_metrics.content is search("(?m)^" ~ (item | regex_escape) ~ "[{ ]")'
         fail_msg: 'Expected metric {{ item }} is missing from the node_exporter endpoint on {{ inventory_hostname }}'
         quiet: true
       loop: '{{ node_exporter_expected_metrics }}'
