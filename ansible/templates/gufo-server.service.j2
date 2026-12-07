@@ -1,0 +1,31 @@
+[Unit]
+Description=Gufo Qwen4 model server (rootless Podman)
+Wants=network-online.target
+After=network-online.target user@1000.service
+Requires=user@1000.service
+
+[Service]
+Type=exec
+User=victor
+Environment=HOME=/home/victor
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+# Set the hard limit in the system manager so rootless Podman can inherit it.
+LimitMEMLOCK=infinity
+# Keep the container processes in this system service cgroup.
+ExecStart=/usr/bin/podman run --rm --replace --name gufo-server \
+    --pull=never --cgroups=disabled --runtime=crun --userns=keep-id:uid=1000,gid=1000 --group-add=keep-groups \
+    --device=/dev/kfd --device=/dev/dri --security-opt=label=disable \
+    --network=host --ulimit=memlock=-1:-1 --stop-timeout=60 \
+    --env=GUFO_MODELS_DIR=/models --volume={{ llm01_gufo_models_dir }}:/models:ro \
+    {{ llm01_gufo_image }} gufo serve --host 0.0.0.0 --port {{ llm01_gufo_port }} llm \
+    --model {{ llm01_gufo_model }} --served-model-name {{ llm01_gufo_served_model }} \
+    --served-model-name halogen-qwen3.8-flash-next \
+    --speculative mtp --sessions 2 --context 32768 --stall-timeout-ms 120000
+ExecStop=/usr/bin/podman stop --ignore --time=60 gufo-server
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,5 +1,7 @@
 # Run the GX10 Ansible check
 
+For Gufo on llm01, use the [llm01 Semaphore project](#run-llm01-from-semaphore).
+
 The `homelab-ansible` Semaphore project exposes `gx10-check` through MCP, a UTC cron schedule and a signed webhook. All three launch `ansible/gx10.yml` from `main`, using the repository inventory, the GX10 host limit and a fixed `--check` argument. A single global runner executes one job at a time. Semaphore records each task's ID, Git commit, output and final status. [Platform deployment and topology](../../k8s/apps/workloads/semaphore/README.md)
 
 ## Sign in and run a check
@@ -133,3 +135,29 @@ python ansible/semaphore/verify.py
 ```
 
 Use `--checks mcp` for a single MCP launch and `--expect-sha <commit>` to verify a particular revision. Run the offline suite with `python -m unittest discover -s ansible/semaphore/tests`.
+
+## Run llm01 from Semaphore
+
+The `homelab-llm01` project provides two manually launched templates. Both
+run `ansible/llm01.yml` from `main` with the `llm01` host limit.
+
+- `llm01-check` runs with `--check --diff` to preview host and Gufo configuration.
+- `llm01-apply` downloads the pinned image and Qwen4 weights on llm01, then
+  switches the inference service to Gufo. Allow time for the first download
+  and a service interruption while Gufo loads the model. [llm01 runbook](../llm01.md)
+
+After Argo CD syncs the Semaphore runner's SSH host key and network policy
+from `main`, provision the project with the Semaphore administrator
+credential. The catalog uses the existing 1Password SSH identity verified
+for `victor` on llm01.
+
+```bash
+export SEMAPHORE_URL=https://semaphore.apps.fondevilla.io
+python3 ansible/semaphore/provision.py --catalog ansible/semaphore/catalog-llm01.yml --plan
+python3 ansible/semaphore/provision.py --catalog ansible/semaphore/catalog-llm01.yml
+```
+
+In Semaphore, open **homelab-llm01**, run **llm01-check**, and review the
+`llm01` play recap and Git commit in task history. Run **llm01-apply** when
+ready for the cutover. The separate project limits apply access to Semaphore
+administrators and any users they explicitly add to the project.

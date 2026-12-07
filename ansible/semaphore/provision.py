@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provision the GX10 catalog through the Semaphore UI 2.20 REST API."""
+"""Provision an Ansible catalog through the Semaphore UI 2.20 REST API."""
 import argparse
 import json
 import os
@@ -169,8 +169,12 @@ def upsert_item_fields(vault, title, values, concealed=()):
 def load_catalog(path=CATALOG_PATH):
     with open(path, encoding="utf-8") as handle:
         catalog = yaml.safe_load(handle)
-    for section in ("semaphore", "onepassword", "identity", "project", "repository",
-                    "inventory", "keys", "template", "schedule", "integration", "mcp", "runner"):
+    sections = ["semaphore", "onepassword", "project", "repository", "inventory", "keys", "runner"]
+    if "templates" in catalog:
+        sections.append("templates")
+    else:
+        sections.extend(("identity", "template", "schedule", "integration", "mcp"))
+    for section in sections:
         if not catalog.get(section):
             raise ProvisionError(f"catalog.yml is missing the '{section}' section")
     return catalog
@@ -338,8 +342,7 @@ class Provisioner:
             "ssh_key_id": self.key_id(project_id, spec["ssh_key"], ("ssh",)),
         })
 
-    def ensure_template(self, project_id, repository, inventory):
-        spec = self.catalog["template"]
+    def ensure_template(self, project_id, repository, inventory, spec):
         return self.resource(project_id, "templates", spec["name"], {
             "repository_id": repository["id"], "inventory_id": inventory["id"],
             "playbook": spec["playbook"], "app": spec["app"],
@@ -523,12 +526,16 @@ def run(args):
 
     repository = provisioner.ensure_repository(project_id)
     inventory = provisioner.ensure_inventory(project_id)
-    template = provisioner.ensure_template(project_id, repository, inventory)
-    integration = provisioner.ensure_integration(project_id, template)
-    provisioner.ensure_alias(project_id, integration)
-    provisioner.ensure_task_runner(project_id)
-    provisioner.ensure_mcp_token(project_id)
-    provisioner.ensure_schedule(project_id, template)
+    if "templates" in catalog:
+        for spec in catalog["templates"]:
+            provisioner.ensure_template(project_id, repository, inventory, spec)
+    else:
+        template = provisioner.ensure_template(project_id, repository, inventory, catalog["template"])
+        integration = provisioner.ensure_integration(project_id, template)
+        provisioner.ensure_alias(project_id, integration)
+        provisioner.ensure_task_runner(project_id)
+        provisioner.ensure_mcp_token(project_id)
+        provisioner.ensure_schedule(project_id, template)
 
     print("Catalog plan complete." if args.plan else "Catalog provisioned.")
     return 0
