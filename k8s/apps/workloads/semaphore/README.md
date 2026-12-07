@@ -16,15 +16,26 @@ flowchart TD
 
 | Component | Address or resource |
 | --- | --- |
-| Private UI and API | `https://semaphore.apps.fondevilla.io` |
+| Private UI and API | [semaphore.apps.fondevilla.io](https://semaphore.apps.fondevilla.io) |
 | Internal API | `semaphore.semaphore.svc.cluster.local:3000` |
 | Database | CloudNativePG cluster `semaphore-db`, 10 GiB on `truenas-iscsi` |
 | Runner | Deployment `semaphore-runner`, registered as `management-global` |
 | Runner identity | 1 GiB PVC `semaphore-runner-data` |
 
+The operator guide covers the administrator login, launching a GX10 check and reading its task log. [Sign in and run a check](../../../../ansible/semaphore/README.md#sign-in-and-run-a-check)
+
 ## Provision the credentials
 
-With a 1Password CLI identity that can create items in the management cluster's `Lab` vault, run the following command from the repository root. It validates existing items and preserves their values.
+Use a 1Password CLI identity with item read and write access to the management cluster's `Lab` vault. If you need a temporary identity, run this command from a session authorized to create service accounts. It grants access to the whole vault for 24 hours.
+
+```sh
+op service-account create semaphore-bootstrap \
+  --vault 'Lab:read_items,write_items' --expires-in 24h
+```
+
+Save the token in 1Password when the CLI displays it. To use it, set `OP_SERVICE_ACCOUNT_TOKEN` in the operator shell. If that shell also has Connect credentials, clear `OP_CONNECT_HOST` and `OP_CONNECT_TOKEN` first. Use `op whoami` to confirm that the service account is active. [1Password service account setup](https://developer.1password.com/docs/service-accounts/get-started/)
+
+From the repository root, run the bootstrap. It creates missing items and preserves existing values.
 
 ```sh
 python3 k8s/apps/workloads/semaphore/bootstrap-secrets.py --vault Lab
@@ -48,6 +59,18 @@ The management ApplicationSet discovers `overlays/management` on `main` and crea
 kustomize build --enable-helm k8s/apps/workloads/semaphore/overlays/management
 kubectl --context homelab -n semaphore get externalsecrets,clusters.postgresql.cnpg.io,deployments
 ```
+
+Check the Argo CD application, TLS certificate and private API from the management network.
+
+```sh
+kubectl --context homelab -n argocd get application in-cluster-semaphore
+kubectl --context homelab -n semaphore get certificate semaphore-tls
+curl -fsS https://semaphore.apps.fondevilla.io/api/ping
+```
+
+Expect Argo CD to report `Synced` and `Healthy`, all three External Secrets to report `SecretSynced`, and the server and runner Deployments to show `1/1` ready. The certificate should be ready and the HTTPS probe should return HTTP 200.
+
+If the UI hostname fails to resolve, query the management DNS server with `dig @10.1.0.1 +short semaphore.apps.fondevilla.io` and compare the result with your client's DNS lookup.
 
 The runner registers with the service and persists its issued token across pod restarts. Once it registers, run the catalog provisioner. It marks `management-global` active and default before enabling the daily check. A missing eligible runner causes dispatch to fail. A busy runner can leave a job waiting in the queue. [Catalog setup, triggers and acceptance tests](../../../../ansible/semaphore/README.md) · [Semaphore dispatch logic](https://github.com/semaphoreui/semaphore/blob/v2.20.23/services/tasks/RemoteJob.go)
 

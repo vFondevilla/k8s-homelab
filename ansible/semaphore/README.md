@@ -2,6 +2,22 @@
 
 The `homelab-ansible` Semaphore project exposes `gx10-check` through MCP, a UTC cron schedule and a signed webhook. All three launch `ansible/gx10.yml` from `main`, using the repository inventory, the GX10 host limit and a fixed `--check` argument. A single global runner executes one job at a time. Semaphore records each task's ID, Git commit, output and final status. [Platform deployment and topology](../../k8s/apps/workloads/semaphore/README.md)
 
+## Sign in and run a check
+
+Open Semaphore from the management network. For administrator access, sign in as `semaphore-admin`. Copy the **password** field from **1Password → Lab → semaphore-admin**, or read it with the 1Password CLI. [Open Semaphore](https://semaphore.apps.fondevilla.io)
+
+```sh
+op read 'op://Lab/semaphore-admin/password'
+```
+
+The project's Task Runner role is sufficient to launch a check.
+
+1. Select the `homelab-ansible` project and open **Task Templates**.
+2. Select the play button beside `gx10-check`, then **Run** in the **New Task** dialog.
+3. Open the new task in **Dashboard → History**. Check the Git commit in the task details and the `gx10` row under `PLAY RECAP` in the log. [Project history](https://semaphore.apps.fondevilla.io/project/1/history)
+
+A successful check reports at least one `ok` task for `gx10`, with `unreachable=0` and `failed=0`. The `changed` count shows how many tasks would change GX10 if the playbook were applied.
+
 ## Provision the catalog
 
 Run these commands from the repository root on a machine that can reach the private Semaphore ingress. Use Python 3.10 or later, Git, and a signed-in 1Password CLI. The provisioner needs write access to the caller credential items in `Lab` and read access to the existing GX10 SSH identity. First run the platform credential bootstrap and deploy Semaphore through Argo CD. [Platform setup](../../k8s/apps/workloads/semaphore/README.md)
@@ -13,10 +29,9 @@ python -m pip install -r ansible/semaphore/requirements.txt
 export SEMAPHORE_URL=https://semaphore.apps.fondevilla.io
 python ansible/semaphore/provision.py --plan
 python ansible/semaphore/provision.py
-python ansible/semaphore/verify.py
 ```
 
-The plan shows drift. Applying the catalog makes the registered runner active and default, resolves resources by name, and enables the schedule after creating the template and caller credentials. Reruns preserve existing credential values and reuse a valid MCP token. The production interval in the catalog is **daily at 03:17 UTC**. To change it, edit `schedule.cron_format` or `schedule.active` and rerun the provisioner. [Catalog](catalog.yml)
+The plan shows drift. Applying the catalog makes the registered runner active and default, resolves resources by name, and enables the schedule after creating the template and caller credentials. Reruns preserve existing credential values and reuse a valid MCP token. [Catalog](catalog.yml)
 
 | Credential | Used by |
 | --- | --- |
@@ -45,7 +60,19 @@ Point the client's stdio configuration at the launcher in this checkout. Set `SE
 }
 ```
 
-Use `list_projects` and `list_templates` to resolve the project and template IDs. Call `run_task(project_id, template_id)` and pass the returned task ID to `get_task` or `get_task_raw_output`. The built-in Task Runner role can launch every template in its project. For another trusted client, mint a separate token as the same project user and point `SEMAPHORE_MCP_TOKEN_REF` at that client's 1Password field. [Project roles](https://semaphoreui.com/docs/user-guide/team)
+To launch `gx10-check` from an MCP client, call `run_task` with the current production IDs.
+
+```json
+{"project_id": 1, "template_id": 1}
+```
+
+Open `web_urls.task_detail` from the response to follow the run in a browser. In MCP, pass the same `project_id` and the value of `task.id` as `task_id` to `get_task` for status or `get_task_raw_output` for the Ansible log. After a rebuild, use `list_projects` and `list_templates(project_id)` to look up the IDs by name.
+
+The built-in Task Runner role can launch every template in its project. For another trusted client, mint a separate token as the same project user and point `SEMAPHORE_MCP_TOKEN_REF` at that client's 1Password field. [Project roles](https://semaphoreui.com/docs/user-guide/team)
+
+## Daily schedule
+
+In the project's **Schedule** view, `gx10-check-daily` runs the same template at **03:17 UTC every day** (`17 3 * * *`). To change the time, edit `schedule.cron_format` in the catalog. To pause the daily run, set `schedule.active` to `false`. Review the catalog plan and rerun the provisioner to apply either change. [Catalog](catalog.yml) · [Provision the catalog](#provision-the-catalog)
 
 ## Webhook
 
@@ -91,10 +118,18 @@ with urllib.request.urlopen(request, timeout=30) as response:
 
 ## Verification
 
-`verify.py` checks the catalog wiring before launching a job. It uses the client's actual stdio launcher, a temporary native cron schedule and the signed integration. Each run must reach GX10, report a successful Ansible recap, and record the expected Git SHA. A final request checks that an invalid signature creates zero webhook tasks. The temporary schedule is removed after verification.
+To inspect the server and catalog, run the read-only checks from the repository root.
 
 ```sh
 python ansible/semaphore/verify.py --checks info,shapes
-python ansible/semaphore/verify.py --checks mcp --expect-sha "$(git rev-parse origin/main)"
-python -m unittest discover -s ansible/semaphore/tests
 ```
+
+If a task stays in `waiting`, check project history for another running task. If the runner is idle, confirm that `management-global` is online, active and marked default. [Runner readiness](../../k8s/apps/workloads/semaphore/README.md#deploy-and-check-readiness)
+
+For an end-to-end check, run the full verifier. It launches three GX10 checks using the client's stdio launcher, a temporary native schedule and the signed webhook. Each run must report a successful Ansible recap and record the expected Git SHA. The verifier also checks that an invalid signature creates zero tasks and removes its temporary schedule.
+
+```sh
+python ansible/semaphore/verify.py
+```
+
+Use `--checks mcp` for a single MCP launch and `--expect-sha <commit>` to verify a particular revision. Run the offline suite with `python -m unittest discover -s ansible/semaphore/tests`.
