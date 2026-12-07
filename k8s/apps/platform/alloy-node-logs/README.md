@@ -14,7 +14,9 @@ fails closed if the named DaemonSet is missing. A pod create has no
 `request.subResource` field, so the policy treats a missing subresource as the
 pod itself and still rejects ephemeral-container updates. It checks the owning
 UID, the controller creating each pod, images, command lines, security contexts
-and mounts. Only the Alloy process reads `/var/log/pods`, mounted read-only. The
+and mounts. Only the Alloy process reads `/var/log/pods`, mounted read-only. Kubelet
+creates those files as root:root mode 0640, so the pod adds supplemental
+group 0. The process still runs as UID 65534. The
 init container prepares only the collector's positions directory. The workload
 policy reserves the DaemonSet and its configuration for Argo. The namespace
 has default-deny networking with explicit API, DNS, Loki and Prometheus flows.

@@ -2,7 +2,11 @@
 # Distinct release name (`alloy-logs`) so it cannot collide with the active
 # `alloy` release until the reviewed cutover in ../cutover/.
 global:
-  podSecurityContext: {}
+  # Kubelet writes CRI files as root:root mode 0640. UID 65534 can read them
+  # through the root group. The log mount stays read-only, and the process
+  # stays non-root. Group 0 is not a write grant on those files.
+  podSecurityContext:
+    supplementalGroups: [0]
 
 alloy:
   configMap:

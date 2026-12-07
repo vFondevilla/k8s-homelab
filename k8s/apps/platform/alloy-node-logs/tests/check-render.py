@@ -12,6 +12,7 @@ assert binding["subjects"] == [{"kind": "ServiceAccount", "name": name, "namespa
 assert binding["roleRef"]["name"] == name
 pod = resources["DaemonSet", name]["spec"]["template"]["spec"]
 assert pod["serviceAccountName"] == name
+assert pod["securityContext"]["supplementalGroups"] == [0]
 assert next(v for v in pod["volumes"] if v["name"] == "config")["configMap"]["name"] == name
 assert resources["NetworkPolicy", "loki-alloy-node-logs"]["metadata"]["namespace"] == "loki"
 pod_binding = resources["ValidatingAdmissionPolicyBinding", "alloy-node-logs-pods"]
