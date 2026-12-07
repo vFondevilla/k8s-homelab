@@ -89,6 +89,20 @@ ingress:
 updateStrategy:
   type: Recreate
 
+# Chart 16.x renders securityContext on the pod and podSecurityContext on
+# each container, including the admin bootstrap.
+securityContext:
+  fsGroup: 1001
+  runAsNonRoot: true
+  runAsUser: 1001
+  seccompProfile:
+    type: RuntimeDefault
+
+podSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
 resources:
   requests:
     cpu: 100m
