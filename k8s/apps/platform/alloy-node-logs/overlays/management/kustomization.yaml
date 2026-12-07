@@ -7,3 +7,20 @@ resources:
   - policies
   - default-deny.yaml
   - loki-ingress.yaml
+# Argo's Kustomize 5.8.1 preserves explicit Helm namespaces, even when a
+# parent specifies a namespace. Set the destination after the name suffix.
+patches:
+  - target:
+      kind: (ConfigMap|Service|ServiceAccount|DaemonSet|ServiceMonitor)
+      name: alloy-logs-canary
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: alloy-node-logs
+  - target:
+      kind: ClusterRoleBinding
+      name: alloy-logs-canary
+    patch: |-
+      - op: replace
+        path: /subjects/0/name
+        value: alloy-logs-canary
