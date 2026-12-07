@@ -1,27 +1,9 @@
-"""Offline contract and unit tests for the Semaphore UI CE automation.
+"""Offline tests for the shipped catalog, bootstrap and acceptance checks."""
 
-The tests inspect the committed catalog and the provision/verify scripts and
-exercise their logic against in-memory fakes: no network, no 1Password, no
-live Semaphore. They encode the agreements verified against the released
-sources (Semaphore UI v2.20.23, cloin/semaphore-mcp v1.0.6):
-
-- template-owned --check via template arguments, GX10-only limit,
-- project concurrency 1,
-- native UTC cron schedule,
-- fixed HMAC-authenticated webhook (integration) with key store secret,
-- task-runner identity with the built-in task_runner role,
-- pinned MCP adapter with run_task/get_task/get_task_raw_output tools,
-- no secret values anywhere in Git-tracked files.
-
-Run: python3 -m pytest ansible/semaphore/tests/ -v
-  or: python3 -m unittest discover -s ansible/semaphore/tests -v
-"""
-
-import io
 import json
 import os
 import sys
-import threading
+from types import SimpleNamespace
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -81,11 +63,6 @@ class Opts:
     def __init__(self, **kwargs):
         self.expect_sha = None
         self.task_timeout = 5
-        self.schedule_delay = 1
-        self.mcp_command = None
-        self.mcp_token = "token"
-        self.webhook_url = "https://semaphore.example/api/integrations/alias"
-        self.webhook_secret = "secret"
         for key, value in kwargs.items():
             setattr(self, key, value)
 
@@ -173,13 +150,11 @@ class CatalogContractTests(unittest.TestCase):
         self.assertEqual(spec["username"], "task-runner")
         self.assertEqual(spec["project_role"], "task_runner")
 
-    def test_catalog_contains_no_secret_values(self):
-        text = (HERE.parent / "catalog.yml").read_text()
-        self.assertNotIn("BEGIN", text, "no private key material in the catalog")
-        # No long hex/base64-looking literals anywhere in the catalog.
-        import re
-        for match in re.finditer(r"[A-Za-z0-9+/]{32,}={0,2}", text):
-            self.fail(f"catalog.yml contains a secret-like literal: {match.group()[:12]}...")
+    def test_key_specs_refer_to_catalog_inputs(self):
+        for spec in CATALOG["keys"]:
+            if spec["type"] != "none":
+                self.assertIn(spec["secret_field"], CATALOG["onepassword"]["inputs"])
+            self.assertFalse({"private_key", "string", "passphrase", "password"} & spec.keys())
 
     def test_onepassword_references_are_labels_not_values(self):
         opcfg = CATALOG["onepassword"]
@@ -187,7 +162,7 @@ class CatalogContractTests(unittest.TestCase):
             for key, label in opcfg[group].items():
                 self.assertRegex(key, r"^[a-z0-9_]+$", f"{group}.{key} must be an identifier")
                 self.assertIsInstance(label, str)
-                self.assertTrue(label)
+                self.assertRegex(label, r"^op://[^/]+/[^/]+/[^/]+$")
 
 
 # --- provision.py units -----------------------------------------------------------
@@ -201,14 +176,12 @@ class ProvisionUnitTests(unittest.TestCase):
         self.assertFalse(provision.cron_fields_ok("30 5 * * * *"))
         self.assertFalse(provision.cron_fields_ok("nonsense"))
 
-    def test_mask_webhook_url_hides_alias(self):
-        masked = provision.mask_webhook_url("https://host/api/integrations/secretalias")
-        self.assertEqual(masked, "https://host/api/integrations/<alias stored in 1Password>")
-        self.assertNotIn("secretalias", masked)
+    def test_token_url_in_errors_is_redacted(self):
+        self.assertEqual(provision.safe_path("/user/tokens/private"), "/user/tokens/<id>")
 
-    def test_same_json(self):
-        self.assertTrue(provision.same_json({"a": 1}, {"a": 1.0}))
-        self.assertFalse(provision.same_json({"a": 1}, {"a": 2}))
+    def test_absent_false_flag_and_json_spacing_are_not_drift(self):
+        self.assertTrue(provision.equivalent("allow_override_args_in_task", None, False))
+        self.assertTrue(provision.equivalent("arguments", '[ "--check" ]', '["--check"]'))
 
     def test_ensure_project_creates_with_concurrency(self):
         api = FakeApi({("GET", "/projects"): [],
@@ -250,8 +223,7 @@ class ProvisionUnitTests(unittest.TestCase):
 
     def test_ensure_key_creates_ssh_credential_from_secret(self):
         spec = next(k for k in CATALOG["keys"] if k["name"] == "gx10-ssh")
-        secrets = {spec["secret_field"]: "PRIVATE-KEY-MATERIAL",
-                   spec["passphrase_field"]: ""}
+        secrets = {spec["secret_field"]: "PRIVATE-KEY-MATERIAL"}
         api = FakeApi({("GET", "/project/7/keys"): [],
                        ("POST", "/project/7/keys"): {"id": 4, "name": "gx10-ssh",
                                                      "type": "ssh"}})
@@ -260,7 +232,7 @@ class ProvisionUnitTests(unittest.TestCase):
         body = api.posts_to("/project/7/keys")[0][2]
         self.assertEqual(body["type"], "ssh")
         self.assertEqual(body["ssh"]["login"], "victor")
-        self.assertEqual(body["ssh"]["private_key"], "PRIVATE-KEY-MATERIAL")
+        self.assertEqual(body["ssh"]["private_key"], "PRIVATE-KEY-MATERIAL\n")
         self.assertNotIn("passphrase", body["ssh"], "empty passphrase must be omitted")
 
     def test_ensure_template_payload_is_check_mode_gx10(self):
@@ -311,25 +283,36 @@ class ProvisionUnitTests(unittest.TestCase):
             provisioner.ensure_integration(7, {"id": 11})
 
     def test_resolve_secrets_plan_mode_reads_only_admin(self):
-        item = {"fields": [
-            {"label": "admin username", "value": "admin"},
-            {"label": "admin password", "value": "pw"},
-            {"label": "task-runner password", "value": "tpw"},
-            {"label": "gx10 ssh private key", "value": "key"},
-            {"label": "webhook hmac secret", "value": "hmac"},
-        ]}
-        with unittest.mock.patch.object(provision, "find_item", return_value=item):
+        refs = CATALOG["onepassword"]["inputs"]
+        with unittest.mock.patch.dict(os.environ, {"SEMAPHORE_ADMIN_TOKEN": ""}), \
+                unittest.mock.patch.object(provision, "read_ref", side_effect=["admin", "pw"]) as read:
             secrets = provision.resolve_secrets(CATALOG, plan=True)
         self.assertEqual(secrets, {"admin_username": "admin", "admin_password": "pw"})
+        self.assertEqual(read.call_args_list, [unittest.mock.call(refs[name]) for name in secrets])
 
-    def test_resolve_secrets_apply_mode_requires_inputs(self):
-        item = {"fields": [{"label": "admin username", "value": "admin"}]}
-        with unittest.mock.patch.object(provision, "find_item", return_value=item):
+    def test_resolve_secrets_fails_on_unavailable_input(self):
+        with unittest.mock.patch.object(provision, "read_ref", side_effect=provision.ProvisionError("missing")):
             with self.assertRaises(provision.ProvisionError):
                 provision.resolve_secrets(CATALOG, plan=False)
 
+    def test_first_plan_skips_project_scoped_requests(self):
+        api = FakeApi()
+        planner = provision.Provisioner(CATALOG, api, {}, plan=True)
+        for key in CATALOG["keys"]:
+            planner.ensure_key(None, key)
+        repo = planner.ensure_repository(None)
+        inv = planner.ensure_inventory(None)
+        tmpl = planner.ensure_template(None, repo, inv)
+        planner.ensure_integration(None, tmpl)
+        planner.ensure_schedule(None, tmpl)
+        self.assertFalse(api.calls)
 
-# --- verify.py units ---------------------------------------------------------------
+    def test_runner_self_registration_is_made_default(self):
+        runner = {"id": 8, "name": CATALOG["runner"]["name"], "registered": True,
+                  "active": True, "is_default": False, "max_parallel_tasks": 1}
+        api = FakeApi({("GET", "/runners"): [runner], ("PUT", "/runners/8"): None})
+        provision.Provisioner(CATALOG, api, {}).ensure_runner()
+        self.assertTrue(api.puts_to("/runners/8")[0][2]["is_default"])
 
 
 class VerifyUnitTests(unittest.TestCase):
@@ -355,64 +338,20 @@ class VerifyUnitTests(unittest.TestCase):
         opts = Opts(expect_sha="A" * 40)
         self.assertEqual(verify.expected_commit_sha(opts), "a" * 40)
 
-    def test_stdio_mcp_handshake_and_tool_call(self):
-        read_fd, write_fd = os.pipe()
-        write_stream = io.TextIOWrapper(os.fdopen(write_fd, "wb"), write_through=True)
+    def test_mcp_sdk_decodes_structured_task_and_plain_log(self):
+        task = {"task": {"id": 42}}
+        reply = SimpleNamespace(isError=False, structuredContent={"result": task})
+        self.assertEqual(verify.mcp_result(reply), task)
+        reply.structuredContent = None
+        reply.content = [SimpleNamespace(text="PLAY RECAP")]
+        self.assertEqual(verify.mcp_result(reply), "PLAY RECAP")
 
-        class FakeProc:
-            def __init__(self):
-                self.stdin = write_stream
-                self.stdout = os.fdopen(read_fd, "r")
-                self.returncode = None
-
-            def poll(self):
-                return None
-
-            def terminate(self):
-                pass
-
-            def wait(self, timeout=None):
-                return 0
-
-        responses = [
-            {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05"}},
-            {"jsonrpc": "2.0", "id": 2, "result": {"tools": [
-                {"name": "run_task"}, {"name": "get_task"}, {"name": "get_task_raw_output"}]}},
-            {"jsonrpc": "2.0", "id": 3, "result": {"content": [
-                {"type": "text", "text": json.dumps({"task": {"id": 42}, "message": "started"})}],
-                "isError": False}},
-        ]
-
-        def feed():
-            for message in responses:
-                write_stream.write(json.dumps(message) + "\n")
-            write_stream.flush()
-
-        threading.Thread(target=feed, daemon=True).start()
-
-        with unittest.mock.patch.object(verify.subprocess, "Popen", return_value=FakeProc()):
-            client = verify.StdioMcp(["semaphore-mcp"], {}, None)
-            result = client.request("initialize", {}, timeout=5)
-            self.assertEqual(result["protocolVersion"], "2024-11-05")
-            client.notify("notifications/initialized")
-            tools = client.request("tools/list", {}, timeout=5)["tools"]
-            self.assertEqual({t["name"] for t in tools},
-                             {"run_task", "get_task", "get_task_raw_output"})
-            _text, parsed = client.call_tool("run_task", {"template_id": 11})
-            self.assertEqual(parsed["task"]["id"], 42)
-            client.close()
-
-    def test_read_op_fields_maps_catalog_keys(self):
-        item = {"fields": [
-            {"label": "webhook hmac secret", "value": "s"},
-            {"label": "mcp api token", "value": "t"},
-            {"label": "webhook url", "value": "u"},
-        ]}
-        with unittest.mock.patch.object(provision, "find_item", return_value=item):
-            fields = verify.read_op_fields(CATALOG, ("webhook_hmac_secret", "mcp_api_token",
-                                                     "webhook_url"))
-        self.assertEqual(fields, {"webhook_hmac_secret": "s", "mcp_api_token": "t",
-                                  "webhook_url": "u"})
+    def test_colored_recap_requires_successful_target(self):
+        self.assertIsNone(verify.gx10_recap("no hosts matched"))
+        recap = "\x1b[32mgx10   : ok=9 changed=0 unreachable=0 failed=0\x1b[0m"
+        self.assertIn("ok=9", verify.gx10_recap(recap))
+        with self.assertRaises(verify.VerifyError):
+            verify.gx10_recap(recap.replace("failed=0", "failed=1"))
 
 
 class VerifierShapeTests(unittest.TestCase):
@@ -423,9 +362,14 @@ class VerifierShapeTests(unittest.TestCase):
             "id": 11, "name": "gx10-check", "playbook": "ansible/gx10.yml",
             "app": "ansible", "arguments": json.dumps(["--check"]),
             "task_params": {"limit": ["gx10"], "hide_dry_run": True, "hide_diff": True},
-            "allow_override_args_in_task": False,
+            "allow_override_args_in_task": False, "inventory_id": 6, "repository_id": 5,
+            "git_branch": "main",
         }
         world = {
+            ("GET", "/runners"): [{"id": 1, "name": "management-global", "active": True,
+                                    "registered": True, "is_default": True}],
+            ("GET", "/project/7/integrations/13/aliases"): [
+                {"url": "https://semaphore.example/api/integrations/alias"}],
             ("GET", "/projects"): [{"id": 7, "name": "homelab-ansible",
                                     "max_parallel_tasks": 1}],
             ("GET", "/project/7/keys"): [
@@ -436,14 +380,14 @@ class VerifierShapeTests(unittest.TestCase):
             ("GET", "/project/7/repositories"): [
                 {"id": 5, "name": "k8s-homelab",
                  "git_url": "https://github.com/vFondevilla/k8s-homelab.git",
-                 "git_branch": "main"}],
+                 "git_branch": "main", "ssh_key_id": 3}],
             ("GET", "/project/7/inventory"): [
                 {"id": 6, "name": "homelab-inventory", "type": "file",
                  "inventory": "ansible/inventory.yml", "ssh_key_id": 4}],
             ("GET", "/project/7/templates"): [template],
             ("GET", "/project/7/schedules"): [
-                {"id": 12, "name": "gx10-check-daily", "cron_format": "30 5 * * *",
-                 "active": True}],
+                {"id": 12, "name": "gx10-check-daily", "cron_format": CATALOG["schedule"]["cron_format"],
+                 "template_id": 11, "active": True}],
             ("GET", "/project/7/integrations"): [
                 {"id": 13, "name": "gx10-check-webhook", "auth_method": "hmac",
                  "auth_header": CATALOG["integration"]["auth_header"],

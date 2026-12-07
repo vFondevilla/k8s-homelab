@@ -1,42 +1,5 @@
 #!/usr/bin/env python3
-"""Provision the Semaphore UI CE catalog for k8s-homelab (configuration half).
-
-Idempotent, re-runnable convergence of ansible/semaphore/catalog.yml against a
-live Semaphore UI instance through its native REST API (the same API the WebUI
-and the official CLI use). Verified against Semaphore UI v2.20.23.
-
-Design rules:
-
-- The catalog is the source of truth. Resources are ensured by name; there is
-  no state file, so nothing to lose, corrupt, or protect.
-- Secret values are read from 1Password at run time, sent once to the Semaphore
-  key store (encrypted at rest there), and never written to Git, disk, logs, or
-  any state file. Generated secrets (the task-runner API token, the webhook
-  URL) are stored back into the 1Password item as CONCEALED fields.
-- Key store secrets are only written at creation. Existing keys are type-checked
-  but never overwritten; rotate them through the WebUI or
-  PUT /api/project/<pid>/keys/<id> with "override_secret": true (see README).
-- --plan inspects drift with GETs and reports what would change: no API writes,
-  no 1Password writes, and no provisioning secrets (SSH key, HMAC secret,
-  task-runner password) are read. Admin authentication still happens exactly
-  as in a normal run.
-
-Credentials and environment:
-
-  SEMAPHORE_URL          required, e.g. https://semaphore.apps.fondevilla.io
-  SEMAPHORE_ADMIN_TOKEN  optional; skip the admin login when set (bearer)
-
-1Password (vault and item from the catalog; fields matched by label, following
-the convention of scripts/bootstrap-github-arc.py):
-
-  admin username / admin password      bootstrap admin (matches k8s Secret
-                                       `semaphore-admin`, platform-owned)
-  task-runner password                 dedicated task-runner user
-  gx10 ssh private key                 inventory SSH credential (required)
-  gx10 ssh passphrase                  optional
-  webhook hmac secret                  integration HMAC shared secret
-"""
-
+"""Provision the GX10 catalog through the Semaphore UI 2.20 REST API."""
 import argparse
 import json
 import os
@@ -54,30 +17,22 @@ except ImportError:  # pragma: no cover
 
 CATALOG_PATH = Path(__file__).resolve().with_name("catalog.yml")
 
-# Local 5-field cron sanity check mirroring cron.ParseStandard. The server's
-# POST /api/project/<pid>/schedules/validate remains authoritative.
-CRON_FIELDS = 5
-
-# 1Password input fields that must hold a value before applying the catalog.
-REQUIRED_INPUTS = (
-    "admin_username",
-    "admin_password",
-    "task_runner_password",
-    "gx10_ssh_private_key",
-    "webhook_hmac_secret",
-)
-
-
 class ProvisionError(RuntimeError):
     """Fatal, user-actionable provisioning failure. Messages never carry secrets."""
 
 
 class ApiError(RuntimeError):
-    """API call failed. Messages carry the server's response, never request bodies."""
+    """HTTP failure with a redacted path and status."""
 
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+def safe_path(path):
+    if path.startswith("/user/tokens/"):
+        return "/user/tokens/<id>"
+    return path
 
 
 class Api:
@@ -108,20 +63,13 @@ class Api:
                 resp_headers = dict(response.headers)
                 raw = response.read()
         except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                payload = json.loads(exc.read() or b"{}")
-                detail = str(payload.get("error") or payload.get("message") or "")
-            except Exception:  # noqa: BLE001 - error bodies are best-effort
-                pass
-            raise ApiError(
-                f"{method} {path}: HTTP {exc.code}" + (f": {detail}" if detail else ""),
-                status=exc.code,
-            ) from None
+            # Error bodies and token-revocation URLs can contain credentials.
+            raise ApiError(f"{method} {safe_path(path)} returned HTTP {exc.code}",
+                           status=exc.code) from None
         except urllib.error.URLError as exc:
             raise ApiError(f"{method} {path}: cannot reach {self.base_url}: {exc.reason}") from None
         if status not in ok:
-            raise ApiError(f"{method} {path}: unexpected HTTP {status}", status=status)
+            raise ApiError(f"{method} {safe_path(path)}: unexpected HTTP {status}", status=status)
         parsed = json.loads(raw) if raw else None
         return status, resp_headers, parsed
 
@@ -143,12 +91,26 @@ def op(*args, payload=None):
         ["op", *args, "--format=json"],
         input=json.dumps(payload) if payload is not None else None,
         text=True,
-        capture_output=True,
+        capture_output=True, timeout=30,
     )
     if result.returncode:
         # Do not echo CLI output: it can contain submitted credentials.
         raise ProvisionError("1Password command failed. Check CLI authentication and vault access.")
     return json.loads(result.stdout)
+
+
+def read_ref(ref):
+    result = subprocess.run(["op", "read", ref], capture_output=True, text=True, timeout=30)
+    if result.returncode or not result.stdout.strip():
+        raise ProvisionError(f"Unable to read the populated 1Password field {ref}.")
+    return result.stdout.rstrip("\r\n")
+
+
+def output_location(ref):
+    location = ref.removeprefix("op://").split("/")
+    if not ref.startswith("op://") or len(location) != 3 or not all(location):
+        raise ProvisionError("Invalid 1Password output reference in catalog.")
+    return location
 
 
 def find_item(vault, title):
@@ -163,10 +125,6 @@ def item_field(item, label):
     if item is None:
         return ""
     return next((f.get("value", "") for f in item.get("fields", []) if f.get("label") == label), "")
-
-
-def item_has_field(item, label):
-    return any(f.get("label") == label for f in (item or {}).get("fields", []))
 
 
 def upsert_item_fields(vault, title, values, concealed=()):
@@ -190,6 +148,8 @@ def upsert_item_fields(vault, title, values, concealed=()):
             raise ProvisionError(f"Duplicate 1Password field {label!r} in item {title!r}.")
         if matches:
             matches[0]["value"] = str(value)
+            if label in concealed:
+                matches[0]["type"] = "CONCEALED"
         else:
             fields.append({
                 "id": label,
@@ -197,7 +157,7 @@ def upsert_item_fields(vault, title, values, concealed=()):
                 "type": "CONCEALED" if label in concealed else "STRING",
                 "value": str(value),
             })
-    op("item", "edit", item["id"], "--vault", vault, "-", payload=item)
+    op("item", "edit", item["id"], "--vault", vault, payload=item)
 
 
 # --- catalog ------------------------------------------------------------------
@@ -207,7 +167,7 @@ def load_catalog(path=CATALOG_PATH):
     with open(path, encoding="utf-8") as handle:
         catalog = yaml.safe_load(handle)
     for section in ("semaphore", "onepassword", "identity", "project", "repository",
-                    "inventory", "keys", "template", "schedule", "integration", "mcp"):
+                    "inventory", "keys", "template", "schedule", "integration", "mcp", "runner"):
         if not catalog.get(section):
             raise ProvisionError(f"catalog.yml is missing the '{section}' section")
     return catalog
@@ -216,57 +176,57 @@ def load_catalog(path=CATALOG_PATH):
 def cron_fields_ok(expression):
     """Local 5-field cron sanity check; the server validates authoritatively."""
     fields = str(expression).split()
-    return len(fields) == CRON_FIELDS and all(fields)
+    return len(fields) == 5 and all(fields)
 
 
-def mask_webhook_url(url):
-    """Hide the alias segment: the webhook URL is a locator secret."""
-    if not url:
-        return "<missing>"
-    head, sep, tail = url.rpartition("/api/integrations/")
-    if not sep:
-        return url
-    return f"{head}/api/integrations/<alias stored in 1Password>"
-
-
-def same_json(left, right):
-    """Compare two JSON values ignoring key order and scalar re-serialization."""
-    try:
-        return json.loads(json.dumps(left)) == json.loads(json.dumps(right))
-    except (TypeError, ValueError):
-        return left == right
-
-
-# --- provisioner ---------------------------------------------------------------
+def equivalent(key, current, desired):
+    # The API omits false top-level flags and serializes template arguments as JSON.
+    if key == "arguments":
+        try:
+            return json.loads(current or "null") == json.loads(desired)
+        except (ValueError, TypeError):
+            return False
+    if key == "task_params":
+        return all(equivalent(k, (current or {}).get(k), v) for k, v in desired.items())
+    if current is None and desired is False:
+        return True
+    return current == desired
 
 
 class Provisioner:
-    def __init__(self, catalog, api, secrets, plan=False, op_write=True, vault=None, item_title=None):
+    def __init__(self, catalog, api, secrets, plan=False, op_write=True):
         self.catalog = catalog
         self.api = api
         self.secrets = secrets
         self.plan = plan
         self.op_write = op_write and not plan
-        self.vault = vault or catalog["onepassword"]["vault"]
-        self.item_title = item_title or catalog["onepassword"]["item"]
-        self.report = []
-
-    # -- reporting
 
     def note(self, resource, action, detail=""):
-        line = f"{resource}: {action}" + (f" ({detail})" if detail else "")
-        self.report.append(line)
-        prefix = "would " if self.plan and not action.startswith("ok") else ""
-        print(prefix + line)
-
-    # -- lookups
+        print(f"{resource}: {action}" + (f" ({detail})" if detail else ""))
 
     @staticmethod
     def by_name(items, name):
-        for item in items or []:
-            if item.get("name") == name:
-                return item
-        return None
+        matches = [item for item in items or [] if item.get("name") == name]
+        if len(matches) > 1:
+            raise ProvisionError(f"Multiple resources named {name!r}. Resolve the duplicate.")
+        return matches[0] if matches else None
+
+    def ensure_runner(self):
+        name = self.catalog["runner"]["name"]
+        runner = self.by_name(self.api.get("/runners"), name)
+        if not runner or not runner.get("registered"):
+            if not self.plan:
+                raise ProvisionError(f"Wait for global runner {name!r} to register, then rerun.")
+            self.note(name, "awaiting runner registration")
+            return
+        desired = {"active": True, "is_default": True, "max_parallel_tasks": 1}
+        if all(runner.get(k) == v for k, v in desired.items()):
+            self.note(name, "ok")
+        elif self.plan:
+            self.note(name, "would set active and default", "one concurrent task")
+        else:
+            self.api.put(f"/runners/{runner['id']}", {**runner, **desired})
+            self.note(name, "set active and default", "one concurrent task")
 
     def ensure_project(self):
         spec = self.catalog["project"]
@@ -297,7 +257,7 @@ class Provisioner:
         return created
 
     def ensure_key(self, project_id, spec):
-        existing = self.by_name(self.api.get(f"/project/{project_id}/keys"), spec["name"])
+        existing = self.by_name(self.api.get(f"/project/{project_id}/keys") if project_id else [], spec["name"])
         if existing:
             if existing.get("type") != spec["type"]:
                 raise ProvisionError(
@@ -316,7 +276,7 @@ class Provisioner:
                 raise ProvisionError(
                     f"1Password field for key {spec['name']!r} is empty; the inventory SSH "
                     "credential cannot be created.")
-            ssh = {"login": spec["login"], "private_key": private_key}
+            ssh = {"login": spec["login"], "private_key": private_key.rstrip() + "\n"}
             passphrase = self.secrets.get(spec.get("passphrase_field") or "")
             if passphrase:
                 ssh["passphrase"] = passphrase
@@ -332,205 +292,78 @@ class Provisioner:
         self.note(f"key {spec['name']}", "created", f"id={created['id']} type={created['type']}")
         return created
 
-    def ensure_repository(self, project_id):
-        spec = self.catalog["repository"]
-        credential = self.by_name(self.api.get(f"/project/{project_id}/keys"), spec["credential"])
-        if credential is None:
-            raise ProvisionError(f"repository credential key {spec['credential']!r} was not provisioned")
-        desired = {
-            "git_url": spec["git_url"],
-            "git_branch": spec["git_branch"],
-            "ssh_key_id": credential["id"],
-        }
-        existing = self.by_name(self.api.get(f"/project/{project_id}/repositories"), spec["name"])
+    def resource(self, project_id, collection, name, desired):
+        path = f"/project/{project_id}/{collection}"
+        existing = self.by_name(self.api.get(path) if project_id else [], name)
         if existing:
-            drift = {k: v for k, v in desired.items() if existing.get(k) != v}
-            if drift:
-                if self.plan:
-                    self.note(f"repository {spec['name']}", "would update", f"{sorted(drift)}")
-                else:
-                    body = dict(existing)
-                    body.update(desired)
-                    self.api.put(f"/project/{project_id}/repositories/{existing['id']}", body)
-                    self.note(f"repository {spec['name']}", "updated",
-                              f"id={existing['id']} {sorted(drift)}")
+            drift = [k for k, value in desired.items()
+                     if not equivalent(k, existing.get(k), value)]
+            if not drift:
+                self.note(name, "ok", f"id={existing['id']}")
+            elif self.plan:
+                self.note(name, "would update", ", ".join(drift))
             else:
-                self.note(f"repository {spec['name']}", "ok", f"id={existing['id']}")
+                self.api.put(f"{path}/{existing['id']}", {**existing, **desired})
+                self.note(name, "updated", ", ".join(drift))
             return existing
         if self.plan:
-            self.note(f"repository {spec['name']}", "would create",
-                      f"{spec['git_url']}@{spec['git_branch']}")
-            return {"id": None, "name": spec["name"]}
-        body = {"name": spec["name"], "project_id": project_id, **desired}
-        created = self.api.post(f"/project/{project_id}/repositories", body)
-        self.note(f"repository {spec['name']}", "created", f"id={created['id']}")
-        return created
+            self.note(name, "would create")
+            return {"id": None, "name": name}
+        result = self.api.post(path, {"project_id": project_id, "name": name, **desired})
+        self.note(name, "created", f"id={result['id']}")
+        return result
+
+    def key_id(self, project_id, name, allowed_types):
+        key = self.by_name(self.api.get(f"/project/{project_id}/keys") if project_id else [], name)
+        if key is None and self.plan:
+            return None
+        if key is None or key.get("type") not in allowed_types:
+            raise ProvisionError(f"Expected a {', '.join(allowed_types)} key named {name!r}.")
+        return key["id"]
+
+    def ensure_repository(self, project_id):
+        spec = self.catalog["repository"]
+        return self.resource(project_id, "repositories", spec["name"], {
+            "git_url": spec["git_url"], "git_branch": spec["git_branch"],
+            "ssh_key_id": self.key_id(project_id, spec["credential"], ("none", "ssh", "login_password")),
+        })
 
     def ensure_inventory(self, project_id):
         spec = self.catalog["inventory"]
-        ssh_key = self.by_name(self.api.get(f"/project/{project_id}/keys"), spec["ssh_key"])
-        if ssh_key is None:
-            raise ProvisionError(f"inventory SSH key {spec['ssh_key']!r} was not provisioned")
-        if ssh_key.get("type") != "ssh":
-            raise ProvisionError(f"inventory SSH key {spec['ssh_key']!r} must be of type ssh")
-        desired = {
-            "inventory": spec["path"],
-            "type": spec["type"],
-            "ssh_key_id": ssh_key["id"],
-        }
-        existing = self.by_name(self.api.get(f"/project/{project_id}/inventory"), spec["name"])
-        if existing:
-            drift = {k: v for k, v in desired.items() if existing.get(k) != v}
-            if drift:
-                if self.plan:
-                    self.note(f"inventory {spec['name']}", "would update", f"{sorted(drift)}")
-                else:
-                    body = dict(existing)
-                    body.update(desired)
-                    self.api.put(f"/project/{project_id}/inventory/{existing['id']}", body)
-                    self.note(f"inventory {spec['name']}", "updated",
-                              f"id={existing['id']} {sorted(drift)}")
-            else:
-                self.note(f"inventory {spec['name']}", "ok", f"id={existing['id']}")
-            return existing
-        if self.plan:
-            self.note(f"inventory {spec['name']}", "would create",
-                      f"type={spec['type']} path={spec['path']}")
-            return {"id": None, "name": spec["name"]}
-        body = {"name": spec["name"], "project_id": project_id, **desired}
-        created = self.api.post(f"/project/{project_id}/inventory", body)
-        self.note(f"inventory {spec['name']}", "created", f"id={created['id']}")
-        return created
+        return self.resource(project_id, "inventory", spec["name"], {
+            "type": spec["type"], "inventory": spec["path"],
+            "ssh_key_id": self.key_id(project_id, spec["ssh_key"], ("ssh",)),
+        })
 
     def ensure_template(self, project_id, repository, inventory):
         spec = self.catalog["template"]
-        desired = {
-            "repository_id": repository["id"],
-            "inventory_id": inventory["id"],
-            "playbook": spec["playbook"],
-            "app": spec.get("app", "ansible"),
-            "arguments": json.dumps(spec["arguments"]),
-            "task_params": spec["task_params"],
-            "allow_override_args_in_task": False,
-        }
-        existing = self.by_name(self.api.get(f"/project/{project_id}/templates"), spec["name"])
-        if existing:
-            drift = []
-            for key, value in desired.items():
-                current = existing.get(key)
-                if key == "arguments":
-                    # The server stores a JSON string; compare parsed values.
-                    try:
-                        matched = json.loads(current) == json.loads(value)
-                    except (TypeError, ValueError):
-                        matched = current == value
-                elif key == "task_params":
-                    matched = same_json(current or {}, value)
-                else:
-                    matched = current == value
-                if not matched:
-                    drift.append(key)
-            if drift:
-                if self.plan:
-                    self.note(f"template {spec['name']}", "would update", f"{sorted(drift)}")
-                else:
-                    body = dict(existing)
-                    body.update(desired)
-                    self.api.put(f"/project/{project_id}/templates/{existing['id']}", body)
-                    self.note(f"template {spec['name']}", "updated",
-                              f"id={existing['id']} {sorted(drift)}")
-            else:
-                self.note(f"template {spec['name']}", "ok", f"id={existing['id']}")
-            return existing
-        if self.plan:
-            self.note(f"template {spec['name']}", "would create",
-                      f"playbook={spec['playbook']} arguments={spec['arguments']}")
-            return {"id": None, "name": spec["name"]}
-        body = {"name": spec["name"], "project_id": project_id, **desired}
-        created = self.api.post(f"/project/{project_id}/templates", body)
-        self.note(f"template {spec['name']}", "created", f"id={created['id']}")
-        return created
+        return self.resource(project_id, "templates", spec["name"], {
+            "repository_id": repository["id"], "inventory_id": inventory["id"],
+            "playbook": spec["playbook"], "app": spec["app"],
+            "arguments": json.dumps(spec["arguments"]), "task_params": spec["task_params"],
+            "git_branch": self.catalog["repository"]["git_branch"],
+            "allow_override_branch_in_task": False, "allow_override_args_in_task": False,
+        })
 
     def ensure_schedule(self, project_id, template):
         spec = self.catalog["schedule"]
         if not cron_fields_ok(spec["cron_format"]):
-            raise ProvisionError(
-                f"schedule {spec['name']!r}: {spec['cron_format']!r} is not a 5-field cron expression")
+            raise ProvisionError("Expected a five-field cron expression.")
         if not self.plan:
-            # Native validation (services/schedules.ValidateCronFormat via the API).
             self.api.post(f"/project/{project_id}/schedules/validate",
                           {"cron_format": spec["cron_format"]}, ok=(200,))
-        desired = {
-            "template_id": template["id"],
-            "cron_format": spec["cron_format"],
-            "active": bool(spec.get("active", True)),
-        }
-        existing = self.by_name(self.api.get(f"/project/{project_id}/schedules"), spec["name"])
-        if existing:
-            drift = {k: v for k, v in desired.items() if existing.get(k) != v}
-            if drift:
-                if self.plan:
-                    self.note(f"schedule {spec['name']}", "would update", f"{sorted(drift)}")
-                else:
-                    body = dict(existing)
-                    body.update(desired)
-                    self.api.put(f"/project/{project_id}/schedules/{existing['id']}", body)
-                    self.note(f"schedule {spec['name']}", "updated",
-                              f"id={existing['id']} {sorted(drift)}")
-            else:
-                self.note(f"schedule {spec['name']}", "ok",
-                          f"id={existing['id']} cron={existing.get('cron_format')}")
-            return existing
-        if self.plan:
-            self.note(f"schedule {spec['name']}", "would create",
-                      f"cron={spec['cron_format']} (UTC)")
-            return {"id": None, "name": spec["name"]}
-        body = {"name": spec["name"], "project_id": project_id, "type": "", **desired}
-        created = self.api.post(f"/project/{project_id}/schedules", body)
-        self.note(f"schedule {spec['name']}", "created",
-                  f"id={created['id']} cron={created.get('cron_format')}")
-        return created
+        return self.resource(project_id, "schedules", spec["name"], {
+            "template_id": template["id"], "cron_format": spec["cron_format"],
+            "active": spec["active"],
+        })
 
     def ensure_integration(self, project_id, template):
         spec = self.catalog["integration"]
-        secret_key = self.by_name(self.api.get(f"/project/{project_id}/keys"), spec["auth_secret_key"])
-        if secret_key is None:
-            raise ProvisionError(
-                f"integration secret key {spec['auth_secret_key']!r} was not provisioned")
-        if secret_key.get("type") not in ("string", "login_password"):
-            raise ProvisionError(
-                f"integration secret key {spec['auth_secret_key']!r} must be of type string or "
-                "login_password (api/integration.go AcceptsKeyType)")
-        desired = {
-            "template_id": template["id"],
-            "auth_method": spec["auth_method"],
-            "auth_header": spec["auth_header"],
-            "auth_secret_id": secret_key["id"],
-            "searchable": bool(spec.get("searchable", False)),
-        }
-        existing = self.by_name(self.api.get(f"/project/{project_id}/integrations"), spec["name"])
-        if existing:
-            drift = {k: v for k, v in desired.items() if existing.get(k) != v}
-            if drift:
-                if self.plan:
-                    self.note(f"integration {spec['name']}", "would update", f"{sorted(drift)}")
-                else:
-                    body = dict(existing)
-                    body.update(desired)
-                    self.api.put(f"/project/{project_id}/integrations/{existing['id']}", body)
-                    self.note(f"integration {spec['name']}", "updated",
-                              f"id={existing['id']} {sorted(drift)}")
-            else:
-                self.note(f"integration {spec['name']}", "ok", f"id={existing['id']}")
-            return existing
-        if self.plan:
-            self.note(f"integration {spec['name']}", "would create",
-                      f"auth={spec['auth_method']} header={spec['auth_header']}")
-            return {"id": None, "name": spec["name"]}
-        body = {"name": spec["name"], "project_id": project_id, **desired}
-        created = self.api.post(f"/project/{project_id}/integrations", body)
-        self.note(f"integration {spec['name']}", "created", f"id={created['id']}")
-        return created
+        return self.resource(project_id, "integrations", spec["name"], {
+            "template_id": template["id"], "auth_method": spec["auth_method"],
+            "auth_header": spec["auth_header"], "searchable": spec["searchable"],
+            "auth_secret_id": self.key_id(project_id, spec["auth_secret_key"], ("string", "login_password")),
+        })
 
     def ensure_alias(self, project_id, integration):
         if integration.get("id") is None:
@@ -538,34 +371,27 @@ class Provisioner:
                       "integration id unknown in plan mode")
             return None
         aliases = self.api.get(f"/project/{project_id}/integrations/{integration['id']}/aliases") or []
-        url = aliases[0].get("url", "") if aliases else None
-        if url is None and not self.plan:
-            created = self.api.post(f"/project/{project_id}/integrations/{integration['id']}/aliases", {})
-            url = (created or {}).get("url", "")
-            self.note("webhook alias", "created", mask_webhook_url(url))
-        elif url is None:
-            self.note("webhook alias", "would create", "server-generated alias")
-            return None
+        path = f"/project/{project_id}/integrations/{integration['id']}/aliases"
+        if not aliases:
+            if self.plan:
+                self.note("webhook alias", "would create")
+                return
+            self.api.post(path, {})
+            aliases = self.api.get(path)
+        if len(aliases) != 1:
+            raise ProvisionError("Expected one alias for the catalog webhook.")
+        url = aliases[0]["url"]
+        if not url.startswith(self.api.base_url + "/api/integrations/"):
+            raise ProvisionError("Set the Semaphore web root to the private API base URL.")
+        vault, title, field = output_location(self.catalog["onepassword"]["outputs"]["webhook_url"])
+        if item_field(find_item(vault, title), field) != url:
+            if self.op_write:
+                upsert_item_fields(vault, title, {field: url}, concealed=(field,))
+                self.note("webhook URL", "stored in 1Password")
+            elif self.plan:
+                self.note("webhook URL", "would store in 1Password")
         else:
-            self.note("webhook alias", "ok", mask_webhook_url(url))
-        if url and not url.startswith("http"):
-            print("WARNING: the server-built webhook URL is not absolute; the platform must set "
-                  "the Semaphore web host (SEMAPHORE_WEB_HOST) for alias URLs to be usable.",
-                  file=sys.stderr)
-        self._store_webhook_url(url)
-        return url
-
-    def _store_webhook_url(self, url):
-        if not url or not self.op_write:
-            return
-        field = self.catalog["onepassword"]["outputs"]["webhook_url"]
-        item = find_item(self.vault, self.item_title)
-        if item_has_field(item, field) and item_field(item, field) == url:
-            self.note("1Password", "webhook url ok", "unchanged (never printed)")
-            return
-        upsert_item_fields(self.vault, self.item_title, {field: url}, concealed=(field,))
-        self.note("1Password", "webhook url stored",
-                  f"item {self.item_title!r} field {field!r}")
+            self.note("webhook URL", "ok")
 
     def ensure_task_runner(self, project_id):
         spec = self.catalog["identity"]
@@ -590,8 +416,10 @@ class Provisioner:
             })
             self.note(f"user {spec['username']}", "created", f"id={user['id']}")
         else:
+            if user.get("admin") or user.get("external"):
+                raise ProvisionError("The MCP identity must be a dedicated local non-admin user.")
             self.note(f"user {spec['username']}", "ok", f"id={user['id']}")
-        members = self.api.get(f"/project/{project_id}/users") or []
+        members = self.api.get(f"/project/{project_id}/users") if project_id else []
         member = next((m for m in members if m.get("id") == user["id"]), None)
         role = spec.get("project_role", "task_runner")
         if member is None:
@@ -600,7 +428,7 @@ class Provisioner:
             else:
                 self.api.post(f"/project/{project_id}/users", {"user_id": user["id"], "role": role})
                 self.note(f"membership {spec['username']}", "added", f"role={role}")
-        elif role not in (member.get("roles") or []):
+        elif set(member.get("roles") or []) != {role}:
             if self.plan:
                 self.note(f"membership {spec['username']}", "would set role", role)
             else:
@@ -610,58 +438,49 @@ class Provisioner:
             self.note(f"membership {spec['username']}", "ok", f"role={role}")
         return user
 
-    def ensure_mcp_token(self):
-        field = self.catalog["onepassword"]["outputs"]["mcp_api_token"]
-        item = find_item(self.vault, self.item_title)
-        if item_has_field(item, field) and item_field(item, field):
-            self.note("mcp api token", "ok", "reused from 1Password (never printed)")
+    def ensure_mcp_token(self, project_id):
+        username = self.catalog["identity"]["username"]
+        vault, title, field = output_location(self.catalog["onepassword"]["outputs"]["mcp_api_token"])
+        existing = item_field(find_item(vault, title), field)
+        if existing:
+            client = Api(self.api.base_url, token=existing)
+            try:
+                self.check_scope(client, username, project_id)
+            except ApiError as exc:
+                if exc.status != 401:
+                    raise
+            else:
+                self.note("MCP token", "ok", "verified project identity")
+                return
+        if not self.op_write:
+            self.note("MCP token", "would mint and store" if self.plan else "skipped")
             return
-        if self.plan:
-            self.note("mcp api token", "would create",
-                      "and store in 1Password (field empty or absent)")
-            return
-        password = self.secrets.get("task_runner_password")
-        if not password:
-            raise ProvisionError("1Password field 'task-runner password' is empty; the MCP token "
-                                 "cannot be minted for the task-runner identity.")
-        # API tokens are per-user and cannot be listed in full (GET truncates
-        # ids), so the mint response is the only capture point. Log in as
-        # task-runner to mint a token for that identity.
-        jar = CookieJar()
-        runner_api = Api(self.api.base_url, cookie_jar=jar)
-        runner_api.post("/auth/login", {
-            "auth": self.catalog["identity"]["username"],
-            "password": password,
-            "method": "password",
-        })
-        token = runner_api.post("/user/tokens", {"name": "mcp-stdio"})
-        value = (token or {}).get("id")
-        if not value:
-            raise ProvisionError("the API returned a token object without an id")
-        upsert_item_fields(self.vault, self.item_title, {field: value}, concealed=(field,))
-        self.note("mcp api token", "created", "stored in 1Password (never printed)")
+        client = Api(self.api.base_url, cookie_jar=CookieJar())
+        client.post("/auth/login", {"auth": username, "password": self.secrets["task_runner_password"]})
+        self.check_scope(client, username, project_id)
+        value = client.post("/user/tokens")["id"]
+        try:
+            upsert_item_fields(vault, title, {field: value}, concealed=(field,))
+        except Exception:
+            client.request("DELETE", "/user/tokens/" + value)
+            raise
+        self.note("MCP token", "stored in 1Password")
+
+    @staticmethod
+    def check_scope(client, username, project_id):
+        user = client.get("/user")
+        if user.get("admin") or user.get("global_permissions") or user.get("username") != username:
+            raise ProvisionError("The MCP credential belongs to a different or privileged identity.")
+        if {p["id"] for p in client.get("/projects")} != {project_id}:
+            raise ProvisionError("The dedicated MCP identity must belong only to the catalog project.")
 
 
 def resolve_secrets(catalog, plan):
-    """Read 1Password input fields; keyed by catalog input name. Never logged.
-
-    Plan mode extracts only the admin login fields; provisioning secrets (SSH
-    key, HMAC secret, task-runner password) are read only when applying.
-    """
-    opcfg = catalog["onepassword"]
-    item = find_item(opcfg["vault"], opcfg["item"])
-    if item is None:
-        raise ProvisionError(f"1Password item {opcfg['item']!r} not found in "
-                             f"vault {opcfg['vault']!r}")
-    names = ("admin_username", "admin_password") if plan else tuple(opcfg["inputs"])
-    secrets = {key: item_field(item, opcfg["inputs"][key]) for key in names}
-    if plan:
-        return secrets
-    missing = [k for k in REQUIRED_INPUTS if not secrets.get(k)]
-    if missing:
-        labels = ", ".join(repr(opcfg["inputs"][k]) for k in missing)
-        raise ProvisionError(f"1Password fields empty in item {opcfg['item']!r}: {labels}")
-    return secrets
+    refs = catalog["onepassword"]["inputs"]
+    names = [] if os.environ.get("SEMAPHORE_ADMIN_TOKEN") else ["admin_username", "admin_password"]
+    if not plan:
+        names.extend(name for name in refs if name not in ("admin_username", "admin_password"))
+    return {key: read_ref(refs[key]) for key in names}
 
 
 def build_admin_api(catalog, secrets, base_url):
@@ -692,6 +511,7 @@ def run(args):
 
     provisioner = Provisioner(catalog, api, secrets, plan=args.plan,
                               op_write=not args.no_op_write)
+    provisioner.ensure_runner()
     project = provisioner.ensure_project()
     project_id = project.get("id")
 
@@ -701,15 +521,13 @@ def run(args):
     repository = provisioner.ensure_repository(project_id)
     inventory = provisioner.ensure_inventory(project_id)
     template = provisioner.ensure_template(project_id, repository, inventory)
-    provisioner.ensure_schedule(project_id, template)
     integration = provisioner.ensure_integration(project_id, template)
     provisioner.ensure_alias(project_id, integration)
     provisioner.ensure_task_runner(project_id)
-    provisioner.ensure_mcp_token()
+    provisioner.ensure_mcp_token(project_id)
+    provisioner.ensure_schedule(project_id, template)
 
-    print()
-    print("provisioning complete; no secret values were written to Git, disk, or logs")
-    print("next: python3 ansible/semaphore/verify.py   (end-to-end verification)")
+    print("Catalog plan complete." if args.plan else "Catalog provisioned.")
     return 0
 
 
@@ -723,7 +541,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return run(args)
-    except (ProvisionError, ApiError) as exc:
+    except (ProvisionError, ApiError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"provisioning failed: {exc}", file=sys.stderr)
         return 1
 

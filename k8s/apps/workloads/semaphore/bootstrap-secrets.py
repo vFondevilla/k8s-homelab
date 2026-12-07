@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create the Semaphore server's stable 1Password items once."""
+"""Create the stable 1Password inputs for Semaphore and its GX10 catalog."""
 import argparse
 import base64
 import json
@@ -63,6 +63,12 @@ def main():
     })
     ensure_item(vault, "semaphore-runner", {
         "registration-token": ("CONCEALED", lambda: secrets.token_hex(32)),
+    })
+    ensure_item(vault, "semaphore-task-runner", {
+        "password": ("CONCEALED", lambda: secrets.token_urlsafe(38)),
+    })
+    ensure_item(vault, "semaphore-webhook", {
+        "hmac-secret": ("CONCEALED", lambda: secrets.token_hex(32)),
     })
     ensure_item(vault, "semaphore-encryption-keys", {
         label: ("CONCEALED", encryption_key)

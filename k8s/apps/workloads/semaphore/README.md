@@ -24,7 +24,7 @@ flowchart TD
 
 ## Provision the credentials
 
-With a 1Password CLI identity that can create items in the management cluster's `lab` vault, run the following command from the repository root. It validates existing items and preserves their values.
+With a 1Password CLI identity that can create items in the management cluster's `Lab` vault, run the following command from the repository root. It validates existing items and preserves their values.
 
 ```sh
 python3 k8s/apps/workloads/semaphore/bootstrap-secrets.py --vault Lab
@@ -36,7 +36,9 @@ python3 k8s/apps/workloads/semaphore/bootstrap-secrets.py --vault Lab
 | `semaphore-runner` | `registration-token` | `semaphore-runner-registration` |
 | `semaphore-encryption-keys` | `cookie-hash`, `cookie-encryption`, `accesskey-encryption` | `semaphore-encryption-keys` |
 
-External Secrets reads the fields through the `1password` ClusterSecretStore. CloudNativePG generates the separate `semaphore-db-app` database credential. Preserve the access-key encryption material with database backups. Restoring it lets Semaphore decrypt the inventory and webhook credentials already in the database.
+The bootstrap also creates `semaphore-task-runner/password` and `semaphore-webhook/hmac-secret` for the job catalog.
+
+External Secrets reads the three server items through the `1password` ClusterSecretStore. CloudNativePG generates the separate `semaphore-db-app` database credential. Preserve the access-key encryption material with database backups. Restoring it lets Semaphore decrypt the inventory and webhook credentials already in the database.
 
 ## Deploy and check readiness
 
@@ -47,15 +49,7 @@ kustomize build --enable-helm k8s/apps/workloads/semaphore/overlays/management
 kubectl --context homelab -n semaphore get externalsecrets,clusters.postgresql.cnpg.io,deployments
 ```
 
-The runner registers with the service and persists its issued token across pod restarts. A new registration must be active **and marked default** to receive ordinary untagged templates. The 2.20.23 API exposes both fields on the global runner. Run the native CLI with an authenticated admin context to update the record.
-
-```sh
-printf '%s\n' '{"active":true,"is_default":true,"max_parallel_tasks":1}' |
-  semaphore client runner update management-global --from-file /dev/stdin
-semaphore client runner get management-global --fields id,name,active,is_default,registered,touched -o json
-```
-
-Confirm the runner has checked in before starting the pilot. With `SEMAPHORE_DEFAULT_GLOBAL_RUNNERS_MODE=require`, a launch fails when there is no eligible registered runner. A matching runner that is busy or temporarily offline can leave a task waiting. [Semaphore dispatch logic](https://github.com/semaphoreui/semaphore/blob/v2.20.23/services/tasks/RemoteJob.go)
+The runner registers with the service and persists its issued token across pod restarts. Once it registers, run the catalog provisioner. It marks `management-global` active and default before enabling the daily check. A missing eligible runner causes dispatch to fail. A busy runner can leave a job waiting in the queue. [Catalog setup, triggers and acceptance tests](../../../../ansible/semaphore/README.md) · [Semaphore dispatch logic](https://github.com/semaphoreui/semaphore/blob/v2.20.23/services/tasks/RemoteJob.go)
 
 ## GX10 access
 

@@ -1,60 +1,19 @@
 #!/usr/bin/env python3
-"""End-to-end verification of the Semaphore UI CE automation (caller half).
-
-Verifies the catalog provisioned by provision.py against a live Semaphore UI
-instance, using the published cloin/semaphore-mcp v1.0.6 adapter over local
-stdio and the native webhook (integration) endpoint. Verified against
-Semaphore UI v2.20.23 behavior:
-
-- info:      GET /api/info reports the schedule timezone (cron is UTC-native)
-             and the server version the catalog targets.
-- shapes:    every catalog object exists live with the catalog's fields
-             (project concurrency 1, template-owned --check and --limit=gx10,
-             native cron schedule, HMAC integration, key store wiring,
-             task-runner membership, webhook URL in 1Password).
-- mcp:       launches the pinned adapter over stdio with the task-runner API
-             token, performs the MCP handshake, lists tools (run_task,
-             get_task, get_task_raw_output), launches a real task through
-             run_task, reads it to a terminal status through get_task, reads
-             its raw output, and checks the task's commit against the
-             expected repository SHA.
-- schedule:  validates the live cron through the native validate endpoint,
-             then proves a real scheduler firing with a temporary one-shot
-             (run_at) schedule that is always deleted afterwards. The live
-             cron schedule is never modified.
-- webhook:   POSTs a body signed with the fixed HMAC-SHA256 secret and expects
-             HTTP 204 plus the X-Semaphore-Task-ID receipt, then reads the
-             launched task to a terminal status and checks its commit SHA.
-- webhook-negative:
-             POSTs with an invalid signature; the receiver must answer 204
-             without an X-Semaphore-Task-ID receipt (invalid signatures are
-             silently skipped, so the receipt is the only oracle).
-
-Secrets (webhook URL, HMAC secret, MCP token) are read from 1Password or the
-environment and never printed. Environment overrides:
-
-  SEMAPHORE_URL             required, the API base
-  SEMAPHORE_ADMIN_TOKEN     optional, skip the admin login
-  SEMAPHORE_MCP_TOKEN       optional, override the task-runner API token
-  SEMAPHORE_WEBHOOK_URL     optional, override the stored webhook URL
-  SEMAPHORE_WEBHOOK_SECRET  optional, override the stored HMAC secret
-"""
-
+"""Verify the Semaphore GX10 catalog and launch a check through each entry point."""
 import argparse
+import asyncio
 import datetime as dt
 import hmac
 import hashlib
 import json
 import os
-import select
-import shutil
+import re
 import subprocess
+from uuid import uuid4
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
-from http.cookiejar import CookieJar
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -63,12 +22,6 @@ import provision  # noqa: E402  (same directory; reuse Api, catalog, 1Password h
 
 # Terminal task statuses (pkg/task_logger: IsFinished).
 TERMINAL_STATUSES = ("success", "error", "stopped")
-
-# MCP protocol version negotiated by the pinned adapter (mcp>=1.9.3,<2).
-MCP_PROTOCOL_VERSION = "2024-11-05"
-
-GITHUB_COMMIT_API = "https://api.github.com/repos/vFondevilla/k8s-homelab/commits/main"
-
 
 class VerifyError(RuntimeError):
     """A verification check failed. Messages never carry secrets."""
@@ -82,92 +35,32 @@ def hmac_signature(secret, body):
     return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
-# --- MCP stdio client ----------------------------------------------------------
+def gx10_recap(output):
+    plain = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", output)
+    found = re.search(r"^gx10\s*:\s*ok=(\d+)\s+changed=(\d+)\s+unreachable=(\d+)\s+failed=(\d+)", plain, re.M)
+    if found:
+        ok, changed, unreachable, failed = map(int, found.groups())
+        if not ok or failed or unreachable:
+            raise VerifyError("GX10 recap reports an incomplete or failed run.")
+        return f"ok={ok} changed={changed} unreachable={unreachable} failed={failed}"
+    return None
 
 
-class StdioMcp:
-    """Minimal MCP client speaking newline-delimited JSON-RPC 2.0 over stdio."""
-
-    def __init__(self, command, env, stderr_path, timeout=60):
-        self.proc = subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=stderr_path,
-            env=env,
-            text=True,
-            bufsize=1,
-        )
-        self.timeout = timeout
-        self._next_id = 0
-
-    def _send(self, message):
-        self.proc.stdin.write(json.dumps(message) + "\n")
-        self.proc.stdin.flush()
-
-    def _await(self, request_id, timeout):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            ready, _, _ = select.select([self.proc.stdout], [], [],
-                                        min(1.0, max(0.05, deadline - time.monotonic())))
-            if not ready:
-                if self.proc.poll() is not None:
-                    raise VerifyError("the MCP adapter exited unexpectedly; see the captured stderr")
-                continue
-            line = self.proc.stdout.readline()
-            if not line:
-                raise VerifyError("the MCP adapter closed stdout; see the captured stderr")
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                message = json.loads(line)
-            except ValueError:
-                continue  # ignore non-JSON noise on stdout
-            if message.get("id") == request_id:
-                if "error" in message:
-                    raise VerifyError(f"MCP error: {message['error']}")
-                return message.get("result")
-        raise VerifyError(f"MCP request {request_id} timed out")
-
-    def request(self, method, params, timeout=None):
-        self._next_id += 1
-        request_id = self._next_id
-        self._send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
-        return self._await(request_id, timeout or self.timeout)
-
-    def notify(self, method, params=None):
-        self._send({"jsonrpc": "2.0", "method": method, "params": params or {}})
-
-    def call_tool(self, name, arguments, timeout=None):
-        """Call a tool and return (text, parsed_json_or_None)."""
-        result = self.request("tools/call", {"name": name, "arguments": arguments},
-                              timeout=timeout)
-        if result.get("isError"):
-            raise VerifyError(f"MCP tool {name} reported an error: {result}")
-        content = result.get("content") or []
-        text = content[0].get("text", "") if content and isinstance(content[0], dict) else ""
+def mcp_result(reply):
+    if reply.isError:
+        raise VerifyError("The MCP adapter returned a tool error.")
+    data = reply.structuredContent
+    if isinstance(data, dict) and set(data) == {"result"}:
+        data = data["result"]
+    if data is None:
+        text = reply.content[0].text
         try:
-            return text, json.loads(text)
+            data = json.loads(text)
         except ValueError:
-            return text, None
-
-    def close(self):
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-
-
-# --- shared helpers -------------------------------------------------------------
-
-
-def tail(text, lines=15):
-    if not text:
-        return "<empty>"
-    return "\n".join(text.splitlines()[-lines:])
+            data = text
+    if isinstance(data, dict) and "error" in data:
+        raise VerifyError("The MCP adapter could not complete its Semaphore request.")
+    return data
 
 
 def wait_for_task(api, project_id, task_id, timeout):
@@ -183,18 +76,16 @@ def wait_for_task(api, project_id, task_id, timeout):
                       f"(last status: {(last or {}).get('status')})")
 
 
-def expected_commit_sha(opts):
+def expected_commit_sha(opts, repository=None):
     if opts.expect_sha:
         return opts.expect_sha.lower()
-    request = urllib.request.Request(
-        GITHUB_COMMIT_API, headers={"Accept": "application/vnd.github+json",
-                                    "User-Agent": "k8s-homelab-verify"})
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            return json.load(response)["sha"].lower()
-    except Exception as exc:  # noqa: BLE001
-        raise VerifyError(f"cannot resolve the expected main SHA from GitHub: {exc}; "
-                          "pass --expect-sha to verify against a pinned SHA") from None
+    result = subprocess.run(
+        ["git", "ls-remote", "--exit-code", repository["git_url"], "refs/heads/" + repository["git_branch"]],
+        capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode:
+        raise VerifyError("Cannot resolve the catalog Git branch. Supply --expect-sha to pin the commit.")
+    return result.stdout.split()[0].lower()
 
 
 def check_commit(task, sha):
@@ -254,14 +145,15 @@ class Verifier:
     def check_info(self):
         info = self.api.get("/info")
         expected_tz = self.catalog["semaphore"].get("schedule_timezone", "UTC")
-        actual_tz = info.get("schedule_timezone") or "UTC"
+        actual_tz = info.get("schedule_timezone")
         if actual_tz != expected_tz:
             raise VerifyError(f"server schedule timezone is {actual_tz!r}, the catalog "
                               f"requires {expected_tz!r} (SEMAPHORE_SCHEDULE_TIMEZONE)")
         version = info.get("version", "?")
         expected = str(self.catalog["semaphore"].get("expected_version", ""))
-        note = "" if version == expected else f" (catalog targets {expected})"
-        return f"version {version}{note}, schedule timezone {actual_tz}"
+        if version.removeprefix("v").split("-")[0] != expected:
+            raise VerifyError(f"Server version {version} differs from catalog version {expected}.")
+        return f"version {version}, schedule timezone {actual_tz}"
 
     def check_shapes(self):
         catalog = self.catalog
@@ -270,6 +162,10 @@ class Verifier:
         if project.get("max_parallel_tasks") != catalog["project"]["max_parallel_tasks"]:
             raise VerifyError(f"project concurrency is {project.get('max_parallel_tasks')}, "
                               f"catalog requires {catalog['project']['max_parallel_tasks']}")
+
+        runner = provision.Provisioner.by_name(self.api.get("/runners"), catalog["runner"]["name"])
+        if not runner or not all(runner.get(k) for k in ("active", "registered", "is_default")):
+            raise VerifyError("The registered global runner must be active and default.")
 
         keys = {k.get("name"): k for k in self.api.get(f"/project/{project_id}/keys") or []}
         for spec in catalog["keys"]:
@@ -295,11 +191,15 @@ class Verifier:
         if inventory.get("type") != catalog["inventory"]["type"] or \
                 inventory.get("inventory") != catalog["inventory"]["path"]:
             raise VerifyError("inventory type or path drifted from the catalog")
-        if not inventory.get("ssh_key_id"):
+        if repository.get("ssh_key_id") != keys[catalog["repository"]["credential"]]["id"]:
+            raise VerifyError("Repository checkout credential drifted from the catalog.")
+        if inventory.get("ssh_key_id") != keys[catalog["inventory"]["ssh_key"]]["id"]:
             raise VerifyError("inventory has no SSH key attached (key store wiring)")
 
         template = self.resolve_template(project_id)
-        if template.get("playbook") != catalog["template"]["playbook"]:
+        if template.get("inventory_id") != inventory["id"] or template.get("repository_id") != repository["id"]:
+            raise VerifyError("Template repository or inventory differs from the catalog.")
+        if template.get("app") != "ansible" or template.get("playbook") != catalog["template"]["playbook"]:
             raise VerifyError("template playbook drifted from the catalog")
         try:
             arguments = json.loads(template.get("arguments") or "null")
@@ -311,18 +211,18 @@ class Verifier:
         task_params = template.get("task_params") or {}
         if task_params.get("limit") != catalog["template"]["task_params"]["limit"]:
             raise VerifyError("template limit drifted from the catalog (GX10 only)")
-        for flag in ("hide_dry_run", "hide_diff"):
-            if not task_params.get(flag):
-                raise VerifyError(f"template task_params.{flag} must be true (template-owned --check)")
-        if template.get("allow_override_args_in_task"):
-            raise VerifyError("template must not allow task argument overrides")
+        if not provision.equivalent("task_params", task_params, catalog["template"]["task_params"]):
+            raise VerifyError("Template runtime options differ from the catalog.")
+        if (template.get("allow_override_args_in_task") or template.get("allow_override_branch_in_task")
+                or template.get("git_branch") != catalog["repository"]["git_branch"]):
+            raise VerifyError("Template must pin the catalog branch and disable runtime branch and argument overrides.")
 
         schedule = next((s for s in self.api.get(f"/project/{project_id}/schedules") or []
                          if s.get("name") == catalog["schedule"]["name"]), None)
         if schedule is None:
             raise VerifyError("schedule missing")
         if schedule.get("cron_format") != catalog["schedule"]["cron_format"] or \
-                not schedule.get("active"):
+                bool(schedule.get("active")) != catalog["schedule"]["active"] or schedule.get("template_id") != template["id"]:
             raise VerifyError("schedule cron or active state drifted from the catalog")
 
         integration = next((i for i in self.api.get(f"/project/{project_id}/integrations") or []
@@ -334,115 +234,74 @@ class Verifier:
             raise VerifyError("integration auth drifted from the catalog")
         if integration.get("template_id") != template["id"]:
             raise VerifyError("integration does not target the catalog template")
-        if not integration.get("auth_secret_id"):
+        if integration.get("auth_secret_id") != keys[catalog["integration"]["auth_secret_key"]]["id"]:
             raise VerifyError("integration has no key store secret (auth_secret_id)")
 
         members = self.api.get(f"/project/{project_id}/users") or []
         member = next((m for m in members
                        if m.get("username") == catalog["identity"]["username"]), None)
-        if member is None or catalog["identity"].get("project_role", "task_runner") \
-                not in (member.get("roles") or []):
-            raise VerifyError("task-runner user is not a member with the catalog role")
-
-        if not self.fields.get("webhook_url") and not self.opts.webhook_url:
-            raise VerifyError("webhook URL is not stored in 1Password and not provided via "
-                              "SEMAPHORE_WEBHOOK_URL; run provision.py")
-        return (f"project {project['id']}, template {template['id']}, "
+        if member is None or set(member.get("roles") or []) != {catalog["identity"]["project_role"]}:
+            raise VerifyError("The MCP user must have the Task Runner project role.")
+        aliases = self.api.get(f"/project/{project_id}/integrations/{integration['id']}/aliases")
+        if len(aliases) != 1 or aliases[0]["url"] != self.fields["webhook_url"]:
+            raise VerifyError("Stored webhook URL differs from the integration alias.")
+        return (f"project {project_id}, template {template['id']}, "
                 f"schedule {schedule['id']}, integration {integration['id']}")
 
-    def mcp_env(self):
-        token = self.opts.mcp_token or self.fields.get("mcp_api_token")
-        if not token:
-            raise VerifyError("no task-runner MCP token: run provision.py or set "
-                              "SEMAPHORE_MCP_TOKEN")
-        base_url = os.environ.get(
-            self.catalog["semaphore"].get("url_env", "SEMAPHORE_URL"), "")
-        env = dict(os.environ)
-        env["SEMAPHORE_URL"] = base_url
-        env["SEMAPHORE_API_TOKEN"] = token
-        env["MCP_TRANSPORT"] = self.catalog["mcp"].get("transport", "stdio")
-        return env
+    async def launch_mcp(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
 
-    def check_mcp(self):
-        catalog = self.catalog
-        command = self.opts.mcp_command or catalog["mcp"].get("command", "semaphore-mcp")
-        if not shutil.which(command.split()[0]):
-            raise VerifyError(f"{command!r} not found; install the pinned adapter: "
-                              f"pip install {catalog['mcp']['package']}=={catalog['mcp']['version']}")
         project = self.resolve_project()
         template = self.resolve_template(project["id"])
-        env = self.mcp_env()
+        tools = self.catalog["mcp"]["tools"]
+        # Exercise the same launcher an operator configures in the MCP client.
+        env = {k: v for k, v in os.environ.items()
+               if k.startswith("OP_") or k in ("PATH", "SEMAPHORE_URL", "SEMAPHORE_MCP_COMMAND", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+        env["SEMAPHORE_MCP_TOKEN_REF"] = self.catalog["onepassword"]["outputs"]["mcp_api_token"]
+        command = str(Path(__file__).with_name("run-mcp.sh"))
+        params = StdioServerParameters(command=command, env=env)
+        with open(os.devnull, "w") as err:
+            async with stdio_client(params, errlog=err) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                available = {tool.name for tool in (await client.list_tools()).tools}
+                if not set(tools.values()).issubset(available):
+                    raise VerifyError("The MCP adapter is missing a required task tool.")
+                launch = mcp_result(await client.call_tool(tools["launch"], {
+                    "project_id": project["id"], "template_id": template["id"],
+                }))
+                task_id = launch["task"]["id"]
+                args = {"project_id": project["id"], "task_id": task_id}
+                while True:
+                    task = mcp_result(await client.call_tool(tools["status"], args))
+                    if task["status"] in TERMINAL_STATUSES:
+                        self.check_success(task)
+                        raw = mcp_result(await client.call_tool(tools["raw_output"], args))
+                        recap = gx10_recap(raw)
+                        if recap:
+                            return f"task {task_id}, {task['commit_hash'][:12]}, {recap}"
+                    await asyncio.sleep(1)
 
-        stderr_file = tempfile.NamedTemporaryFile("r+", prefix="semaphore-mcp-verify-",
-                                                  suffix=".log", delete=False)
-        client = StdioMcp(command.split(), env, stderr_file)
-        try:
-            client.request("initialize", {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "k8s-homelab-verify", "version": "1.0.0"},
-            }, timeout=30)
-            client.notify("notifications/initialized")
+    def check_mcp(self):
+        return asyncio.run(asyncio.wait_for(self.launch_mcp(), self.opts.task_timeout))
 
-            tools = client.request("tools/list", {}, timeout=30).get("tools") or []
-            names = {tool.get("name") for tool in tools}
-            required = set(catalog["mcp"]["tools"].values())
-            missing = required - names
-            if missing:
-                raise VerifyError(f"adapter v{catalog['mcp']['version']} is missing tools "
-                                  f"{sorted(missing)}; expected {sorted(required)}")
+    def check_success(self, task):
+        if task["status"] != "success":
+            raise VerifyError(f"Task {task['id']} ended with status {task['status']}.")
+        check_commit(task, self.expected_sha)
 
-            _, launched = client.call_tool(catalog["mcp"]["tools"]["launch"], {
-                "template_id": template["id"],
-                "project_id": project["id"],
-                "message": "verify: MCP launch",
-            }, timeout=60)
-            task_id = (launched or {}).get("task", {}).get("id")
-            if not task_id:
-                raise VerifyError(f"run_task did not return a task id: {launched}")
-
-            task = None
-            deadline = time.monotonic() + self.opts.task_timeout
-            while time.monotonic() < deadline:
-                _, task = client.call_tool(catalog["mcp"]["tools"]["status"], {
-                    "project_id": project["id"],
-                    "task_id": task_id,
-                }, timeout=30)
-                if (task or {}).get("status") in TERMINAL_STATUSES:
-                    break
-                time.sleep(5)
-            if not task or task.get("status") not in TERMINAL_STATUSES:
-                raise VerifyError(f"MCP-launched task {task_id} did not reach a terminal "
-                                  f"status within {self.opts.task_timeout}s")
-            check_commit(task, self.expected_sha)
-            if task.get("status") != "success":
-                _, raw = client.call_tool(catalog["mcp"]["tools"]["raw_output"], {
-                    "project_id": project["id"],
-                    "task_id": task_id,
-                }, timeout=60)
-                raise VerifyError(f"MCP-launched task {task_id} finished with status "
-                                  f"{task.get('status')!r}; output tail:\n{tail(raw)}")
-
-            # Prove the raw-output read path with a real call.
-            client.call_tool(catalog["mcp"]["tools"]["raw_output"], {
-                "project_id": project["id"],
-                "task_id": task_id,
-            }, timeout=60)
-            return f"task {task_id} success via run_task/get_task/get_task_raw_output, " \
-                   f"commit {self.expected_sha[:12]}"
-        except Exception as exc:  # noqa: BLE001 - attach adapter stderr for diagnosis
-            stderr_file.seek(0)
-            err_tail = stderr_file.read().strip()
-            detail = str(exc) + (f"\nadapter stderr tail:\n{tail(err_tail)}"
-                                 if err_tail else "")
-            raise VerifyError(detail) from None
-        finally:
-            client.close()
-            stderr_file.close()
-            try:
-                os.unlink(stderr_file.name)
-            except OSError:
-                pass
+    def check_task(self, project_id, task_id):
+        task = wait_for_task(self.api, project_id, task_id, self.opts.task_timeout)
+        self.check_success(task)
+        # Task state and final output arrive in separate updates.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            rows = self.api.get(f"/project/{project_id}/tasks/{task_id}/output")
+            recap = gx10_recap("\n".join(row["output"] for row in rows))
+            if recap:
+                return f"task {task_id}, {task['commit_hash'][:12]}, {recap}"
+            time.sleep(1)
+        raise VerifyError(f"Task {task_id} has no GX10 recap.")
 
     def check_schedule(self):
         catalog = self.catalog
@@ -454,46 +313,26 @@ class Verifier:
         self.api.post(f"/project/{project_id}/schedules/validate",
                       {"cron_format": catalog["schedule"]["cron_format"]}, ok=(200,))
 
-        # A real scheduler firing, proven with a temporary one-shot schedule so
-        # the live cron schedule is never touched. run_at is native (v2.20.23
-        # ScheduleTypeRunAt) and the pool arms it on creation.
-        run_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=self.opts.schedule_delay)
-        name = f"{catalog['template']['name']}-verify-{int(time.time())}"
+        # Exercise recurring cron at the next UTC minute, with sufficient lead
+        # time to register it. The daily catalog schedule stays in place.
+        when = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=70)
+        cron = f"{when.minute} {when.hour} {when.day} {when.month} *"
         schedule = self.api.post(f"/project/{project_id}/schedules", {
-            "name": name,
-            "project_id": project_id,
-            "template_id": template["id"],
-            "type": "run_at",
-            "run_at": run_at.isoformat().replace("+00:00", "Z"),
-            "active": True,
+            "name": f"gx10-check-verify-{uuid4().hex[:8]}",
+            "project_id": project_id, "template_id": template["id"],
+            "cron_format": cron, "active": True,
         })
         schedule_id = schedule["id"]
         try:
-            task = self.wait_for_scheduled_task(project_id, schedule_id,
-                                                self.opts.task_timeout + self.opts.schedule_delay + 60)
-            check_commit(task, self.expected_sha)
-            if task.get("status") != "success":
-                raw = self.api.get(f"/project/{project_id}/tasks/{task['id']}/raw_output")
-                raise VerifyError(f"scheduler-fired task {task['id']} finished with status "
-                                  f"{task.get('status')!r}; output tail:\n{tail(raw)}")
-            return f"schedule {schedule_id} fired task {task['id']} to {task.get('status')}, " \
-                   f"commit {self.expected_sha[:12]}"
+            deadline = time.monotonic() + 110
+            while time.monotonic() < deadline:
+                for task in self.api.get(f"/project/{project_id}/tasks/last"):
+                    if task.get("schedule_id") == schedule_id:
+                        return self.check_task(project_id, task["id"])
+                time.sleep(2)
+            raise VerifyError(f"Temporary cron schedule {schedule_id} did not fire.")
         finally:
-            try:
-                self.api.request("DELETE", f"/project/{project_id}/schedules/{schedule_id}",
-                                 ok=(200, 204))
-            except provision.ApiError as exc:
-                print(f"WARNING: temporary schedule {schedule_id} could not be deleted: {exc}",
-                      file=sys.stderr)
-
-    def wait_for_scheduled_task(self, project_id, schedule_id, timeout):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            for task in self.api.get(f"/project/{project_id}/tasks/last") or []:
-                if task.get("schedule_id") == schedule_id:
-                    return wait_for_task(self.api, project_id, task["id"], timeout)
-            time.sleep(5)
-        raise VerifyError(f"no task was created by schedule {schedule_id} within {timeout}s")
+            self.api.request("DELETE", f"/project/{project_id}/schedules/{schedule_id}")
 
     def webhook_request(self, url, secret, invalid=False):
         body = json.dumps({"source": "k8s-homelab-verify"}).encode()
@@ -513,11 +352,10 @@ class Verifier:
                               "answer 204 for both valid and invalid signatures") from None
 
     def check_webhook(self):
-        url = self.opts.webhook_url or self.fields.get("webhook_url")
-        secret = self.opts.webhook_secret or self.fields.get("webhook_hmac_secret")
+        url = self.fields.get("webhook_url")
+        secret = self.fields.get("webhook_hmac_secret")
         if not url or not secret:
-            raise VerifyError("webhook URL or HMAC secret unavailable; run provision.py or "
-                              "set SEMAPHORE_WEBHOOK_URL / SEMAPHORE_WEBHOOK_SECRET")
+            raise VerifyError("Provision the webhook URL and HMAC credential in 1Password.")
         status, headers = self.webhook_request(url, secret)
         if status != 204:
             raise VerifyError(f"webhook POST answered HTTP {status}, expected 204")
@@ -526,74 +364,29 @@ class Verifier:
             raise VerifyError("webhook POST answered 204 without an X-Semaphore-Task-ID "
                               "receipt; the integration did not start a task")
         project = self.resolve_project()
-        task = wait_for_task(self.api, project["id"], int(task_id), self.opts.task_timeout)
-        check_commit(task, self.expected_sha)
-        if task.get("status") != "success":
-            raw = self.api.get(f"/project/{project['id']}/tasks/{task_id}/raw_output")
-            raise VerifyError(f"webhook-launched task {task_id} finished with status "
-                              f"{task.get('status')!r}; output tail:\n{tail(raw)}")
-        return f"task {task_id} launched with a valid signature, receipt honored, " \
-               f"commit {self.expected_sha[:12]}"
+        return self.check_task(project["id"], int(task_id))
 
     def check_webhook_negative(self):
-        url = self.opts.webhook_url or self.fields.get("webhook_url")
-        secret = self.opts.webhook_secret or self.fields.get("webhook_hmac_secret")
+        url = self.fields.get("webhook_url")
+        secret = self.fields.get("webhook_hmac_secret")
         if not url or not secret:
-            raise VerifyError("webhook URL or HMAC secret unavailable; run provision.py or "
-                              "set SEMAPHORE_WEBHOOK_URL / SEMAPHORE_WEBHOOK_SECRET")
+            raise VerifyError("Provision the webhook URL and HMAC credential in 1Password.")
         project = self.resolve_project()
-        before = max((t.get("id", 0) for t in self.api.get(f"/project/{project['id']}/tasks/last")
-                      or []), default=0)
+        prefix = f"/project/{project['id']}"
+        name = self.catalog["integration"]["name"]
+        integration = provision.Provisioner.by_name(self.api.get(prefix + "/integrations"), name)
+
+        def matching_tasks():
+            return {t["id"] for t in self.api.get(prefix + "/tasks")
+                    if t.get("integration_id") == integration["id"]}
+
+        before = matching_tasks()
         status, headers = self.webhook_request(url, secret, invalid=True)
-        if status != 204:
-            raise VerifyError(f"invalid-signature POST answered HTTP {status}, expected 204")
-        if headers.get("X-Semaphore-Task-ID"):
-            raise VerifyError("invalid signature was accepted: the response carried an "
-                              "X-Semaphore-Task-ID receipt")
-        after = max((t.get("id", 0) for t in self.api.get(f"/project/{project['id']}/tasks/last")
-                     or []), default=0)
-        detail = "no task started (no receipt)"
-        if after > before:
-            detail = (f"no receipt, but task ids advanced ({before} -> {after}); confirm the "
-                      "new task is unrelated (it has no integration_id)")
-        return f"invalid signature rejected silently, {detail}"
-
-
-# --- entry point ------------------------------------------------------------------
-
-
-def read_op_fields(catalog, needed):
-    """Resolve needed catalog field names (input or output) to 1Password values."""
-    opcfg = catalog["onepassword"]
-    labels = {}
-    for group in ("inputs", "outputs"):
-        for key, label in opcfg.get(group, {}).items():
-            labels[key] = label
-    item = provision.find_item(opcfg["vault"], opcfg["item"])
-    fields = {}
-    for key in needed:
-        label = labels.get(key)
-        if not label:
-            raise VerifyError(f"catalog references unknown 1Password field {key!r}")
-        fields[key] = provision.item_field(item, label)
-    return fields
-
-
-def resolve_admin_api(catalog, base_url):
-    opcfg = catalog["onepassword"]
-    token = os.environ.get("SEMAPHORE_ADMIN_TOKEN")
-    if token:
-        return provision.Api(base_url, token=token)
-    item = provision.find_item(opcfg["vault"], opcfg["item"])
-    if item is None:
-        raise VerifyError(f"1Password item {opcfg['item']!r} not found in vault {opcfg['vault']!r}")
-    api = provision.Api(base_url, cookie_jar=CookieJar())
-    api.post("/auth/login", {
-        "auth": provision.item_field(item, opcfg["inputs"]["admin_username"]),
-        "password": provision.item_field(item, opcfg["inputs"]["admin_password"]),
-        "method": "password",
-    })
-    return api
+        if status != 204 or headers.get("X-Semaphore-Task-ID"):
+            raise VerifyError("An invalid signature must return 204 without a task receipt.")
+        if matching_tasks() - before:
+            raise VerifyError("The integration created a task during the invalid-signature check.")
+        return "zero new webhook tasks"
 
 
 CHECKS = ("info", "shapes", "mcp", "schedule", "webhook", "webhook-negative")
@@ -607,12 +400,6 @@ def main(argv=None):
     parser.add_argument("--expect-sha", help="expected repository SHA (default: live main HEAD)")
     parser.add_argument("--task-timeout", type=int, default=900,
                         help="seconds to wait for a task to reach a terminal status")
-    parser.add_argument("--schedule-delay", type=int, default=90,
-                        help="seconds before the temporary run_at schedule fires")
-    parser.add_argument("--mcp-command", help="override the MCP adapter command")
-    parser.add_argument("--mcp-token", help="override the task-runner API token")
-    parser.add_argument("--webhook-url", help="override the stored webhook URL")
-    parser.add_argument("--webhook-secret", help="override the stored HMAC secret")
     opts = parser.parse_args(argv)
 
     selected = [c.strip() for c in opts.checks.split(",") if c.strip()]
@@ -628,16 +415,19 @@ def main(argv=None):
             raise VerifyError("SEMAPHORE_URL must be set to the Semaphore API base, e.g. "
                               "https://semaphore.apps.fondevilla.io")
 
-        needed = ("webhook_hmac_secret", "mcp_api_token", "webhook_url")
-        try:
-            fields = read_op_fields(catalog, needed)
-        except provision.ProvisionError as exc:
-            fields = {}
-            print(f"note: 1Password fields unavailable ({exc}); relying on environment "
-                  "overrides where possible", file=sys.stderr)
-
-        api = resolve_admin_api(catalog, base_url)
-        expected_sha = expected_commit_sha(opts)
+        fields = {}
+        selected = list(dict.fromkeys(selected))
+        if not selected:
+            parser.error("select at least one check")
+        triggers = set(selected) & {"mcp", "schedule", "webhook", "webhook-negative"}
+        if triggers:
+            selected = ["shapes", *(name for name in selected if name != "shapes")]
+        if "shapes" in selected:
+            fields["webhook_url"] = provision.read_ref(catalog["onepassword"]["outputs"]["webhook_url"])
+        if triggers & {"webhook", "webhook-negative"}:
+            fields["webhook_hmac_secret"] = provision.read_ref(catalog["onepassword"]["inputs"]["webhook_hmac_secret"])
+        api = provision.build_admin_api(catalog, provision.resolve_secrets(catalog, plan=True), base_url)
+        expected_sha = expected_commit_sha(opts, catalog["repository"]) if triggers else None
         verifier = Verifier(catalog, api, fields, opts, expected_sha)
 
         methods = {
@@ -650,22 +440,17 @@ def main(argv=None):
         }
         for name in selected:
             verifier.run_check(name, methods[name])
+            if name in ("shapes", "info") and not verifier.results[-1][1]:
+                break
 
         failed = [name for name, ok in verifier.results if not ok]
         print()
         if failed:
             print(f"verification failed: {', '.join(failed)}")
             return 1
-        print("verification passed: MCP launch/read, scheduler firing, signed webhook, "
-              "invalid-signature rejection, expected repository SHA")
+        print("Verified " + ", ".join(selected))
         return 0
-    except VerifyError as exc:
-        print(f"verification failed: {exc}", file=sys.stderr)
-        return 1
-    except provision.ProvisionError as exc:
-        print(f"verification failed: {exc}", file=sys.stderr)
-        return 1
-    except provision.ApiError as exc:
+    except (VerifyError, provision.ProvisionError, provision.ApiError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"verification failed: {exc}", file=sys.stderr)
         return 1
 
