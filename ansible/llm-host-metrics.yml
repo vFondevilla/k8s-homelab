@@ -46,18 +46,10 @@
           node_exporter_expected_metrics for {{ inventory_hostname }} in
           host_vars before deploying the collector.
 
-    - name: Inspect lingering
-      ansible.builtin.stat:
-        path: '/var/lib/systemd/linger/{{ ansible_facts.user_id }}'
-        get_checksum: false
-        get_mime: false
-        get_attributes: false
-      register: node_exporter_linger
-
-    - name: Enable persistent user services
-      ansible.builtin.command: 'loginctl enable-linger {{ ansible_facts.user_id }}'
-      become: true
-      when: not node_exporter_linger.stat.exists
+    - name: Enable lingering for the exporter user
+      ansible.builtin.command:
+        argv: [loginctl, --no-ask-password, enable-linger]
+        creates: '/var/lib/systemd/linger/{{ ansible_facts.user_id }}'
 
     - name: Create the node_exporter directories
       ansible.builtin.file:

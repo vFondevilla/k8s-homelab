@@ -56,8 +56,9 @@ captured files.
 
 ## Run
 
-For both hosts and their hardware collectors, use the shared playbook.
-[Reconcile the LLM hosts](llm-hosts.md)
+The shared playbook configures passwordless access to `victor`'s existing
+sudo permissions and installs both hosts' collectors. A rebuilt host can use
+the one-time bootstrap. [First-time sudo setup](llm-hosts.md#first-time-sudo-setup)
 
 From the repository root, with Ansible Core available and an authenticated
 1Password CLI (including a service account configured outside this repository):
@@ -70,7 +71,7 @@ trap 'rm -rf "$key_dir"' EXIT
 op read "$LLM01_SSH_KEY_REF" > "$key_dir/key" || exit 1
 chmod 600 "$key_dir/key"
 ansible-playbook -i ansible/inventory.yml ansible/llm01.yml \
-  --private-key "$key_dir/key" --ask-become-pass --check --diff
+  --private-key "$key_dir/key" --check --diff
 ```
 
 Remove `--check --diff` to apply. Applying changed launcher/unit files can restart
