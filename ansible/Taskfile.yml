@@ -21,6 +21,16 @@ tasks:
     cmds:
       - ansible-playbook -i inventory.yml gx10.yml --check --diff {{.CLI_ARGS}}
 
+  host-metrics:
+    desc: Deploy the node_exporter host metrics collector on llm01 and gx10
+    cmds:
+      - ansible-playbook -i inventory.yml llm-host-metrics.yml {{.CLI_ARGS}}
+
+  host-metrics:check:
+    desc: Preview node_exporter host metrics changes
+    cmds:
+      - ansible-playbook -i inventory.yml llm-host-metrics.yml --check --diff {{.CLI_ARGS}}
+
   strix-halo:
     desc: Configure a Fedora 43 Strix Halo workstation (no automatic reboot)
     cmds:

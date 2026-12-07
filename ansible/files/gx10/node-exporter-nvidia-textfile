@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Refresh per-GPU NVIDIA metrics for the node_exporter textfile collector.
+#
+# The sample file is written atomically. When nvidia-smi fails or returns no
+# usable values, the sample file is removed so stale hardware readings are
+# never scraped.
+
+set -euo pipefail
+
+textfile_dir="${NODE_EXPORTER_TEXTFILE_DIR:-${HOME}/.local/share/node-exporter/textfile}"
+sample_file="${textfile_dir}/node_nvidia_gpu.prom"
+temp_file="${sample_file}.tmp"
+query_fields="index,utilization.gpu,temperature.gpu,power.draw,clocks.current.sm"
+collection_timeout=10
+
+trap 'rm -f "${temp_file}"' EXIT
+
+mkdir -p "${textfile_dir}"
+
+if ! collection="$(timeout "${collection_timeout}" nvidia-smi \
+  --query-gpu="${query_fields}" --format=csv,noheader,nounits 2>/dev/null)"; then
+  rm -f "${sample_file}"
+  printf 'nvidia-smi collection failed; removed stale NVIDIA GPU sample\n' >&2
+  exit 1
+fi
+
+trim() {
+  local value="$1"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s' "${value}"
+}
+
+integer_pattern='^[0-9]+$'
+watts_pattern='^[0-9]+([.][0-9]+)?$'
+
+utilization_lines=()
+temperature_lines=()
+power_lines=()
+clock_lines=()
+
+while IFS= read -r row; do
+  [ -n "${row}" ] || continue
+  IFS=',' read -r gpu_index utilization temperature_celsius power_watts sm_clock_megahertz <<<"${row}"
+  gpu_index="$(trim "${gpu_index}")"
+  utilization="$(trim "${utilization}")"
+  temperature_celsius="$(trim "${temperature_celsius}")"
+  power_watts="$(trim "${power_watts}")"
+  sm_clock_megahertz="$(trim "${sm_clock_megahertz}")"
+
+  [ -n "${gpu_index}" ] || continue
+
+  if [[ "${utilization}" =~ ${integer_pattern} ]]; then
+    utilization_lines+=("node_nvidia_gpu_utilization_percent{gpu=\"${gpu_index}\"} ${utilization}")
+  fi
+  if [[ "${temperature_celsius}" =~ ${integer_pattern} ]]; then
+    temperature_lines+=("node_nvidia_gpu_temperature_celsius{gpu=\"${gpu_index}\"} ${temperature_celsius}")
+  fi
+  if [[ "${power_watts}" =~ ${watts_pattern} ]]; then
+    power_lines+=("node_nvidia_gpu_power_watts{gpu=\"${gpu_index}\"} ${power_watts}")
+  fi
+  if [[ "${sm_clock_megahertz}" =~ ${integer_pattern} ]]; then
+    clock_lines+=("node_nvidia_gpu_sm_clock_hertz{gpu=\"${gpu_index}\"} $((sm_clock_megahertz * 1000000))")
+  fi
+done <<<"${collection}"
+
+total_samples=$((${#utilization_lines[@]} + ${#temperature_lines[@]} + ${#power_lines[@]} + ${#clock_lines[@]}))
+if [ "${total_samples}" -eq 0 ]; then
+  rm -f "${sample_file}"
+  printf 'nvidia-smi returned no usable GPU values; removed stale NVIDIA GPU sample\n' >&2
+  exit 0
+fi
+
+{
+  printf '%s\n' \
+    '# HELP node_nvidia_gpu_utilization_percent Per-GPU core utilization as a percentage.' \
+    '# TYPE node_nvidia_gpu_utilization_percent gauge'
+  if [ "${#utilization_lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${utilization_lines[@]}"
+  fi
+  printf '%s\n' \
+    '# HELP node_nvidia_gpu_temperature_celsius Per-GPU temperature in degrees Celsius.' \
+    '# TYPE node_nvidia_gpu_temperature_celsius gauge'
+  if [ "${#temperature_lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${temperature_lines[@]}"
+  fi
+  printf '%s\n' \
+    '# HELP node_nvidia_gpu_power_watts Per-GPU power draw in watts.' \
+    '# TYPE node_nvidia_gpu_power_watts gauge'
+  if [ "${#power_lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${power_lines[@]}"
+  fi
+  printf '%s\n' \
+    '# HELP node_nvidia_gpu_sm_clock_hertz Per-GPU current SM clock frequency in hertz.' \
+    '# TYPE node_nvidia_gpu_sm_clock_hertz gauge'
+  if [ "${#clock_lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${clock_lines[@]}"
+  fi
+} >"${temp_file}"
+
+mv -f "${temp_file}" "${sample_file}"
