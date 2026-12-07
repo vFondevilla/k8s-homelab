@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homelab OpenTelemetry architecture</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; color: var(--foreground, CanvasText); font: 14px/1.45 var(--font-sans, system-ui, sans-serif); }
+  main {
+    --edge: var(--border, color-mix(in srgb, CanvasText 22%, Canvas));
+    --surface: var(--card, color-mix(in srgb, CanvasText 4%, Canvas));
+    --quiet: var(--muted-foreground, color-mix(in srgb, CanvasText 72%, Canvas));
+    --metrics: var(--chart-1, light-dark(#075988, #86caff));
+    --logs: var(--chart-2, light-dark(#106d54, #75dac0));
+    --traces: var(--chart-4, light-dark(#714794, #d0abf7));
+    --gateway: var(--foreground, CanvasText);
+    max-width: 1050px;
+    margin: 0 auto;
+  }
+  h1, h2, h3, p, ul { margin: 0; }
+  h1 { font-size: 1.65rem; line-height: 1.17; letter-spacing: -.025em; }
+  h2 { font-size: 1.15rem; line-height: 1.25; }
+  h3 { font-size: 1rem; line-height: 1.3; }
+  a { color: inherit; text-underline-offset: .18em; }
+  code { font: .9em var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+  [hidden] { display: none !important; }
+  .subtitle, small, .secondary { color: var(--quiet); }
+  .subtitle { margin-top: 6px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 14px 0 16px; }
+  .tabs button {
+    background: transparent; color: inherit; border: 1px solid transparent;
+    font: inherit; padding: 6px 9px; border-radius: 6px; cursor: pointer;
+  }
+  .tabs button:hover, .tabs button[aria-selected="true"] { border-color: var(--edge); background: var(--surface); }
+  .tabs button[aria-selected="true"] { font-weight: 650; }
+  .tabs button:focus-visible, a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  .overview { display: grid; gap: 0 12px; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .intake-local { grid-column: 1 / 4; }
+  .intake-lan { grid-column: 4 / 7; }
+  .full { grid-column: 1 / -1; }
+  .col-one { grid-column: 1 / 3; }
+  .col-two { grid-column: 3 / 5; }
+  .col-three { grid-column: 5 / 7; }
+  .col-shared { grid-column: 3 / 7; }
+  .node {
+    min-width: 0; padding: 10px 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--surface);
+    overflow-wrap: anywhere;
+  }
+  .node p { margin-top: 5px; }
+  .node .secondary { font-size: .88em; }
+  .node-title { font-weight: 700; line-height: 1.25; }
+  .signal { --signal: var(--gateway); }
+  .metrics { --signal: var(--metrics); }
+  .logs { --signal: var(--logs); }
+  .traces { --signal: var(--traces); }
+  .backend { border-top: 3px solid var(--signal); }
+  .tag { display: block; color: var(--quiet); font-size: .8em; margin-bottom: 4px; }
+  .stage { display: flex; flex-wrap: wrap; gap: 5px 8px; align-items: baseline; margin-top: 6px; }
+  .stage span + span::before { content: "→"; margin-right: 8px; color: var(--quiet); }
+  .link {
+    display: flex; align-items: center; flex-direction: column; justify-content: center;
+    min-height: 42px; padding: 3px 0; text-align: center;
+  }
+  .link small { display: block; line-height: 1.25; }
+  .arrow { color: var(--signal, var(--quiet)); line-height: 1; font-size: 1.3rem; }
+  .fork { width: 100%; height: 24px; color: var(--quiet); display: block; }
+  .queries { margin-top: 14px; display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .queries p { border-top: 1px solid var(--edge); padding-top: 8px; }
+  .flow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 16px; }
+  .flow .node { flex: 1 1 105px; padding: 8px 10px; }
+  .h-arrow { font-size: 1.1rem; color: var(--quiet); }
+  .details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+  .details article { border-top: 1px solid var(--edge); padding-top: 9px; min-width: 0; }
+  .details p { margin-top: 5px; }
+  .details .wide { grid-column: 1 / -1; }
+  .details li + li { margin-top: 4px; }
+  .details ul { margin-top: 5px; padding-left: 18px; }
+  .sources a { display: inline-block; margin-right: 8px; }
+  @media (max-width: 570px) {
+    .overview { gap: 0 5px; }
+    .overview .node { padding: 8px 5px; }
+    .overview .node .secondary { font-size: .86em; }
+    .tabs { gap: 1px; }
+    .tabs button { padding: 5px 7px; }
+    .flow .node { flex-basis: 73px; }
+  }
+  @media (max-width: 430px) {
+    .details, .queries { grid-template-columns: minmax(0, 1fr); }
+    .overview .link small { font-size: .74em; }
+  }
+</style>
+</head>
+<body>
+<main id="otel-architecture">
+  <header>
+    <h1>Homelab OpenTelemetry architecture</h1>
+    <p class="subtitle">Talos management cluster · Live inventory checked 2026-12-07 UTC · GitOps <code>main@c374a41</code></p>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Architecture views" hidden>
+    <button id="tab-overview" type="button" role="tab" aria-controls="overview" aria-selected="true">Overview</button>
+    <button id="tab-intake" type="button" role="tab" aria-controls="intake" aria-selected="false">OTLP intake</button>
+    <button id="tab-metrics" type="button" role="tab" aria-controls="metrics" aria-selected="false">Metrics</button>
+    <button id="tab-logs" type="button" role="tab" aria-controls="logs" aria-selected="false">Logs</button>
+    <button id="tab-traces" type="button" role="tab" aria-controls="traces" aria-selected="false">Traces</button>
+    <button id="tab-storage" type="button" role="tab" aria-controls="storage" aria-selected="false">Storage &amp; queries</button>
+    <button id="tab-rollout" type="button" role="tab" aria-controls="rollout" aria-selected="false">Rollout</button>
+    <button id="tab-evidence" type="button" role="tab" aria-controls="evidence" aria-selected="false">Evidence</button>
+  </nav>
+
+  <section id="overview" role="tabpanel" aria-labelledby="tab-overview">
+    <div class="overview" aria-label="Signal flow from sources to collectors, backends, and storage">
+      <div class="node intake-local">
+        <span class="tag">Management Kubernetes</span>
+        <div class="node-title">On-demand OTLP canary</div>
+        <p class="secondary">One correlated metric, log and trace. Scheduled job is suspended.</p>
+      </div>
+      <div class="node intake-lan">
+        <span class="tag">Management LAN / KubeVirt</span>
+        <div class="node-title">T3 on <code>codex-agent</code></div>
+        <p class="secondary">HTTPS OTLP metrics through Cilium and the authenticated NGINX write proxy.</p>
+      </div>
+      <div class="link intake-local"><small>OTLP/HTTP :4318 · gRPC :4317 also open to the canary</small></div>
+      <div class="link intake-lan"><small>Proxy forwards HTTP metrics only · :4348</small></div>
+      <svg class="fork full" viewBox="0 0 600 24" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M150 0v7h300V0M300 7v15m-4-4 4 4 4-4" fill="none" stroke="currentColor" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <div class="node full">
+        <div class="node-title">Alloy OTLP gateway <span class="secondary">· <code>alloy-otlp-gateway.alloy.svc</code> · 1 replica</span></div>
+        <div class="stage"><span>Stamp source identity</span><span>Limit memory</span><span>Redact and bound labels</span><span>Batch and export</span></div>
+      </div>
+
+      <div class="link signal metrics col-one"><span class="arrow" aria-hidden="true">↓</span><small>Metrics · OTLP/HTTP</small></div>
+      <div class="link signal logs col-two"><span class="arrow" aria-hidden="true">↓</span><small>Logs · OTLP/HTTP</small></div>
+      <div class="link signal traces col-three"><span class="arrow" aria-hidden="true">↓</span><small>Traces · OTLP/gRPC</small></div>
+
+      <div class="node backend signal metrics col-one">
+        <div class="node-title">Prometheus</div>
+        <p class="secondary"><code>prom :9090</code> · 30 days or 130 GB</p>
+        <p>Also pulls Kubernetes, network, LLM and pipeline metrics.</p>
+      </div>
+      <div class="node backend signal logs col-two">
+        <div class="node-title">Loki</div>
+        <p class="secondary"><code>loki :3100</code> · 14 days</p>
+        <p>Also receives pod logs and Kubernetes Events via Loki push.</p>
+      </div>
+      <div class="node backend signal traces col-three">
+        <div class="node-title">Tempo</div>
+        <p class="secondary"><code>tempo :3200</code> queries · 7 days</p>
+        <p>Trace ingestion on <code>:4317</code>, 20 GiB WAL and scratch.</p>
+      </div>
+
+      <div class="link signal metrics col-one"><span class="arrow" aria-hidden="true">↓</span><small>TSDB + WAL</small></div>
+      <div class="link signal logs col-two"><span class="arrow" aria-hidden="true">↓</span><small>TSDB index + chunks</small></div>
+      <div class="link signal traces col-three"><span class="arrow" aria-hidden="true">↓</span><small>Trace blocks</small></div>
+
+      <div class="node col-one">
+        <div class="node-title">TrueNAS iSCSI</div>
+        <p class="secondary">200 GiB Prometheus claim</p>
+      </div>
+      <div class="node col-shared">
+        <div class="node-title">Garage S3 <span class="secondary">· <code>garage.garage.svc:3900</code></span></div>
+        <p class="secondary"><code>loki-chunks</code>, <code>loki-ruler</code>, <code>tempo-blocks</code> · 10 GiB metadata + 100 GiB data on TrueNAS iSCSI</p>
+      </div>
+    </div>
+
+    <div class="queries">
+      <p><strong>Read path</strong><br>Operator → Grafana over LAN HTTPS → Prometheus, Loki and Tempo</p>
+      <p><strong>Pod-log migration</strong><br>Legacy Alloy 3/3 ready · scoped file canary 2/2 · Promtail 0/5</p>
+    </div>
+  </section>
+
+  <section id="intake" role="tabpanel" aria-labelledby="tab-intake">
+    <h2>OTLP intake and processing</h2>
+    <div class="flow" aria-label="OTLP processing order">
+      <div class="node">Receiver and source identity</div><span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node">Memory guard</div><span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node">Redaction and label limits</div><span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node">Batch and route by signal</div>
+    </div>
+    <div class="details">
+      <article>
+        <h3>In-cluster intake · :4317 / :4318</h3>
+        <p><code>alloy-otlp-gateway.alloy.svc</code> accepts OTLP/gRPC on 4317 and OTLP/HTTP protobuf on 4318. The active NetworkPolicy permits only the named <code>otel-core-canary</code> pods in <code>observability-preflight</code>. They send all three signals over HTTP.</p>
+        <p>Alloy sets <code>k8s.cluster.name=management</code> and <code>deployment.environment.name=homelab</code> and clears sender <code>host.name</code>.</p>
+      </article>
+      <article>
+        <h3>LAN metrics intake · :4348</h3>
+        <p>T3 → Cilium HTTPS <code>otel-metrics.prod.fondevilla.io/v1/metrics</code> → NGINX <code>telemetry-proxy:8080</code> → Alloy <code>:4348</code>. Only the proxy pods can reach this receiver. Cilium requests a Let's Encrypt certificate through cert-manager.</p>
+        <p>NGINX admits exact <code>POST /v1/metrics</code> from approved LAN and KubeVirt peer ranges, checks the <code>codex-agent</code> Basic Auth account and rate-limits it to 1 request/s with burst 4. It forwards content headers and strips client authorization.</p>
+        <p>Alloy stamps <code>host.name=codex-agent</code> and <code>deployment.environment.name=homelab</code>, clears <code>k8s.cluster.name</code> and drops datapoints older than five minutes.</p>
+      </article>
+      <article>
+        <h3>Identity, redaction and cardinality</h3>
+        <p>OTTL removes known credential, HTTP header/body, GenAI payload and exception keys, clears span status descriptions and masks common token forms in log text. Structured log bodies are replaced. Span-link attributes bypass this Alloy transform, and free text can still contain sensitive content.</p>
+        <p>Metrics keep approved resource identity fields, clear scope attributes and allow bounded datapoint dimensions. The <code>codex-agent</code> / <code>t3code-server</code> <code>t3_*</code> metrics have a dedicated dimension allowlist.</p>
+      </article>
+      <article>
+        <h3>Capacity, delivery and self-monitoring</h3>
+        <p>Alloy 1.22.0, Helm 1.16.0, one Deployment replica. Receivers cap requests at 16 MiB. Memory check every 1 s, 384 MiB limiter with a 25% spike allowance, 512 MiB container limit. Batch target 512, max 1,024, timeout 1 s.</p>
+        <p>Each exporter has one queued batch in memory, one consumer, a 3 s request timeout and a 10 s retry window. Restarts, queue overflow and retry exhaustion can lose data. Prometheus scrapes <code>:12345/metrics</code> every 60 s.</p>
+        <p>Gateway egress permits DNS and the three backend write ports.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="metrics" role="tabpanel" aria-labelledby="tab-metrics">
+    <h2>Metrics · OTLP push and Prometheus pull</h2>
+    <div class="flow" aria-label="OTLP metrics exporter path">
+      <div class="node">Alloy <code>otlphttp.prometheus</code></div><span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node"><code>POST /api/v1/otlp/v1/metrics</code></div><span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node">Prometheus 3.1.0</div>
+    </div>
+    <div class="details">
+      <article>
+        <h3>Native OTLP receiver</h3>
+        <p><code>kube-prometheus-stack-prometheus.prom.svc:9090</code>. One Prometheus replica, kube-prometheus-stack 68.4.5. OTLP naming uses underscore escaping with suffixes. Promoted identity fields include service name/namespace/instance/version, environment, cluster and host. The TSDB permits out-of-order samples within 1 h and enables exemplar storage.</p>
+        <p>Prometheus persists TSDB and WAL to 200 GiB iSCSI. Retention is 30 d with a 130 GB size cap.</p>
+      </article>
+      <article>
+        <h3>Kubernetes and pipeline scrapes</h3>
+        <p>Prometheus pulls targets selected by ServiceMonitors, PodMonitors and ScrapeConfigs. Kubernetes metrics include kubelet/cAdvisor, node-exporter, kube-state-metrics and CoreDNS. Pipeline scrape targets include the OTLP gateway, Alloy Events and the file canary, Loki, Tempo and Garage.</p>
+        <p>Garage exposes its metrics privately on <code>:3903</code>. Unpoller polls UniFi and exports metrics for a 30 s PodMonitor.</p>
+      </article>
+      <article>
+        <h3>Application and LAN scrapes</h3>
+        <ul>
+          <li>LiteLLM <code>/metrics</code> via its 30 s ServiceMonitor and a metrics-only credential.</li>
+          <li><code>llm01</code> Halogen at <code>:8731</code> and GX10 DS4 at <code>10.1.1.230:8000</code>, every 30 s.</li>
+          <li>GX10 vLLM at <code>10.1.1.230:8001</code>, every 30 s.</li>
+          <li><code>llm01</code> node-exporter at <code>10.1.0.162:9100</code>. A second target in this ScrapeConfig is a placeholder.</li>
+        </ul>
+      </article>
+      <article>
+        <h3>Dashboards and alerting</h3>
+        <p>Grafana provisions Garage S3, LiteLLM Gateway, Local LLM Inference, GX10 vLLM and T3 harness dashboards. Query T3 with <code>{service_name="t3code-server",host_name="codex-agent"}</code>.</p>
+        <p>Prometheus rules feed the existing Alertmanager. Storage rules cover size-triggered history removal and less than 30% free space for 15 minutes. The replacement Slack secret and expanded alerting are staged.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="logs" role="tabpanel" aria-labelledby="tab-logs">
+    <h2>Logs · native OTLP and Loki push</h2>
+    <div class="flow" aria-label="Loki routes">
+      <div class="node">Alloy OTLP gateway<br><code>/otlp/v1/logs</code></div>
+      <div class="node">Events and pod collectors<br><code>/loki/api/v1/push</code></div>
+      <span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node">Loki 3.6.7<br><code>loki.loki.svc:3100</code></div>
+    </div>
+    <div class="details">
+      <article>
+        <h3>OTLP logs</h3>
+        <p>Alloy posts to Loki's native OTLP endpoint. Loki indexes four OTLP resource attributes as <code>service_name</code>, <code>deployment_environment_name</code>, <code>k8s_cluster_name</code> and <code>k8s_namespace_name</code>. Other permitted metadata, including trace/span IDs, stays as structured metadata.</p>
+      </article>
+      <article>
+        <h3>Kubernetes Events · 1/1 ready</h3>
+        <p><code>alloy-events</code> watches all namespaces with read-only Events RBAC. A single replica and Recreate rollout avoid overlapping watchers. It redacts the JSON message before pushing to Loki. Positions are ephemeral and restarts can replay events still retained by the API.</p>
+      </article>
+      <article>
+        <h3>Pod logs · legacy and canary</h3>
+        <p>Legacy Alloy 1.7.0 (chart 0.12.0, 3/3 ready) uses Kubernetes API pod discovery and API log reads. Promtail 3.6.10 still has a GitOps-selected DaemonSet and Loki push configuration, with 0/5 pods ready at inspection.</p>
+        <p>Alloy 1.22.0 file canary (2/2 ready) tails only <code>observability-canary</code> on <code>worker01</code> and <code>node09</code>. It reads node-local CRI files under <code>/var/log/pods</code>, parses CRI and redacts common credentials. Loki labels its stream <code>collector="alloy-logs-canary"</code>.</p>
+      </article>
+      <article>
+        <h3>Canary isolation and Loki retention</h3>
+        <p>The <code>alloy-node-logs</code> namespace uses a guarded Pod Security exception. Admission validates pod ownership, image, security context and mounts. The reader runs as UID 65534 with supplementary group 0 to read kubelet CRI files. Node-local checkpoints track file offsets. Pending pushes are held in memory and can be dropped on retry exhaustion.</p>
+        <p>Loki runs as one single binary, chart 6.55.0, with TSDB/schema v13, a 10 GiB iSCSI WAL claim, and Garage object storage. The Loki compactor owns 336 h retention. Samples older than 168 h are rejected.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="traces" role="tabpanel" aria-labelledby="tab-traces">
+    <h2>Traces · OTLP/gRPC to Tempo</h2>
+    <div class="flow" aria-label="Trace path from Alloy through Tempo to object storage">
+      <div class="node">Alloy <code>otlp.tempo</code></div><span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node">Tempo <code>:4317</code><br>Distributor → ingester</div><span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node">WAL → Garage <code>tempo-blocks</code></div>
+    </div>
+    <div class="details">
+      <article>
+        <h3>Ingest and persist</h3>
+        <p>Tempo 2.9.0, chart 1.24.4, one monolithic replica. The gateway writes to <code>tempo.tempo.svc:4317</code> over cluster-private gRPC. Tempo also declares HTTP OTLP on :4318, while the active ingress policy admits gateway writes on :4317.</p>
+        <p>Tempo uses a 20 GiB iSCSI claim for WAL and local scratch, flushes blocks to Garage and compacts blocks with 168 h retention. The maximum trace size is 5 MiB. Backend rejection such as <code>trace_too_large</code> is tracked independently of exporter success.</p>
+      </article>
+      <article>
+        <h3>Query and correlate</h3>
+        <p>Grafana queries <code>tempo.tempo.svc.cluster.local:3200</code> using data-source UID <code>tempo</code>. The active Tempo-to-Loki link searches log text for the trace ID over a ±10 min window. Loki-to-Tempo extracts a 32-character ID from JSON <code>trace_id</code> fields. OTLP structured metadata supports trace-ID filtering in Loki independently of that JSON matcher.</p>
+        <p>The December 5 test retrieved a canary trace from Garage using Tempo's blocks-only lookup after flush, and found the corresponding log and metric through Grafana.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="storage" role="tabpanel" aria-labelledby="tab-storage">
+    <h2>Storage and operator access</h2>
+    <div class="flow" aria-label="Grafana read path">
+      <div class="node">Operator browser</div><span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node">Cilium HTTPS → Grafana login</div><span class="h-arrow" aria-hidden="true">→</span>
+      <div class="node">Prometheus · Loki · Tempo</div>
+    </div>
+    <div class="details">
+      <article>
+        <h3>Garage 2.6.0 · shared S3</h3>
+        <p>One StatefulSet replica and replication factor 1. Path-style S3 with SigV4 on private <code>garage.garage.svc:3900</code>. The bootstrap Job applies the layout, creates buckets, imports scoped keys and verifies grants and lifecycle. 1Password → External Secrets → Kubernetes Secrets supplies the credentials.</p>
+        <ul>
+          <li><code>loki-chunks</code> holds the Loki index and chunks. <code>loki-ruler</code> also serves as its compactor delete-request store.</li>
+          <li><code>tempo-blocks</code> holds compacted trace blocks.</li>
+          <li><code>llm-payloads</code> is provisioned with 7-day object expiry and 1-day incomplete multipart cleanup. Payload capture and serving are staged.</li>
+        </ul>
+      </article>
+      <article>
+        <h3>TrueNAS storage · live bound claims</h3>
+        <ul>
+          <li>Prometheus <code>iscsi-db-prometheus-kube-prometheus-stack-prometheus-0</code> · 200 GiB.</li>
+          <li>Loki <code>garage-wal-loki-0</code> · 10 GiB. Tempo <code>storage-tempo-0</code> · 20 GiB.</li>
+          <li>Garage <code>meta-garage-0</code> · 10 GiB and <code>data-garage-0</code> · 100 GiB.</li>
+          <li>Grafana <code>kube-prometheus-stack-grafana</code> · 10 GiB on the separate static NFS <code>grafana-pv</code>.</li>
+        </ul>
+        <p>Democratic CSI provisions the telemetry iSCSI volumes on TrueNAS with an ext4 filesystem and Retain reclaim policy. TrueNAS and single-replica backends are shared failure points. The old Prometheus NFS and Loki NFS claims stay bound for recovery. Historical MinIO data is reserved for a separate restore.</p>
+      </article>
+      <article>
+        <h3>Grafana · human query path</h3>
+        <p>Grafana 11.4.1 in namespace <code>prom</code>, accessible at <code>grafana.prod.fondevilla.io</code> over Cilium HTTPS with Grafana login. It queries Prometheus in-cluster and provisions Loki (Garage) and Tempo with stable UIDs <code>loki</code> and <code>tempo</code>.</p>
+      </article>
+      <article>
+        <h3>Other access boundaries</h3>
+        <p>The Cilium Prometheus ingress has an HTTP policy for query/read methods and paths. A direct query through its hostname returned 404 during this check. Grafana's data source uses the internal service.</p>
+        <p>Backend NetworkPolicies restrict writers and queries by namespace and pod identity. Garage admits Loki and Tempo to S3, bootstrap to S3 and admin, and Prometheus to metrics. The dedicated Tailscale Grafana/Prometheus access and Garage S3 ingress are staged.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="rollout" role="tabpanel" aria-labelledby="tab-rollout">
+    <h2>Rollout boundaries</h2>
+    <div class="details" style="margin-top: 10px">
+      <article>
+        <h3>Running management services</h3>
+        <p>Argo CD's <code>apps-control-plane</code> ApplicationSet explicitly selects management overlays from <code>main</code>. The gateway, LAN proxy, Alloy Events, file-log canary, Prometheus, Grafana, Loki, Tempo and Garage were ready at inspection. The management OTLP canary runs on demand.</p>
+      </article>
+      <article>
+        <h3>Pod-log cutover in progress</h3>
+        <p>The file canary runs on two nodes and one namespace. Legacy Alloy remains deployed and Promtail remains in the ApplicationSet. Parity and restart-resume coverage are tracked in VFO-69. The full node-local collector cutover, Promtail retirement and Talos service/kernel syslog stage are pending.</p>
+      </article>
+      <article>
+        <h3>Fleet ingestion and other senders</h3>
+        <p>The general Tailscale write proxy and tenant/standalone fixture ports <code>:4328</code> and <code>:4338</code> are outside the active management Service routing. Tenant/VPS collectors, Linux host agents, SNMP/syslog expansion and native Prometheus remote-write ingest are staged. Existing LAN exporters still have direct scrape paths.</p>
+      </article>
+      <article>
+        <h3>Application instrumentation and payloads</h3>
+        <p>LiteLLM's active metrics are scraped. LiteLLM OTLP/payload integration, Hermes/Python instrumentation and the private S3 payload reader are staged. Garage already has the payload bucket and lifecycle. The expanded whole-lab dashboards, new alert routing and independent watchdog are also staged.</p>
+      </article>
+      <article class="wide">
+        <h3>Stale GitOps entries</h3>
+        <p><code>opentelemetry-collector/overlays/management</code> and <code>victoria-metrics/overlays/management</code> are listed in the generator. Neither path exists at the snapshot revision, and the live Argo inventory showed no corresponding applications. Alloy is the live OTLP gateway.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="evidence" role="tabpanel" aria-labelledby="tab-evidence">
+    <h2>Evidence and source manifests</h2>
+    <div class="details sources" style="margin-top: 10px">
+      <article>
+        <h3>Live read-only inventory · 2026-12-07 UTC</h3>
+        <p>Kubernetes workloads, pod images, Services, PVCs, Ingresses, the LAN auth ExternalSecret and the suspended canary CronJob were read directly. Argo reported the core applications Synced and Healthy, with Promtail Synced and Progressing. The counts in this diagram are point-in-time observations.</p>
+      </article>
+      <article>
+        <h3>Recorded end-to-end evidence · 2026-12-05/06 UTC</h3>
+        <p>The core rollout verified the canary's metric, log and trace, including a Tempo block lookup from Garage, and authenticated Grafana data-source access. The December 6 LAN rollout recorded T3 metrics after a sender restart. The December 7 inspection verified component readiness and bindings. It did not rerun the canary, revalidate signal delivery, or verify WAN isolation.</p>
+        <p><a href="https://github.com/vFondevilla/k8s-homelab/blob/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/observability-preflight/README.md">Core rollout evidence</a> <a href="https://github.com/vFondevilla/k8s-homelab/pull/79">LAN metrics rollout</a></p>
+      </article>
+      <article>
+        <h3>GitOps selection and contracts</h3>
+        <p><a href="https://github.com/vFondevilla/k8s-homelab/blob/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/argocd/applicationsets/management/apps-control-plane.yaml">Management ApplicationSet</a> <a href="https://github.com/vFondevilla/k8s-homelab/tree/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/alloy-otlp-gateway">Gateway values, overlay and telemetry contract</a> <a href="https://github.com/vFondevilla/k8s-homelab/tree/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/observability-ingress/overlays/codex-agent-lan">LAN ingress and proxy policies</a></p>
+      </article>
+      <article>
+        <h3>Backends, collectors and rollout</h3>
+        <p><a href="https://github.com/vFondevilla/k8s-homelab/tree/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/prometheus/overlays/management">Prometheus and Grafana</a> <a href="https://github.com/vFondevilla/k8s-homelab/tree/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/loki/overlays/management-garage">Loki</a> <a href="https://github.com/vFondevilla/k8s-homelab/tree/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/tempo/overlays/management">Tempo</a> <a href="https://github.com/vFondevilla/k8s-homelab/tree/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/garage/overlays/management">Garage</a> <a href="https://github.com/vFondevilla/k8s-homelab/blob/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/alloy-node-logs/README.md">File canary</a> <a href="https://github.com/vFondevilla/k8s-homelab/blob/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/alloy/MIGRATION.md">Pod-log migration</a> <a href="https://github.com/vFondevilla/k8s-homelab/blob/c374a41e3662b1c5280b4f757e9a2eba71866f72/k8s/apps/platform/observability-acceptance/evidence/dependencies.md">Rollout dependency index</a></p>
+      </article>
+    </div>
+  </section>
+</main>
+<script>
+  const architecture = document.getElementById('otel-architecture');
+  const tablist = architecture.querySelector('[role="tablist"]');
+  const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+  const panels = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')));
+
+  function selectView(index, moveFocus = false) {
+    tabs.forEach((tab, position) => {
+      const current = position === index;
+      tab.setAttribute('aria-selected', String(current));
+      tab.tabIndex = current ? 0 : -1;
+      panels[position].hidden = !current;
+    });
+    if (moveFocus) tabs[index].focus();
+  }
+
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => selectView(index));
+    tab.addEventListener('keydown', event => {
+      const positions = {
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1,
+      };
+
+      if (Object.hasOwn(positions, event.key)) {
+        event.preventDefault();
+        selectView(positions[event.key], true);
+      }
+    });
+  });
+  function selectLinkedView() {
+    const linkedView = panels.findIndex(panel => '#' + panel.id === window.location.hash);
+    selectView(Math.max(0, linkedView));
+  }
+
+  window.addEventListener('hashchange', selectLinkedView);
+  selectLinkedView();
+  tablist.hidden = false;
+</script>
+</body>
+</html>
