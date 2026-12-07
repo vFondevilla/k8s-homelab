@@ -1,0 +1,139 @@
+rule_files:
+  - rules.yaml
+  - dashboard-expressions.yaml
+evaluation_interval: 30s
+tests:
+  - name: target removed from discovery
+    interval: 30s
+    promql_expr_test:
+      - expr: &firing 'count by (alertname, pool, dataset) (ALERTS{alertstate="firing"})'
+        eval_time: 2m30s
+        exp_samples: []
+      - expr: *firing
+        eval_time: 3m
+        exp_samples:
+          - {labels: '{alertname="TrueNASNodeExporterDown"}', value: 1}
+
+  - name: failed scrape
+    interval: 30s
+    input_series:
+      - {series: 'up{job="truenas-node",host="truenas",instance="truenas"}', values: '0+0x8'}
+    promql_expr_test:
+      - expr: *firing
+        eval_time: 3m
+        exp_samples:
+          - {labels: '{alertname="TrueNASNodeExporterDown"}', value: 1}
+
+  - name: reachable exporter with no successful ZFS sample
+    interval: 30s
+    input_series:
+      - {series: &up 'up{job="truenas-node",host="truenas",instance="truenas"}', values: '1+0x10'}
+      - {series: &success 'truenas_zfs_collection_success{job="truenas-node",host="truenas",instance="truenas"}', values: '0+0x10'}
+    promql_expr_test:
+      - expr: *firing
+        eval_time: 2m30s
+        exp_samples: []
+      - expr: *firing
+        eval_time: 3m
+        exp_samples:
+          - {labels: '{alertname="TrueNASZfsSamplerMissing"}', value: 1}
+
+  - name: stopped cron leaves previously successful low readings on disk
+    interval: 30s
+    input_series:
+      - {series: *up, values: '1+0x40'}
+      - {series: *success, values: '1+0x40'}
+      - {series: &timestamp 'truenas_zfs_last_success_timestamp_seconds{job="truenas-node",host="truenas",instance="truenas"}', values: '0+0x40'}
+      - {series: &size 'truenas_pool_size_bytes{job="truenas-node",host="truenas",instance="truenas",pool="flash"}', values: '1099511627776+0x40'}
+      - {series: &free 'truenas_pool_free_bytes{job="truenas-node",host="truenas",instance="truenas",pool="flash"}', values: '107374182400+0x40'}
+      - {series: &healthy 'truenas_pool_healthy{job="truenas-node",host="truenas",instance="truenas",pool="flash"}', values: '0+0x40'}
+      - {series: &csi 'truenas_dataset_available_bytes{job="truenas-node",host="truenas",instance="truenas",pool="flash",dataset="flash/democratic-csi/control-plane/iscsi"}', values: '21474836480+0x40'}
+    promql_expr_test:
+      - expr: *firing
+        eval_time: 3m
+        exp_samples: &stale
+          - {labels: '{alertname="TrueNASZfsSamplerStale"}', value: 1}
+      - expr: *firing
+        eval_time: 16m
+        exp_samples: *stale
+      - expr: 'test_truenas_storage_1_a'
+        eval_time: 3m
+        exp_samples: []
+
+  - name: fresh low physical and dataset space evaluated independently
+    interval: 30s
+    input_series:
+      - {series: *up, values: '1+0x40'}
+      - {series: *success, values: '1+0x40'}
+      - {series: *timestamp, values: '0+30x40'}
+      - {series: *size, values: '1099511627776+0x40'}
+      - {series: *free, values: '107374182400+0x40'}
+      - {series: *healthy, values: '0+0x40'}
+      - {series: *csi, values: '21474836480+0x40'}
+      - {series: 'truenas_dataset_available_bytes{job="truenas-node",host="truenas",instance="truenas",pool="flash",dataset="flash"}', values: '21474836480+0x40'}
+    promql_expr_test:
+      - expr: *firing
+        eval_time: 14m30s
+        exp_samples:
+          - {labels: '{alertname="TrueNASZfsPoolUnhealthy",pool="flash"}', value: 1}
+      - expr: *firing
+        eval_time: 15m
+        exp_samples:
+          - {labels: '{alertname="TrueNASZfsPoolUnhealthy",pool="flash"}', value: 1}
+          - {labels: '{alertname="TrueNASZfsPoolLowPhysicalFree",pool="flash"}', value: 1}
+          - {labels: '{alertname="TrueNASZfsCsiDatasetLowAvailable",pool="flash",dataset="flash/democratic-csi/control-plane/iscsi"}', value: 1}
+      - expr: 'sum(test_truenas_storage_1_a{dataset="flash"})'
+        eval_time: 15m
+        exp_samples: [{labels: '{}', value: 21474836480}]
+      - expr: 'sum(test_truenas_storage_6_a{pool="flash"})'
+        eval_time: 15m
+        exp_samples: [{labels: '{}', value: 107374182400}]
+
+  - name: healthy pool with headroom exactly at both warning thresholds
+    interval: 30s
+    input_series:
+      - {series: *up, values: '1+0x40'}
+      - {series: *success, values: '1+0x40'}
+      - {series: *timestamp, values: '0+30x40'}
+      - {series: *size, values: '107374182400+0x40'}
+      - {series: *free, values: '16106127360+0x40'}
+      - {series: *healthy, values: '1+0x40'}
+      - {series: *csi, values: '34359738368+0x40'}
+    promql_expr_test:
+      - expr: *firing
+        eval_time: 20m
+        exp_samples: []
+
+  - name: failed collection before previous success expires
+    interval: 30s
+    input_series:
+      - {series: *up, values: '1+0x5'}
+      - {series: *success, values: '1 0+0x4'}
+      - {series: *timestamp, values: '0+0x5'}
+      - {series: *csi, values: '21474836480+0x5'}
+      - {series: *healthy, values: '0+0x5'}
+    promql_expr_test:
+      - expr: 'test_truenas_storage_1_a'
+        eval_time: 1m
+        exp_samples: []
+      - expr: *firing
+        eval_time: 2m
+        exp_samples: []
+
+  - name: busy and idle disks
+    interval: 30s
+    input_series:
+      - {series: 'node_disk_read_time_seconds_total{job="truenas-node",device="sda"}', values: '0+1x10'}
+      - {series: 'node_disk_reads_completed_total{job="truenas-node",device="sda"}', values: '0+4x10'}
+      - {series: 'node_disk_read_time_seconds_total{job="truenas-node",device="sdb"}', values: '0+1x10'}
+      - {series: 'node_disk_reads_completed_total{job="truenas-node",device="sdb"}', values: '0+0x10'}
+      - {series: 'node_disk_write_time_seconds_total{job="truenas-node",device="sdb"}', values: '0+0x10'}
+      - {series: 'node_disk_writes_completed_total{job="truenas-node",device="sdb"}', values: '0+0x10'}
+    promql_expr_test:
+      - expr: 'test_truenas_performance_10_a'
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'test_truenas_performance_10_a{job="truenas-node",device="sda"}', value: 0.25}
+      - expr: 'test_truenas_performance_10_b'
+        eval_time: 5m
+        exp_samples: []
