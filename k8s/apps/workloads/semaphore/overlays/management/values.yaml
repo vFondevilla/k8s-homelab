@@ -28,6 +28,7 @@ general:
 # newer setting is injected here. The server dispatches only to runners.
 extraEnvVariables:
   SEMAPHORE_DEFAULT_GLOBAL_RUNNERS_MODE: require
+  SEMAPHORE_SCHEDULE_TIMEZONE: UTC
 
 database:
   type: postgres

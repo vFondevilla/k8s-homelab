@@ -2,6 +2,18 @@
 
 The management cluster runs Semaphore UI Community Edition with a single global Ansible runner. The server and runner use the pinned 2.20.23 community images. The runner includes Ansible 13.5.0 and the `community.docker` collection. [Upstream runner image](https://github.com/semaphoreui/semaphore/blob/v2.20.23/deployment/docker/runner/Dockerfile)
 
+```mermaid
+flowchart TD
+    MCP["MCP client"] -->|stdio| Adapter["cloin/semaphore-mcp"]
+    Adapter -->|Task Runner token| Template["Semaphore · gx10-check"]
+    Cron["Semaphore schedule"] --> Template
+    Hook["Webhook sender"] -->|HMAC-signed POST| Template
+    Template --> DB[("PostgreSQL task history")]
+    Runner["Management runner"] -->|Poll for work and report results| Template
+    Runner -->|Check out main| Git["GitHub playbook repository"]
+    Runner -->|Ansible over SSH · --check| GX10["GX10"]
+```
+
 | Component | Address or resource |
 | --- | --- |
 | Private UI and API | `https://semaphore.apps.fondevilla.io` |
