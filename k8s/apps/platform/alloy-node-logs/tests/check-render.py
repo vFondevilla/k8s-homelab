@@ -16,4 +16,6 @@ assert next(v for v in pod["volumes"] if v["name"] == "config")["configMap"]["na
 assert resources["NetworkPolicy", "loki-alloy-node-logs"]["metadata"]["namespace"] == "loki"
 pod_binding = resources["ValidatingAdmissionPolicyBinding", "alloy-node-logs-pods"]
 assert pod_binding["spec"]["paramRef"] == {"name": name, "namespace": namespace, "parameterNotFoundAction": "Deny"}
+identity = resources["ValidatingAdmissionPolicy", "alloy-node-logs-pods"]["spec"]["validations"][0]["expression"]
+assert "(!has(request.subResource) || request.subResource == \"\")" in identity, identity
 print("Collector namespace, policy parameter and workload references verified")
