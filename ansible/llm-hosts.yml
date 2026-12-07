@@ -1,7 +1,19 @@
 ---
-# llm01.yml tags the privileged Fedora play as host_baseline and Halogen as
-# inference. Use --check --tags inference,host_metrics to preview both hosts'
-# workloads and collectors when user lingering is already enabled.
+- name: Configure noninteractive sudo for the LLM host administrator
+  hosts: llm01:gx10
+  gather_facts: false
+  tags: [sudo_access]
+  tasks:
+    - name: Disable the password prompt for victor's existing sudo privileges
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/90-homelab-victor
+        content: |
+          Defaults:victor !authenticate
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
 
 - name: Reconcile the llm01 baseline and Halogen workload
   ansible.builtin.import_playbook: llm01.yml

@@ -37,12 +37,10 @@ tracked in [PR #92](https://github.com/vFondevilla/k8s-homelab/pull/92).
   `templates/node-exporter-user-service.j2`, enabled and started, with
   `Restart=always` and a five-second retry interval. Ansible restarts the
   exporter when the unit or installed release changes.
-- Persistent user services: the playbook verifies `/var/lib/systemd/linger/`
-  and enables lingering when missing. GX10 already runs with `Linger=yes`, and
-  `llm01.yml` enables lingering for llm01, so the elevated task is normally
-  skipped. It needs the victor sudo password (`--ask-become-pass`) only on a
-  host where lingering is not yet enabled; GX10's victor has no sudo and
-  relies on the existing prerequisite.
+- Persistent user services use logind lingering. When its linger marker is
+  missing, the SSH user enables its own lingering with
+  `loginctl --no-ask-password enable-linger`. Both hosts allow this action
+  for the calling account.
 - LLM01 collector flags: `--collector.drm` plus the default Linux collectors
   (hwmon is default-enabled). Exports `node_drm_gpu_busy_percent`,
   `node_drm_memory_gtt_{used,size}_bytes`,
@@ -93,7 +91,6 @@ ansible-playbook -i ansible/inventory.yml ansible/llm-host-metrics.yml \
 
 Remove `--check --diff` to apply. To run one host or use separate keys, set
 the corresponding key reference and use `--limit llm01` or `--limit gx10`.
-Add `--ask-become-pass` if Ansible needs to enable lingering on LLM01.
 If Task is installed, the equivalents are
 `task -d ansible host-metrics:check -- --private-key "$key_dir/key"` and
 `task -d ansible host-metrics -- --private-key "$key_dir/key"`.
@@ -103,7 +100,13 @@ before running unattended.
 
 ## Validation
 
-Before any deployment:
+On 2026-12-07 both hosts served node_exporter v1.10.2 on their LAN addresses.
+The user services were enabled and active, including on llm01 with SELinux
+enforcing. Management Prometheus reported both `external-node-exporter`
+targets up and ingested the AMD and NVIDIA utilization series. A second
+collector apply reported zero changes on both hosts.
+
+### Pre-deployment checks
 
 - The playbook passes syntax validation and a live `--check --diff` on both
   hosts. The inventory exposes the `host_metrics` group.
@@ -156,9 +159,6 @@ To stop collection on a host, run
 
 ## Limitations
 
-- No live apply has been run from this change; deployment, SELinux behavior of
-  the user service on llm01 (enforcing), and reboot/linger behavior are
-  validated on first apply.
 - The listen addresses are pinned. A changed LAN IP breaks both the bind and
   the scrape target until `host_vars` and the ScrapeConfig are updated.
 - Version upgrades require bumping `node_exporter_version` and its checksum in
