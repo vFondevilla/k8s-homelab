@@ -17,8 +17,6 @@ spec:
     initdb:
       database: semaphore
       owner: semaphore
-      secret:
-        name: semaphore-db-app
       dataChecksums: true
   enableSuperuserAccess: false
   storage:

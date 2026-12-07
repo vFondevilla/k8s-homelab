@@ -19,6 +19,8 @@ image:
   tag: v2.20.23@sha256:21bd84f80a1f6c3203d44f66a9db9f125fb722e6f43c2e9e7f77be60db784cd5
 
 general:
+  useRemoteRunner: true
+  maxParallelTasks: 1
   host: https://semaphore.apps.fondevilla.io
 
 # Never let the server execute tasks itself: only registered runners may.
@@ -34,18 +36,14 @@ database:
   host: semaphore-db-rw
   port: 5432
   name: semaphore
+  options:
+    sslmode: require
   # CNPG-generated app Secret; keys username/password match chart defaults.
   existingSecret: semaphore-db-app
 
 admin:
   create: true
-  # Secret from 1Password (username/password only). The chart's admin init
-  # container also reads fullname/email keys; both are mapped to the username
-  # key so the agreed two-field contract holds. Side effect: the admin user's
-  # display name and email equal the login until changed in the UI.
   existingSecret: semaphore-admin
-  fullnameKey: username
-  emailKey: username
 
 runner:
   # Server-side half of runner registration; the runner Deployment reads the

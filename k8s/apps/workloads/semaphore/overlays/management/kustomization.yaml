@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: semaphore
 resources:
   - ../../base
+  - runner-network.yaml
 helmCharts:
   - name: semaphore
     repo: https://semaphoreui.github.io/charts
@@ -21,3 +22,4 @@ patches:
       kind: Pod
       metadata:
         name: semaphore-test-connection
+  - path: server-patch.yaml

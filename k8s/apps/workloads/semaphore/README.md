@@ -1,192 +1,50 @@
-# Semaphore UI (Ansible automation platform)
+# Semaphore UI
 
-Semaphore UI CE on the management cluster, paired with a single global remote
-runner that executes Ansible tasks in its own pod. The server never executes
-tasks locally: `SEMAPHORE_DEFAULT_GLOBAL_RUNNERS_MODE=require` makes task
-dispatch fail instead of falling back to server-local execution when the
-runner is unavailable.
+The management cluster runs Semaphore UI Community Edition with a single global Ansible runner. The server and runner use the pinned 2.20.23 community images. The runner includes Ansible 13.5.0 and the `community.docker` collection. [Upstream runner image](https://github.com/semaphoreui/semaphore/blob/v2.20.23/deployment/docker/runner/Dockerfile)
 
-Design baseline: Semaphore v2.20.23 (released 2026-11-10), official Helm chart
-`semaphore` 16.2.2 from `https://semaphoreui.github.io/charts`.
+| Component | Address or resource |
+| --- | --- |
+| Private UI and API | `https://semaphore.apps.fondevilla.io` |
+| Internal API | `semaphore.semaphore.svc.cluster.local:3000` |
+| Database | CloudNativePG cluster `semaphore-db`, 10 GiB on `truenas-iscsi` |
+| Runner | Deployment `semaphore-runner`, registered as `management-global` |
+| Runner identity | 1 GiB PVC `semaphore-runner-data` |
 
-## Structure
+## Provision the credentials
 
-```text
-semaphore/
-├── base/
-│   ├── namespace.yaml          # namespace semaphore
-│   ├── database.yaml           # CNPG Cluster semaphore-db (sync-wave -1)
-│   ├── external-secrets.yaml   # 1Password-backed Secrets
-│   ├── runner-ssh.yaml         # SSH enforcement + known_hosts ConfigMaps
-│   └── runner-deployment.yaml  # global runner + token PVC
-└── overlays/
-    └── management/
-        ├── kustomization.yaml  # base + helmCharts semaphore 16.2.2
-        └── values.yaml         # pinned server image and configuration
+With a 1Password CLI identity that can create items in the management cluster's `lab` vault, run the following command from the repository root. It validates existing items and preserves their values.
+
+```sh
+python3 k8s/apps/workloads/semaphore/bootstrap-secrets.py --vault Lab
 ```
 
-The management ApplicationSet
-(`k8s/argocd/applicationsets/management/apps-control-plane.yaml`) selects
-`k8s/apps/workloads/semaphore/overlays/management` explicitly; the Argo CD
-Application is named `semaphore`.
+| 1Password item | Fields | Kubernetes Secret |
+| --- | --- | --- |
+| `semaphore-admin` | `username`, `password` | `semaphore-admin` |
+| `semaphore-runner` | `registration-token` | `semaphore-runner-registration` |
+| `semaphore-encryption-keys` | `cookie-hash`, `cookie-encryption`, `accesskey-encryption` | `semaphore-encryption-keys` |
 
-## Components and ports
+External Secrets reads the fields through the `1password` ClusterSecretStore. CloudNativePG generates the separate `semaphore-db-app` database credential. Preserve the access-key encryption material with database backups. Restoring it lets Semaphore decrypt the inventory and webhook credentials already in the database.
 
-| Component | Kind | Name | Exposure |
-|---|---|---|---|
-| Server | Deployment + Service (chart) | `semaphore` | ClusterIP `semaphore.semaphore.svc.cluster.local:3000` (port name `http`) |
-| Server UI/API | Ingress (chart) | `semaphore` | `https://semaphore.apps.fondevilla.io` (cilium class, `semaphore-tls`, external-dns) |
-| Server database | CNPG Cluster | `semaphore-db` | `semaphore-db-rw.semaphore.svc.cluster.local:5432`, `10Gi` on `truenas-iscsi` |
-| Runner | Deployment | `semaphore-runner` | No Service; polls the server API over the cluster network |
-| Runner state | PVC | `semaphore-runner-data` | `1Gi` on `truenas-iscsi`, mounted at `/var/lib/semaphore` |
+## Deploy and check readiness
 
-Server and runner both run the community (CE) images pinned by multi-arch
-digest:
-
-- `semaphoreui/semaphore-community:v2.20.23@sha256:21bd84f80a1f6c3203d44f66a9db9f125fb722e6f43c2e9e7f77be60db784cd5`
-- `semaphoreui/runner-community:v2.20.23@sha256:33162443f2b31e54a187490b9c1e1f65b12cd35b3beadb15d7dc9fd82290ccc4`
-
-The images bake in the `ansible` 13.5.0 Python bundle (ansible-core plus
-bundled collections, including `community.docker` and `community.general`)
-in a venv that is first on `PATH`, so Ansible is available reproducibly
-without any build step or runtime pip installs. The docker/kubernetes task
-executors are proprietary-build features; the community runner uses its
-`local` executor, so pod isolation is the task execution boundary.
-
-## Runner registration flow
-
-1. The operator generates a registration token and stores it in 1Password
-   (item `semaphore-runner`, field `registration-token`).
-2. External Secrets materializes it as Secret `semaphore-runner-registration`
-   (key `token`).
-3. The server receives it as `SEMAPHORE_RUNNER_REGISTRATION_TOKEN` (chart
-   value `runner.existingSecret`).
-4. The runner Deployment presents the same token to
-   `http://semaphore.semaphore.svc.cluster.local:3000/api/internal/runners`
-   and auto-registers as global runner `management-global`. The issued runner
-   token is persisted to `/var/lib/semaphore/runner_token.txt` on the PVC, so
-   restarts reuse the registration.
-
-## Secret contracts
-
-All Secrets live in namespace `semaphore` and are materialized by External
-Secrets Operator through the cluster-scoped `1password` ClusterSecretStore,
-which reads the `lab` vault. Create the 1Password items in that vault before
-the first sync; missing items leave the ExternalSecrets unsatisfied and the
-dependent pods in `CreateContainerConfigError` until the items exist.
-External Secrets matches `property` against the 1Password field **label**; if
-an item uses different labels, change the `property` values in
-`base/external-secrets.yaml`.
-
-| 1Password item | Fields | Kubernetes Secret (keys) | Consumer |
-|---|---|---|---|
-| `semaphore-admin` | `username` (text), `password` (concealed) | `semaphore-admin` (`username`, `password`) | Chart admin init container creates the admin login on first start |
-| `semaphore-runner` | `registration-token` (concealed), `ssh-private-key` (concealed) | `semaphore-runner-registration` (`token`); `semaphore-runner-ssh` (`id_ed25519`) | Server + runner registration; runner SSH identity |
-| `semaphore-encryption-keys` | `cookie-hash`, `cookie-encryption`, `accesskey-encryption` (concealed) | `semaphore-encryption-keys` (same keys) | Server session/access-key encryption |
-| (generated by CNPG) | — | `semaphore-db-app` (`username`, `password`, ...) | Server database credentials |
-
-The encryption keys must be generated once and never rotated in place;
-rotating `accesskey-encryption` invalidates stored API access keys. Generate
-each with `openssl rand -hex 32` and store the values only in 1Password
-through a protected operator session; never in shell history, CI logs, or Git.
-Create the items with the field labels above (standard Login fields for
-`semaphore-admin`, custom fields for the other two items), following the
-template-based `op item create --template` procedure used for
-`litellm-metrics` in the LiteLLM README. The runner SSH key is a dedicated
-ed25519 keypair (`ssh-keygen -t ed25519`); its public half goes to the
-target hosts' `authorized_keys`, its private half only into 1Password.
-
-Interface note: the chart's admin bootstrap also reads `fullname` and `email`
-keys. The overlay maps both to the `username` key
-(`admin.fullnameKey`/`admin.emailKey`), so the agreed two-field
-`semaphore-admin` contract holds. Side effect: the admin user's display name
-and email equal the login until edited in the UI.
-
-## Runner SSH contract (for playbooks and inventories)
-
-The runner enforces SSH host key verification for every task:
-
-- `/etc/ssh/ssh_config.d/semaphore.conf` is shadowed by ConfigMap
-  `semaphore-runner-ssh-config`: `StrictHostKeyChecking yes`,
-  `UserKnownHostsFile /etc/semaphore-runner/known-hosts/known_hosts`.
-- `ANSIBLE_HOST_KEY_CHECKING=True` overrides the image's
-  `/etc/ansible/ansible.cfg` (`host_key_checking = False`; env beats ini).
-- The dedicated private key is staged by an init container to
-  `/home/semaphore/.ssh/id_ed25519` (owner uid 1001, mode 0400, because the
-  SSH client refuses keys that are not owner-private).
-
-Playbooks and inventories run through Semaphore must therefore use:
-
-```yaml
-ansible_ssh_private_key_file: /home/semaphore/.ssh/id_ed25519
-```
-
-and must not relax host key checking. Targets must appear in the
-`semaphore-runner-known-hosts` ConfigMap (in Git, public data) before tasks
-can reach them; connections fail closed otherwise.
-
-## GX10 pilot prerequisites
-
-The pilot target is `gx10` from `ansible/host_vars/gx10.yml`:
-`10.1.1.230:22`, user `victor`.
-
-1. Create a dedicated runner keypair; append the public key to
-   `~victor/.ssh/authorized_keys` on GX10; store the private key in 1Password
-   item `semaphore-runner` (field `ssh-private-key`).
-2. Capture GX10's host key and verify the fingerprint out-of-band (console,
-   iLO, or another trusted channel):
-
-   ```sh
-   ssh-keyscan -p 22 10.1.1.230
-   ```
-
-3. Commit the verified lines to `base/runner-ssh.yaml`
-   (`semaphore-runner-known-hosts`), bracketed-port form:
-
-   ```text
-   [10.1.1.230]:22 ssh-ed25519 AAAA...
-   ```
-
-Until step 3 lands, SSH from the runner to GX10 fails closed by design.
-
-## Deploy
-
-Prerequisites: CloudNativePG operator, External Secrets Operator with the
-`1password` ClusterSecretStore, cert-manager, external-dns, and the 1Password
-items above.
-
-From the repository root:
+The management ApplicationSet discovers `overlays/management` on `main` and creates `in-cluster-semaphore`. These commands render the Helm chart and inspect the deployed resources.
 
 ```sh
 kustomize build --enable-helm k8s/apps/workloads/semaphore/overlays/management
-kubectl --context homelab apply --dry-run=server -k k8s/apps/workloads/semaphore/overlays/management
+kubectl --context homelab -n semaphore get externalsecrets,clusters.postgresql.cnpg.io,deployments
 ```
 
-Argo CD syncs the overlay after it reaches `main` (ApplicationSet selector
-updated in the same change). First-start order: CNPG provisions
-`semaphore-db` and creates `semaphore-db-app`; the server init container
-creates the admin user (the CLI migrates the schema); the server starts; the
-runner registers once the registration Secret exists.
+The runner registers with the service and persists its issued token across pod restarts. A new registration must be active **and marked default** to receive ordinary untagged templates. The 2.20.23 API exposes both fields on the global runner. Run the native CLI with an authenticated admin context to update the record.
 
-## Verification checklist
+```sh
+printf '%s\n' '{"active":true,"is_default":true,"max_parallel_tasks":1}' |
+  semaphore client runner update management-global --from-file /dev/stdin
+semaphore client runner get management-global --fields id,name,active,is_default,registered,touched -o json
+```
 
-- `kubectl -n semaphore get pods` — `semaphore-*` server pod Running,
-  `semaphore-runner-*` pod Running (init container completed).
-- Server UI at `https://semaphore.apps.fondevilla.io` logs in with the
-  `semaphore-admin` credentials.
-- Runner appears in the UI (Project/Server Settings → Runners) as
-  `management-global`, online.
-- With the runner stopped, a queued task must fail rather than execute on the
-  server (`require` mode).
-- Runner pod: `ansible --version` shows the bundled ansible-core;
-  `ansible-galaxy collection list` includes `community.docker`.
-- SSH from a task to a host missing from known_hosts fails with a host key
-  verification error.
+Confirm the runner has checked in before starting the pilot. With `SEMAPHORE_DEFAULT_GLOBAL_RUNNERS_MODE=require`, a launch fails when there is no eligible registered runner. A matching runner that is busy or temporarily offline can leave a task waiting. [Semaphore dispatch logic](https://github.com/semaphoreui/semaphore/blob/v2.20.23/services/tasks/RemoteJob.go)
 
-## References
+## GX10 access
 
-- Chart source: https://github.com/semaphoreui/charts (`stable/semaphore`)
-- Runner/executor docs: https://github.com/semaphoreui/semaphore-docs
-  (`docs/admin-guide/runners.md`, `docs/admin-guide/executors/`)
-- Upstream images: Docker Hub `semaphoreui/semaphore-community`,
-  `semaphoreui/runner-community`
+The pilot uses the existing inventory SSH identity and the verified ED25519 host key for `10.1.1.230:22`. Semaphore supplies the SSH credential attached to the task's inventory. The runner explicitly enables Ansible and OpenSSH host-key checking. The management Cilium policy permits SSH to GX10, HTTPS to the GitHub playbook repository, DNS, and the Semaphore service. To add a target, add its verified public host key and the corresponding runner egress rule. [GX10 inventory](../../../../ansible/host_vars/gx10.yml)

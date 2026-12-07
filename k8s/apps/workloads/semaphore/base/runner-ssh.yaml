@@ -20,19 +20,10 @@ data:
       UserKnownHostsFile /etc/semaphore-runner/known-hosts/known_hosts
       GlobalKnownHostsFile /dev/null
 ---
-# Known host keys for every target a Semaphore runner task may connect to.
-# Entries use the bracketed non-standard-port form, e.g.:
-#   [10.1.1.230]:22 ssh-ed25519 AAAA...
-#
-# The GX10 pilot target (ansible/host_vars/gx10.yml -> 10.1.1.230:22) must be
-# added here after its host key is verified out-of-band. Until then, SSH to
-# any target fails closed, which is the intended default. See ../README.md
-# "GX10 pilot prerequisites".
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: semaphore-runner-known-hosts
 data:
   known_hosts: |
-    # Managed in Git. Add verified host keys only; never add keys that have
-    # not been confirmed out-of-band (console, iLO, or a trusted operator).
+    10.1.1.230 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIspW2Mazv7GP3pufcMG7ZDq+IWtMriAfn0aSGutQjKo

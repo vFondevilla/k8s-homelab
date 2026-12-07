@@ -41,25 +41,10 @@ spec:
         app.kubernetes.io/name: semaphore-runner
         app.kubernetes.io/component: runner
     spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       securityContext:
         fsGroup: 1001
-      initContainers:
-        # The SSH client refuses private keys that are not owner-private
-        # (0400/0600, owned by the connecting user). Secret volumes are
-        # root-owned, so stage the key into a uid-1001-owned file.
-        - name: stage-ssh-key
-          image: semaphoreui/runner-community:v2.20.23@sha256:33162443f2b31e54a187490b9c1e1f65b12cd35b3beadb15d7dc9fd82290ccc4
-          command:
-            - /bin/sh
-            - -c
-          args:
-            - install -m 400 /etc/semaphore-runner/ssh-src/id_ed25519 /home/semaphore/.ssh/id_ed25519
-          volumeMounts:
-            - name: ssh-src
-              mountPath: /etc/semaphore-runner/ssh-src
-              readOnly: true
-            - name: ssh-home
-              mountPath: /home/semaphore/.ssh
       containers:
         - name: runner
           image: semaphoreui/runner-community:v2.20.23@sha256:33162443f2b31e54a187490b9c1e1f65b12cd35b3beadb15d7dc9fd82290ccc4
@@ -67,6 +52,8 @@ spec:
             # Internal service URL; the runner only calls the server API.
             - name: SEMAPHORE_WEB_ROOT
               value: http://semaphore.semaphore.svc.cluster.local:3000
+            - name: SEMAPHORE_RUNNER_ENABLED
+              value: "true"
             - name: SEMAPHORE_RUNNER_NAME
               value: management-global
             - name: SEMAPHORE_RUNNER_REGISTRATION_TOKEN
@@ -83,12 +70,10 @@ spec:
             - name: ANSIBLE_HOST_KEY_CHECKING
               value: "True"
             - name: SEMAPHORE_RUNNER_MAX_PARALLEL_TASKS
-              value: "2"
+              value: "1"
           volumeMounts:
             - name: data
               mountPath: /var/lib/semaphore
-            - name: ssh-home
-              mountPath: /home/semaphore/.ssh
             - name: known-hosts
               mountPath: /etc/semaphore-runner/known-hosts
               readOnly: true
@@ -107,12 +92,6 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: semaphore-runner-data
-        - name: ssh-src
-          secret:
-            secretName: semaphore-runner-ssh
-            defaultMode: 0440
-        - name: ssh-home
-          emptyDir: {}
         - name: known-hosts
           configMap:
             name: semaphore-runner-known-hosts
