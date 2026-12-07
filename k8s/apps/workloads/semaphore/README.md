@@ -77,3 +77,9 @@ The runner registers with the service and persists its issued token across pod r
 ## GX10 access
 
 The pilot uses the existing inventory SSH identity and the verified ED25519 host key for `10.1.1.230:22`. Semaphore supplies the SSH credential attached to the task's inventory. The runner explicitly enables Ansible and OpenSSH host-key checking. The management Cilium policy permits SSH to GX10, HTTPS to the GitHub playbook repository, DNS, and the Semaphore service. To add a target, add its verified public host key and the corresponding runner egress rule. [GX10 inventory](../../../../ansible/host_vars/gx10.yml)
+
+## llm01 access
+
+The runner also permits SSH to `10.1.0.162:22` and pins the ED25519 host key for
+`llm01.fondevilla.io`. llm01 downloads the Gufo image and model over its own
+network connection. [llm01 project setup](../../../../ansible/semaphore/README.md#run-llm01-from-semaphore)

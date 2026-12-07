@@ -27,3 +27,4 @@ metadata:
 data:
   known_hosts: |
     10.1.1.230 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIspW2Mazv7GP3pufcMG7ZDq+IWtMriAfn0aSGutQjKo
+    llm01.fondevilla.io ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDz3EMeJm2XgOGmkWCl3JgzKZpIlc7HsERqxlqFL3wBZ

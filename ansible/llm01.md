@@ -61,6 +61,9 @@ captured files.
 
 ## Run
 
+The management runner can preview or apply this playbook with the
+`llm01-check` and `llm01-apply` templates. [Semaphore setup](semaphore/README.md#run-llm01-from-semaphore)
+
 The shared playbook configures passwordless access to `victor`'s existing
 sudo permissions and installs both hosts' collectors. A rebuilt host can use
 the one-time bootstrap. [First-time sudo setup](llm-hosts.md#first-time-sudo-setup)

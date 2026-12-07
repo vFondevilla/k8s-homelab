@@ -239,7 +239,7 @@ class ProvisionUnitTests(unittest.TestCase):
         api = FakeApi({("GET", "/project/7/templates"): [],
                        ("POST", "/project/7/templates"): {"id": 11, "name": "gx10-check"}})
         provisioner = provision.Provisioner(CATALOG, api, {}, plan=False)
-        provisioner.ensure_template(7, {"id": 5}, {"id": 6})
+        provisioner.ensure_template(7, {"id": 5}, {"id": 6}, CATALOG["template"])
         body = api.posts_to("/project/7/templates")[0][2]
         self.assertEqual(body["name"], "gx10-check")
         self.assertEqual(body["playbook"], "ansible/gx10.yml")
@@ -257,10 +257,46 @@ class ProvisionUnitTests(unittest.TestCase):
         api = FakeApi({("GET", "/project/7/templates"): [existing],
                        ("PUT", "/project/7/templates/11"): existing})
         provisioner = provision.Provisioner(CATALOG, api, {}, plan=False)
-        provisioner.ensure_template(7, {"id": 5}, {"id": 6})
+        provisioner.ensure_template(7, {"id": 5}, {"id": 6}, CATALOG["template"])
         puts = api.puts_to("/project/7/templates/11")
         self.assertEqual(len(puts), 1)
         self.assertEqual(json.loads(puts[0][2]["arguments"]), ["--check"])
+
+    def test_llm01_catalog_provisions_manual_tasks_in_a_separate_project(self):
+        catalog_path = ROOT / "ansible/semaphore/catalog-llm01.yml"
+        api = FakeApi({
+            ("GET", "/runners"): [{"name": "management-global", "registered": True,
+                                   "active": True, "is_default": True, "max_parallel_tasks": 1}],
+            ("GET", "/projects"): [],
+            ("POST", "/projects"): {"id": 7, "name": "homelab-llm01"},
+            ("GET", "/project/7/keys"): [{"id": 1, "name": "github-public-anonymous", "type": "none"},
+                                         {"id": 2, "name": "llm01-ssh", "type": "ssh"}],
+            ("GET", "/project/7/repositories"): [],
+            ("POST", "/project/7/repositories"): {"id": 3},
+            ("GET", "/project/7/inventory"): [],
+            ("POST", "/project/7/inventory"): {"id": 4},
+            ("GET", "/project/7/templates"): [],
+            ("POST", "/project/7/templates"): {"id": 5},
+        })
+        with unittest.mock.patch.dict(os.environ, {"SEMAPHORE_URL": "https://semaphore.example"}), \
+                unittest.mock.patch.object(provision, "resolve_secrets", return_value={}), \
+                unittest.mock.patch.object(provision, "build_admin_api", return_value=api):
+            opts = Opts(catalog=str(catalog_path), plan=False, no_op_write=False)
+            self.assertEqual(provision.run(opts), 0)
+
+        self.assertEqual(api.posts_to("/projects")[0][2]["name"], "homelab-llm01")
+        self.assertEqual(api.posts_to("/project/7/inventory")[0][2]["ssh_key_id"], 2)
+        check, apply = [body for _, _, body in api.posts_to("/project/7/templates")]
+        self.assertEqual((check["name"], apply["name"]), ("llm01-check", "llm01-apply"))
+        self.assertEqual(json.loads(check["arguments"]), ["--check", "--diff"])
+        self.assertEqual(json.loads(apply["arguments"]), [])
+        for template in (check, apply):
+            self.assertEqual(template["git_branch"], "main")
+            self.assertEqual(template["playbook"], "ansible/llm01.yml")
+            self.assertEqual(template["task_params"]["limit"], ["llm01"])
+            self.assertFalse(template["task_params"]["allow_override_limit"])
+            self.assertFalse(template["allow_override_args_in_task"])
+            self.assertFalse(template["allow_override_branch_in_task"])
 
     def test_ensure_integration_payload_and_secret_type(self):
         keys = [{"id": 9, "name": "webhook-hmac", "type": "string"}]
@@ -310,7 +346,7 @@ class ProvisionUnitTests(unittest.TestCase):
             planner.ensure_key(None, key)
         repo = planner.ensure_repository(None)
         inv = planner.ensure_inventory(None)
-        tmpl = planner.ensure_template(None, repo, inv)
+        tmpl = planner.ensure_template(None, repo, inv, CATALOG["template"])
         planner.ensure_integration(None, tmpl)
         planner.ensure_schedule(None, tmpl)
         self.assertFalse(api.calls)
