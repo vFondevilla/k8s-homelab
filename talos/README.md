@@ -1,24 +1,42 @@
-# Talos Configs
+# Talos configuration
 
-## Secret management pattern
+[`homelab/`](homelab/README.md) contains the active cluster configuration.
+The Talos API uses `cp2.fondevilla.io` (`10.1.0.11`), and the Kubernetes API
+uses `https://kube.fondevilla.io:6443`. The cluster runs Talos `v1.13.6`.
 
-Secrets are extracted into a `secrets.yaml` bundle (via `talosctl gen secrets --from-controlplane-config`) and SOPS-encrypted. The full `controlplane.yaml`, `worker.yaml`, and `talosconfig` are gitignored — generated on demand.
+The former `workload-cluster/` configuration used a different cluster identity,
+Talos `v1.11.0`, and `https://k8s.fondevilla.io:6443`. The current cluster uses
+node07, node08, and node09 as workers. The obsolete configuration and its
+generation tasks were removed after live cluster checks on 2026-12-07.
 
-Each cluster dir has:
-```
-<cluster>/
-  secrets.yaml               # SOPS encrypted, commit this
+## Configuration layout
+
+```text
+homelab/
+  secrets.yaml                  # SOPS-encrypted cluster secrets
   patches/
-    controlplane.yaml        # non-secret machine/cluster config overrides, commit this
-    network-extensions.yaml  # extra docs (LinkConfig, VLANConfig, etc.) to append, commit this
-  controlplane.yaml          # gitignored, generated
-  worker.yaml                # gitignored, generated
-  talosconfig                # gitignored, generated
+    common.yaml                 # Shared machine and cluster configuration
+    controlplane.yaml           # Control-plane configuration
+    worker.yaml                 # Worker configuration
+    tailscale.secrets.yaml      # SOPS-encrypted Tailscale configuration
+    nodes/
+      controlplane/*.yaml       # Configuration for each control-plane node
+      worker/*.yaml              # Configuration for each worker node
+  generated/                    # Gitignored files with embedded secrets
+    base/                       # Role configurations and talosconfig
+    nodes/                      # Final machine configurations
 ```
 
-To regenerate configs after cloning or changing a patch:
-```bash
-task gen-<cluster-name>
+## Generate configuration
+
+From the repository root, run:
+
+```sh
+mise exec -- task --dir talos gen-homelab
 ```
 
-The Taskfile task uses `sops exec-file secrets.yaml 'talosctl gen config ... --with-secrets {} ...'` — no manual decrypt/encrypt needed.
+The task decrypts secrets through `sops exec-file` and applies the shared, role,
+Tailscale, and node patches. `homelab/.gitignore` excludes the generated files.
+Commit the encrypted secrets and patches.
+
+See the [homelab guide](homelab/README.md) for node setup and administration.

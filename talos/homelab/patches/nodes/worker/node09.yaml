@@ -1,0 +1,32 @@
+apiVersion: v1alpha1
+kind: HostnameConfig
+hostname: node09.fondevilla.io
+auto: off
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: enp2s0f0np0
+mtu: 9000
+up: true
+addresses:
+    - address: 10.254.0.19/24
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: enp90s0
+mtu: 9000
+up: true
+addresses:
+    - address: 10.1.0.19/24
+routes:
+    - gateway: 10.1.0.1
+---
+machine:
+  kubelet:
+    extraConfig:
+      maxPods: 150
+  certSANs:
+    - node09.fondevilla.io
+    - 10.1.0.19
+  install:
+    disk: /dev/disk/by-id/nvme-nvme.10ec-503332305a4342423235303632343031333039-50617472696f74204d2e322050333230203132384742-00000001
