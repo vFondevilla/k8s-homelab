@@ -56,7 +56,11 @@ def main():
     other["spec"]["initContainers"][0]["command"] = ["true"]
     check(other, "Modified init command")
     other = copy.deepcopy(pod)
-    other["spec"]["containers"][0]["securityContext"]["privileged"] = True
+    agent = next(c for c in other["spec"]["containers"] if c["name"] == "alloy")
+    # API schema rejects privileged=true while allowPrivilegeEscalation is false,
+    # which would never reach the collector policy.
+    agent["securityContext"]["allowPrivilegeEscalation"] = True
+    agent["securityContext"]["privileged"] = True
     check(other, "Privileged container")
 
 
