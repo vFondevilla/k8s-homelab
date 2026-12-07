@@ -1,7 +1,7 @@
 # Migration, canary, cutover, rollback
 
-All steps are gated on the live checks in `README.md`. Nothing in this file is
-executed by this draft.
+The management ApplicationSet selects the Phase 1 Events collector. Follow the
+live checks below before advancing the pod-log canary and cutover.
 
 ## Ownership matrix after cutover
 

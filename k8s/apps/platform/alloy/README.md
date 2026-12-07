@@ -1,15 +1,15 @@
-# Staged VFO-69: management-cluster log collection in Alloy
+# Management-cluster log collection in Alloy
 
-Source-only staged composition for [VFO-69](https://linear.app/vfondevilla/issue/VFO-69/observability-consolidate-management-cluster-logs-in-alloy-and-retire).
-Nothing here is registered with Argo, deployed, or activated. The active
-`alloy` (chart 0.12.0) and `promtail` collectors are untouched by this
-directory; they are only replaced by the reviewed cutover in `cutover/`.
+The management ApplicationSet selects the singleton Events collector through
+`k8s/apps/platform/alloy-events/overlays/management`. Its network policies
+select only the `alloy-events` release. Pod-log migration is tracked in
+[VFO-69](https://linear.app/vfondevilla/issue/VFO-69/observability-consolidate-management-cluster-logs-in-alloy-and-retire).
 
-Configured state (this repository) selects **both** Promtail and Alloy, and
-the active Alloy discovery is not node-scoped, so container streams currently
-have two configured owners. Whether both actually run right now is a live
-question: this environment has no cluster access, so **observed live state is
-unverified** and confirming it is the first cutover gate (see Gates).
+The management overlay still selects the original Alloy 0.12.0 pod-log
+collector; the ApplicationSet also selects Promtail. On December 7, 2026,
+Alloy had three ready pods, Promtail had zero of five ready, and node08 was
+unreachable. Use the current DaemonSet status and numbered source lines when
+establishing the parity baseline.
 
 ## Components
 
@@ -150,7 +150,7 @@ testing, not docs): relabel `replacement` requires `${n}` capture notation;
 `stage.output { source = "content" }` would clobber CRI-merged partial lines
 and is therefore not used.
 
-## Gates before activation (all open)
+## Collector activation checks
 
 1. Verify live state read-only: which collectors actually run today
    (`kubectl -n promtail get ds`, `kubectl -n alloy get ds,deploy`), current
