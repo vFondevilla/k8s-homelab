@@ -60,7 +60,7 @@
       "id": 1,
       "type": "stat",
       "title": "Hosts up",
-      "description": "Selected external-node-exporter targets currently reporting up. A gap here means the scrape or the host agent is down, not that the host is idle.",
+      "description": "Percentage of selected hosts that Prometheus can scrape.",
       "gridPos": {
         "x": 0,
         "y": 0,
@@ -73,7 +73,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "percentunit",
           "decimals": 0,
           "noValue": "No data",
           "thresholds": {
@@ -85,11 +85,11 @@
               },
               {
                 "color": "yellow",
-                "value": 1
+                "value": 0.5
               },
               {
                 "color": "green",
-                "value": 2
+                "value": 1
               }
             ]
           }
@@ -111,7 +111,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(up{job=\"external-node-exporter\",host=~\"$host\"} == 1)",
+          "expr": "avg(up{job=\"external-node-exporter\",host=~\"$host\"})",
           "instant": true,
           "range": false
         }
