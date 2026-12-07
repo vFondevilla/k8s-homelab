@@ -61,7 +61,7 @@ collect logs; this composition does not duplicate it.
 - No privileged containers, no host network, no broad host mounts: host
   mounts are `/var/log/pods` (read-only) and the release-specific
   `/var/lib/alloy/data/<release>` (read-write positions), mounted at the
-  common container path `/var/lib/alloy/data` without a nested suffix. RBAC is read-only discovery (`pods`, `namespaces`,
+  common container path `/tmp/alloy-state` without a nested suffix. RBAC is read-only discovery (`pods`, `namespaces`,
   `nodes`) for the DaemonSet and `events` only for the singleton.
 
 ## Resource budgets (initial proposal, live-tune gate)

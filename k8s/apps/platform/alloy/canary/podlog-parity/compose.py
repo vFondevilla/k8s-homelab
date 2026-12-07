@@ -70,7 +70,7 @@ def main() -> int:
     for entry in values["alloy"]["extraEnv"]:
         if entry.get("name") == "ALLOY_COLLECTOR_ID":
             entry["value"] = "alloy-logs-canary"
-    values["alloy"]["storagePath"] = "/var/lib/alloy/data"
+    values["alloy"]["storagePath"] = "/tmp/alloy-state"
     for volume in values["controller"]["volumes"]["extra"]:
         if volume.get("name") == "alloy-data":
             volume["hostPath"]["path"] = "/var/lib/alloy/data/alloy-logs-canary"
