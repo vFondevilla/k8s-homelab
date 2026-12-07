@@ -1,0 +1,2 @@
+semaphore-mcp==1.0.6
+PyYAML>=6,<7

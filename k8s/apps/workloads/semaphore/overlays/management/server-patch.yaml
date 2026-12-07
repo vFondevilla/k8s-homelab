@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: semaphore
+  namespace: semaphore
+spec:
+  template:
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      initContainers:
+        - name: admin
+          command:
+            - sh
+            - -ec
+            - |
+              config=/etc/semaphore/config.json
+              if ! semaphore user get --config="$config" --login "$SEMAPHORE_ADMIN_USERNAME" >/dev/null; then
+                semaphore user add --config="$config" --admin \
+                  --name "$SEMAPHORE_ADMIN_FULLNAME" --login "$SEMAPHORE_ADMIN_USERNAME" \
+                  --email "$SEMAPHORE_ADMIN_EMAIL" --password "$SEMAPHORE_ADMIN_PASSWORD"
+              fi

@@ -1,0 +1,111 @@
+# Semaphore UI CE server, management cluster.
+#
+# Upstream references (verified 2026-12-07):
+# - Chart: https://github.com/semaphoreui/charts stable/semaphore 16.2.2
+#   (appVersion 2.18.3; image tag is pinned below independently).
+# - Images: Docker Hub semaphoreui/semaphore-community and
+#   semaphoreui/runner-community. The community build is the CE one; the
+#   docker/k8s task executors are proprietary, so task isolation comes from
+#   the runner pod itself (local executor inside the runner container).
+# - Runner architecture: `semaphore runner start --auto-register`; the server
+#   accepts registration with SEMAPHORE_RUNNER_REGISTRATION_TOKEN and the
+#   runner polls SEMAPHORE_WEB_ROOT + /api/internal/runners.
+
+image:
+  repository: semaphoreui/semaphore-community
+  # Pinned CE release (ansible 13.5.0 bundle baked in: ansible-core plus
+  # bundled collections including community.docker). Digest is the multi-arch
+  # index digest from Docker Hub.
+  tag: v2.20.23@sha256:21bd84f80a1f6c3203d44f66a9db9f125fb722e6f43c2e9e7f77be60db784cd5
+
+general:
+  useRemoteRunner: true
+  maxParallelTasks: 1
+  host: https://semaphore.apps.fondevilla.io
+
+# Never let the server execute tasks itself: only registered runners may.
+# The chart (16.2.2) predates runners.default_global_runners_mode, so the
+# newer setting is injected here. The server dispatches only to runners.
+extraEnvVariables:
+  SEMAPHORE_DEFAULT_GLOBAL_RUNNERS_MODE: require
+  SEMAPHORE_SCHEDULE_TIMEZONE: UTC
+
+database:
+  type: postgres
+  # CNPG read-write service of the semaphore-db Cluster in base.
+  host: semaphore-db-rw
+  port: 5432
+  name: semaphore
+  options:
+    sslmode: require
+  # CNPG-generated app Secret; keys username/password match chart defaults.
+  existingSecret: semaphore-db-app
+
+admin:
+  create: true
+  existingSecret: semaphore-admin
+
+runner:
+  # Server-side half of runner registration; the runner Deployment reads the
+  # same Secret. Never let the chart generate this token itself.
+  existingSecret: semaphore-runner-registration
+  tokenKey: token
+
+secrets:
+  # Stable cookie/access-key encryption material from 1Password. Chart
+  # generation would rotate these under Argo selfHeal and invalidate stored
+  # access keys.
+  existingSecret: semaphore-encryption-keys
+  cookieHashKey: cookie-hash
+  cookieEncryptionKey: cookie-encryption
+  accesskeyEncryptionKey: accesskey-encryption
+
+# Task checkouts and temp files are re-cloned per task; state lives in
+# Postgres. Avoids a second RWO volume on the server.
+persistence:
+  enabled: false
+
+service:
+  type: ClusterIP
+  port: 3000
+  internalPort: 3000
+
+ingress:
+  enabled: true
+  className: cilium
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    external-dns.alpha.kubernetes.io/hostname: semaphore.apps.fondevilla.io
+  hosts:
+    - host: semaphore.apps.fondevilla.io
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: semaphore-tls
+      hosts:
+        - semaphore.apps.fondevilla.io
+
+updateStrategy:
+  type: Recreate
+
+# Chart 16.x renders securityContext on the pod and podSecurityContext on
+# each container, including the admin bootstrap.
+securityContext:
+  fsGroup: 1001
+  runAsNonRoot: true
+  runAsUser: 1001
+  seccompProfile:
+    type: RuntimeDefault
+
+podSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
