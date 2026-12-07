@@ -3,6 +3,7 @@
   hosts: llm_servers
   become: true
   gather_facts: true
+  tags: [host_baseline]
   tasks:
     - name: Require the observed operating system and existing account
       ansible.builtin.assert:
@@ -82,6 +83,7 @@
   hosts: llm_servers
   become: false
   gather_facts: false
+  tags: [inference]
   environment:
     XDG_RUNTIME_DIR: /run/user/1000
   tasks:

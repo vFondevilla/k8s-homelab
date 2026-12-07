@@ -31,6 +31,16 @@ tasks:
     cmds:
       - ansible-playbook -i inventory.yml llm-host-metrics.yml --check --diff {{.CLI_ARGS}}
 
+  llm-hosts:
+    desc: Reconcile both inference hosts, the Fedora baseline and host metrics
+    cmds:
+      - ansible-playbook -i inventory.yml llm-hosts.yml {{.CLI_ARGS}}
+
+  llm-hosts:check:
+    desc: Preview combined llm01 and gx10 changes
+    cmds:
+      - ansible-playbook -i inventory.yml llm-hosts.yml --check --diff {{.CLI_ARGS}}
+
   strix-halo:
     desc: Configure a Fedora 43 Strix Halo workstation (no automatic reboot)
     cmds:

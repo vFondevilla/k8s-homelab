@@ -1,0 +1,15 @@
+---
+# llm01.yml tags the privileged Fedora play as host_baseline and Halogen as
+# inference. Use --check --tags inference,host_metrics to preview both hosts'
+# workloads and collectors when user lingering is already enabled.
+
+- name: Reconcile the llm01 baseline and Halogen workload
+  ansible.builtin.import_playbook: llm01.yml
+
+- name: Reconcile the selected GX10 inference service
+  ansible.builtin.import_playbook: gx10.yml
+  tags: [inference]
+
+- name: Deploy the unprivileged host metrics collectors
+  ansible.builtin.import_playbook: llm-host-metrics.yml
+  tags: [host_metrics]
