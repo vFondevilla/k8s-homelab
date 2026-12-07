@@ -9,18 +9,27 @@ set -euo pipefail
 
 textfile_dir="${NODE_EXPORTER_TEXTFILE_DIR:-${HOME}/.local/share/node-exporter/textfile}"
 sample_file="${textfile_dir}/node_nvidia_gpu.prom"
-temp_file="${sample_file}.tmp"
+temp_file=''
 query_fields="index,utilization.gpu,temperature.gpu,power.draw,clocks.current.sm"
 collection_timeout=10
 
-trap 'rm -f "${temp_file}"' EXIT
+cleanup() {
+  local status=$?
+  if [[ -n "${temp_file}" ]]; then
+    rm -f -- "${temp_file}"
+  fi
+  if (( status != 0 )); then
+    rm -f -- "${sample_file}"
+  fi
+}
+trap cleanup EXIT
 
 mkdir -p "${textfile_dir}"
+export LC_ALL=C
 
-if ! collection="$(timeout "${collection_timeout}" nvidia-smi \
-  --query-gpu="${query_fields}" --format=csv,noheader,nounits 2>/dev/null)"; then
-  rm -f "${sample_file}"
-  printf 'nvidia-smi collection failed; removed stale NVIDIA GPU sample\n' >&2
+if ! collection="$(timeout --kill-after=2s "${collection_timeout}" nvidia-smi \
+  --query-gpu="${query_fields}" --format=csv,noheader,nounits)"; then
+  printf 'nvidia-smi collection failed\n' >&2
   exit 1
 fi
 
@@ -48,7 +57,7 @@ while IFS= read -r row; do
   power_watts="$(trim "${power_watts}")"
   sm_clock_megahertz="$(trim "${sm_clock_megahertz}")"
 
-  [ -n "${gpu_index}" ] || continue
+  [[ "${gpu_index}" =~ ${integer_pattern} ]] || continue
 
   if [[ "${utilization}" =~ ${integer_pattern} ]]; then
     utilization_lines+=("node_nvidia_gpu_utilization_percent{gpu=\"${gpu_index}\"} ${utilization}")
@@ -60,17 +69,17 @@ while IFS= read -r row; do
     power_lines+=("node_nvidia_gpu_power_watts{gpu=\"${gpu_index}\"} ${power_watts}")
   fi
   if [[ "${sm_clock_megahertz}" =~ ${integer_pattern} ]]; then
-    clock_lines+=("node_nvidia_gpu_sm_clock_hertz{gpu=\"${gpu_index}\"} $((sm_clock_megahertz * 1000000))")
+    clock_lines+=("node_nvidia_gpu_sm_clock_hertz{gpu=\"${gpu_index}\"} $((10#${sm_clock_megahertz} * 1000000))")
   fi
 done <<<"${collection}"
 
 total_samples=$((${#utilization_lines[@]} + ${#temperature_lines[@]} + ${#power_lines[@]} + ${#clock_lines[@]}))
 if [ "${total_samples}" -eq 0 ]; then
-  rm -f "${sample_file}"
-  printf 'nvidia-smi returned no usable GPU values; removed stale NVIDIA GPU sample\n' >&2
-  exit 0
+  printf 'nvidia-smi returned no usable GPU values\n' >&2
+  exit 1
 fi
 
+temp_file="$(mktemp "${sample_file}.XXXXXX")"
 {
   printf '%s\n' \
     '# HELP node_nvidia_gpu_utilization_percent Per-GPU core utilization as a percentage.' \
@@ -98,4 +107,4 @@ fi
   fi
 } >"${temp_file}"
 
-mv -f "${temp_file}" "${sample_file}"
+mv -f -- "${temp_file}" "${sample_file}"

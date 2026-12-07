@@ -2,7 +2,7 @@
 Description=Periodically refresh NVIDIA GPU textfile samples for node_exporter
 
 [Timer]
-OnBootSec=30s
+OnActiveSec=1s
 OnUnitActiveSec=15s
 AccuracySec=1s
 

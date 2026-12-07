@@ -10,9 +10,8 @@ scrapes the hosts through the `external-hosts` ScrapeConfig.
 
 ## Scrape contract
 
-Each host serves `http://<explicit LAN IPv4>:9100/metrics` and binds only to
-that address, so the endpoint is never exposed on other interfaces. There is
-no public exposure and no firewall change; the bind address is the enforcement.
+Each host serves metrics on its LAN IPv4 address. The management Prometheus
+connects directly to port 9100 over the LAN.
 
 | Host | Target | Prometheus labels |
 | --- | --- | --- |
@@ -33,8 +32,8 @@ by IP because cluster DNS still resolves `gx10.fondevilla.io` at the stale
   `sha256sums.txt` asset published with the v1.10.2 release.
 - The `node-exporter.service` user unit rendered from
   `templates/node-exporter-user-service.j2`, enabled and started, with
-  `Restart=always`. A user manager that starts before the network is up simply
-  retries until the bind address exists.
+  `Restart=always` and a five-second retry interval. Ansible restarts the
+  exporter when the unit or installed release changes.
 - Persistent user services: the playbook verifies `/var/lib/systemd/linger/`
   and enables lingering when missing. GX10 already runs with `Linger=yes`, and
   `llm01.yml` enables lingering for llm01, so the elevated task is normally
@@ -54,7 +53,7 @@ by IP because cluster DNS still resolves `gx10.fondevilla.io` at the stale
   system, so no NVIDIA VRAM metric is invented.
 - GX10 NVIDIA sampler: `~/.local/bin/node-exporter-nvidia-textfile`, run by
   the `node-exporter-nvidia-textfile.timer` user timer every 15 s (first run
-  at boot or immediately on enable). Each run queries
+  one second after the timer starts). Each run queries
   `nvidia-smi --query-gpu=index,utilization.gpu,temperature.gpu,power.draw,clocks.current.sm
   --format=csv,noheader,nounits` under a 10 s timeout, omits `[N/A]` or
   non-numeric values, labels each series with `gpu=<index>`, converts the SM
@@ -67,9 +66,8 @@ by IP because cluster DNS still resolves `gx10.fondevilla.io` at the stale
   missing series read as gaps instead of stale or zero-filled values. The
   failed oneshot is visible in `systemctl --user --failed` and the user journal.
 
-The playbook is idempotent and check-mode usable. `daemon_reload` runs before
-enable/start, first-install check runs skip enable/start until the unit files
-exist, and the endpoint verification tasks are skipped in check mode.
+Check mode previews directories and unit files. Apply mode downloads and
+extracts the release, starts the services, and verifies the exported samples.
 
 ## Run
 
@@ -77,20 +75,20 @@ From the repository root, with Ansible Core available and an authenticated
 1Password CLI (including a service account configured outside this repository):
 
 ```bash
-: "${LLM01_SSH_KEY_REF:?Set this to the 1Password reference for the SSH private key field}"
+: "${HOST_METRICS_SSH_KEY_REF:?Set this to the 1Password reference for the SSH private key field}"
 key_dir=$(mktemp -d)
 chmod 700 "$key_dir"
 trap 'rm -rf "$key_dir"' EXIT
-op read "$LLM01_SSH_KEY_REF" > "$key_dir/key" || exit 1
+op read "$HOST_METRICS_SSH_KEY_REF" > "$key_dir/key" || exit 1
 chmod 600 "$key_dir/key"
 ansible-playbook -i ansible/inventory.yml ansible/llm-host-metrics.yml \
   --private-key "$key_dir/key" --check --diff
 ```
 
-Remove `--check --diff` to apply. GX10 uses its own key and inventory entry
-(see `gx10.md`); the playbook needs no `--ask-become-pass` unless lingering is
-missing on a host. Run a single host with `-e`-free limits such as
-`-l llm01` or `-l gx10`. If Task is installed, the equivalents are
+Remove `--check --diff` to apply. To run one host or use separate keys, set
+the corresponding key reference and use `--limit llm01` or `--limit gx10`.
+Add `--ask-become-pass` if Ansible needs to enable lingering on LLM01.
+If Task is installed, the equivalents are
 `task -d ansible host-metrics:check -- --private-key "$key_dir/key"` and
 `task -d ansible host-metrics -- --private-key "$key_dir/key"`.
 
@@ -101,23 +99,23 @@ before running unattended.
 
 Before any deployment:
 
-- `ansible-playbook --syntax-check` passes and the inventory exposes the new
-  `host_metrics` group with the existing per-host variables intact.
+- The playbook passes syntax validation and a live `--check --diff` on both
+  hosts. The inventory exposes the `host_metrics` group.
 - The unit template renders the expected `ExecStart` for both hosts' variable
   sets, and the release archive extracts with `--strip-components=1` to the
   expected layout.
 - The sampler was exercised against representative `nvidia-smi` output with a
   stub binary: normal single-GPU and multi-GPU rows, partial and full `[N/A]`
   rows, empty output, a failing `nvidia-smi` exit, and a missing `nvidia-smi`.
-  In every failure case the previous sample file is removed and no `.tmp`
-  file remains; the produced `node_nvidia_gpu.prom` was parsed successfully by
-  the real node_exporter v1.10.2 binary with the textfile collector enabled.
+  Each failed collection clears the previous sample and temporary output.
+  node_exporter v1.10.2 parsed the resulting `node_nvidia_gpu.prom`.
 
-After applying, on each host:
+After applying, check `systemctl --user status node-exporter.service` on each
+host. From a management-network client, check the Linux and GPU samples.
 
 ```bash
-systemctl --user status node-exporter.service
-curl --fail --silent http://<host LAN address>:9100/metrics | grep -E 'node_exporter_build_info|<contract metric>'
+curl --fail --silent http://10.1.0.162:9100/metrics | grep -E '^node_cpu_seconds_total|^node_drm_gpu_busy_percent'
+curl --fail --silent http://10.1.1.230:9100/metrics | grep -E '^node_memory_MemAvailable_bytes|^node_nvidia_gpu_utilization_percent'
 ```
 
 On GX10 also confirm the sampler timer and freshness:
@@ -135,20 +133,20 @@ documented in `k8s/apps/platform/prometheus/README.md`.
 
 ## Single host metrics owner
 
-This playbook is the interim owner of host metrics for llm01 and gx10. The
-future opt-in Alloy role staged in draft PR #59 (`t3/alloy-host-observability`,
-VFO-71) is designed to take over native host telemetry per host. Keep exactly
-one owner per host:
+The `external-hosts` ScrapeConfig is the ingestion path for both hosts.
+If the opt-in Alloy role in draft PR #59 (VFO-71) takes over a host, update
+the dashboard queries for the new labels and remove the host from
+`external-hosts` when switching ingestion to Alloy.
 
-- While node_exporter owns a host, do not enable the Alloy role for it.
-- When the Alloy role is enabled for a host, hand over in one change window:
-  enable Alloy, confirm its metrics arrive, then disable and remove
-  `node-exporter.service` (and the GX10 textfile timer if its series move to
-  Alloy) for that host and drop the host's target from the
-  `external-hosts` ScrapeConfig. Never run both owners publishing the same
-  host series simultaneously.
-- The playbook supports per-host rollout and rollback via `-l <host>`; the
-  GX10 sampler files are inert once `node-exporter.service` is removed.
+- If Alloy scrapes node_exporter, keep the exporter and point Alloy to its
+  LAN address, or coordinate a listener and scrape-target change.
+- If Alloy collects host metrics itself, verify coverage for the Linux and GPU
+  panels before stopping `node-exporter.service`. On GX10, keep the sampler
+  timer if Alloy reads its textfiles.
+
+To stop collection on a host, run
+`systemctl --user disable --now node-exporter.service`. On GX10, also disable
+`node-exporter-nvidia-textfile.timer` if it has no active reader.
 
 ## Limitations
 
