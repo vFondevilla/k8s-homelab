@@ -1,0 +1,236 @@
+---
+- name: Deploy the unprivileged node_exporter host metrics collector
+  hosts: host_metrics
+  become: false
+  gather_facts: true
+  vars:
+    node_exporter_version: 1.10.2
+    node_exporter_release_arch:
+      x86_64: amd64
+      aarch64: arm64
+    # Checksums match the sha256sums.txt asset published with the release.
+    node_exporter_checksums:
+      x86_64: sha256:c46e5b6f53948477ff3a19d97c58307394a29fe64a01905646f026ddc32cb65b
+      aarch64: sha256:de69ec8341c8068b7c8e4cfe3eb85065d24d984a3b33007f575d307d13eb89a6
+    node_exporter_archive: 'node_exporter-{{ node_exporter_version }}.linux-{{ node_exporter_release_arch[ansible_facts.architecture] }}.tar.gz'
+    node_exporter_cache_dir: '{{ ansible_facts.user_dir }}/.cache/node-exporter'
+    node_exporter_install_dir: '{{ ansible_facts.user_dir }}/.local/lib/node_exporter-{{ node_exporter_version }}'
+
+  tasks:
+    - name: Require the observed operating systems and service account
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.user_id == 'victor'
+          - ansible_facts.architecture in node_exporter_release_arch
+          - >-
+            (ansible_facts.distribution == 'Fedora'
+             and ansible_facts.distribution_major_version == '43')
+            or (ansible_facts.distribution == 'Ubuntu'
+                and ansible_facts.distribution_version == '24.04')
+        fail_msg: >-
+          This playbook manages the existing Fedora 43 x86_64 and Ubuntu 24.04
+          aarch64 installations as the victor account.
+
+    - name: Require the per-host scrape contract variables
+      ansible.builtin.assert:
+        that:
+          - >-
+            node_exporter_listen_address is defined
+            and node_exporter_listen_address is match('^(\d{1,3}\.){3}\d{1,3}$')
+            and node_exporter_extra_args is defined
+            and node_exporter_extra_args | length > 0
+            and node_exporter_expected_metrics is defined
+            and node_exporter_expected_metrics | length > 0
+        fail_msg: >-
+          Define node_exporter_listen_address, node_exporter_extra_args and
+          node_exporter_expected_metrics for {{ inventory_hostname }} in
+          host_vars before deploying the collector.
+
+    - name: Inspect lingering
+      ansible.builtin.stat:
+        path: '/var/lib/systemd/linger/{{ ansible_facts.user_id }}'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: node_exporter_linger
+
+    - name: Enable persistent user services
+      ansible.builtin.command: 'loginctl enable-linger {{ ansible_facts.user_id }}'
+      become: true
+      when: not node_exporter_linger.stat.exists
+
+    - name: Create the node_exporter directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        mode: '0755'
+      loop:
+        - '{{ ansible_facts.user_dir }}/.config/systemd/user'
+        - '{{ ansible_facts.user_dir }}/.local/lib'
+        - '{{ node_exporter_install_dir }}'
+        - '{{ node_exporter_cache_dir }}'
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Preview the pinned node_exporter archive download
+      ansible.builtin.stat:
+        path: '{{ node_exporter_cache_dir }}/{{ node_exporter_archive }}'
+        checksum_algorithm: sha256
+        get_mime: false
+        get_attributes: false
+      register: node_exporter_archive_cache
+      changed_when: >-
+        ('sha256:' ~ (node_exporter_archive_cache.stat.checksum | default('')))
+        != node_exporter_checksums[ansible_facts.architecture]
+      when: ansible_check_mode
+
+    - name: Preview installation of the pinned node_exporter executable
+      ansible.builtin.stat:
+        path: '{{ node_exporter_install_dir }}/node_exporter'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: node_exporter_binary
+      changed_when: >-
+        not (node_exporter_binary.stat.isreg | default(false))
+        or not (node_exporter_binary.stat.executable | default(false))
+        or (node_exporter_binary.stat.size | default(0)) == 0
+      when: ansible_check_mode
+
+    - name: Download the pinned node_exporter release archive
+      ansible.builtin.get_url:
+        url: 'https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/{{ node_exporter_archive }}'
+        dest: '{{ node_exporter_cache_dir }}/{{ node_exporter_archive }}'
+        checksum: '{{ node_exporter_checksums[ansible_facts.architecture] }}'
+        mode: '0644'
+      when: not ansible_check_mode
+
+    - name: Extract the pinned node_exporter release
+      ansible.builtin.unarchive:
+        src: '{{ node_exporter_cache_dir }}/{{ node_exporter_archive }}'
+        dest: '{{ node_exporter_install_dir }}'
+        remote_src: true
+        extra_opts:
+          - --strip-components=1
+      register: node_exporter_release
+      when: not ansible_check_mode
+
+    - name: Inspect the existing node_exporter service definition
+      ansible.builtin.stat:
+        path: '{{ ansible_facts.user_dir }}/.config/systemd/user/node-exporter.service'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: node_exporter_unit_before
+
+    - name: Install the node_exporter user service definition
+      ansible.builtin.template:
+        src: templates/node-exporter-user-service.j2
+        dest: '{{ ansible_facts.user_dir }}/.config/systemd/user/node-exporter.service'
+        mode: '0644'
+      register: node_exporter_unit
+
+    - name: Create the NVIDIA textfile directories
+      ansible.builtin.file:
+        path: '{{ item.path }}'
+        state: directory
+        mode: '{{ item.mode }}'
+      loop:
+        - path: '{{ ansible_facts.user_dir }}/.local/bin'
+          mode: '0775'
+        - path: '{{ node_exporter_textfile_dir }}'
+          mode: '0755'
+      loop_control:
+        label: '{{ item.path }}'
+      when: node_exporter_nvidia_textfile | default(false)
+
+    - name: Install the NVIDIA textfile sampler
+      ansible.builtin.copy:
+        src: gx10/node-exporter-nvidia-textfile
+        dest: '{{ ansible_facts.user_dir }}/.local/bin/node-exporter-nvidia-textfile'
+        mode: '0775'
+        validate: /bin/bash -n %s
+      when: node_exporter_nvidia_textfile | default(false)
+
+    - name: Inspect the existing NVIDIA textfile timer
+      ansible.builtin.stat:
+        path: '{{ ansible_facts.user_dir }}/.config/systemd/user/node-exporter-nvidia-textfile.timer'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: node_exporter_nvidia_unit_before
+      when: node_exporter_nvidia_textfile | default(false)
+
+    - name: Install the NVIDIA textfile service and timer
+      ansible.builtin.copy:
+        src: 'gx10/user-units/{{ item }}'
+        dest: '{{ ansible_facts.user_dir }}/.config/systemd/user/{{ item }}'
+        mode: '0644'
+      loop:
+        - node-exporter-nvidia-textfile.service
+        - node-exporter-nvidia-textfile.timer
+      register: node_exporter_nvidia_units
+      when: node_exporter_nvidia_textfile | default(false)
+
+    - name: Reconcile the node_exporter service
+      ansible.builtin.systemd_service:
+        name: node-exporter.service
+        scope: user
+        enabled: true
+        daemon_reload: '{{ node_exporter_unit.changed }}'
+        state: >-
+          {{ 'restarted' if node_exporter_unit.changed or node_exporter_release.changed
+             or node_exporter_binary.changed else 'started' }}
+      environment:
+        XDG_RUNTIME_DIR: '/run/user/{{ ansible_facts.user_uid }}'
+      when: not ansible_check_mode or node_exporter_unit_before.stat.exists
+
+    - name: Reconcile the NVIDIA textfile timer
+      ansible.builtin.systemd_service:
+        name: node-exporter-nvidia-textfile.timer
+        scope: user
+        enabled: true
+        daemon_reload: '{{ node_exporter_nvidia_units.changed }}'
+        state: "{{ 'restarted' if node_exporter_nvidia_units.changed else 'started' }}"
+      environment:
+        XDG_RUNTIME_DIR: '/run/user/{{ ansible_facts.user_uid }}'
+      when: >-
+        node_exporter_nvidia_textfile | default(false)
+        and (not ansible_check_mode or node_exporter_nvidia_unit_before.stat.exists)
+
+    - name: Wait for the first NVIDIA textfile sample
+      ansible.builtin.stat:
+        path: '{{ node_exporter_textfile_dir }}/node_nvidia_gpu.prom'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: node_exporter_nvidia_sample
+      until: node_exporter_nvidia_sample.stat.exists
+      retries: 15
+      delay: 2
+      when: node_exporter_nvidia_textfile | default(false) and not ansible_check_mode
+
+    - name: Fetch the node_exporter metrics endpoint
+      ansible.builtin.uri:
+        url: 'http://{{ node_exporter_listen_address }}:9100/metrics'
+        return_content: true
+        use_proxy: false
+        timeout: 5
+      register: node_exporter_metrics
+      until: >-
+        node_exporter_metrics.status == 200
+        and 'node_exporter_build_info' in node_exporter_metrics.content
+      retries: 10
+      delay: 2
+      when: not ansible_check_mode
+
+    - name: Verify the host contract metrics are exported
+      ansible.builtin.assert:
+        that:
+          - 'node_exporter_metrics.content is search("(?m)^" ~ (item | regex_escape) ~ "[{ ]")'
+        fail_msg: 'Expected metric {{ item }} is missing from the node_exporter endpoint on {{ inventory_hostname }}'
+        quiet: true
+      loop: '{{ node_exporter_expected_metrics }}'
+      loop_control:
+        label: '{{ item }}'
+      when: not ansible_check_mode

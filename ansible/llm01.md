@@ -19,7 +19,8 @@ Managed state:
   Changed boot arguments take effect after a separately scheduled reboot.
 - Persistent victor user manager and the exact captured user unit definitions.
 - Enabled/running Halogen 0.18.5, serving port 8731 with GPU devices, host IPC,
-  unlimited memlock, and `/home/victor/halogen-models` mounted into `/models`.
+  and `/home/victor/halogen-models` mounted into `/models`. The launcher
+  requests `--ulimit memlock=-1:-1` from rootless Podman.
 - Disabled/stopped LiveSync and real-estate dashboard, matching their observed state.
 
 The launcher defaults to `peonist-ai/halogen-qwen3.8-flash-next`. Starting on a
@@ -55,6 +56,9 @@ captured files.
 
 ## Run
 
+For both hosts and their hardware collectors, use the shared playbook.
+[Reconcile the LLM hosts](llm-hosts.md)
+
 From the repository root, with Ansible Core available and an authenticated
 1Password CLI (including a service account configured outside this repository):
 
@@ -78,3 +82,15 @@ Syntax check and bash syntax validation passed. Before excluding the obsolete
 Hermes definitions, live check mode completed with
 `ok=15 changed=0 failed=0 unreachable=0`. Syntax validation was repeated after
 that exclusion. No apply or fresh-host rebuild was run.
+
+On 2026-12-07 the deployed launcher, environment file and three user units
+matched the repository SHA-256 checksums. Halogen reported API and engine
+0.18.5, 262,144 KV positions and medium reasoning. The service inherited its
+locked-memory limit from the systemd user manager. The unit and container PID
+1 both reported 8 MiB (8,388,608 bytes) for the soft and hard limits. To read
+both limits on llm01, run these commands as `victor`.
+
+```bash
+systemctl --user show halogen-server.service -p LimitMEMLOCK -p LimitMEMLOCKSoft
+podman exec halogen-server grep '^Max locked memory' /proc/1/limits
+```

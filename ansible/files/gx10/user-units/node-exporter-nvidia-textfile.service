@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh NVIDIA GPU textfile samples for node_exporter
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/node-exporter-nvidia-textfile
+TimeoutStartSec=30
