@@ -1,0 +1,166 @@
+---
+# Catalog for the Semaphore UI CE automation of k8s-homelab.
+#
+# Single source of truth for provision.py (configuration half) and verify.py
+# (caller half). The catalog carries names and 1Password field references
+# only: secret values never appear in this file, in Git, or in any state file.
+# Secrets are read from 1Password at run time and stored in the Semaphore key
+# store, where they are encrypted at rest.
+#
+# All API behavior below was verified against the released sources:
+#   - Semaphore UI v2.20.23: api/integration.go (HMAC webhook + receipts),
+#     api/router.go (routes), db/*.go (models), services/tasks/local_executor.go
+#     (ansible-playbook argument assembly), services/schedules/SchedulePool.go
+#     (cron + timezone), db/sql/migrations/v2.20.12.sql and v2.20.18.sql
+#     (built-in role permissions).
+#   - cloin/semaphore-mcp v1.0.6: src/semaphore_mcp (stdio transport,
+#     SEMAPHORE_API_TOKEN auth, run_task/get_task/get_task_raw_output tools).
+
+semaphore:
+  # Private API base of the platform-managed Service `semaphore`
+  # (https://semaphore.apps.fondevilla.io). Supplied through the environment,
+  # never hardcoded here.
+  url_env: SEMAPHORE_URL
+  # Release whose API behavior this catalog targets; verify.py reports drift.
+  expected_version: 2.20.23
+  # The scheduler evaluates cron in the server timezone (SEMAPHORE_SCHEDULE_TIMEZONE,
+  # server default UTC). verify.py asserts it through GET /api/info.
+  schedule_timezone: UTC
+
+onepassword:
+  # 1Password is the source of credentials (repo convention: vault "Lab",
+  # fields matched by label, as in scripts/bootstrap-github-arc.py).
+  vault: Lab
+  item: Semaphore UI
+  # Input fields. The operator/platform side creates them; the bootstrap admin
+  # username/password must match the k8s Secret `semaphore-admin` the platform
+  # agent seeds from the same item.
+  inputs:
+    admin_username: admin username
+    admin_password: admin password
+    task_runner_password: task-runner password
+    gx10_ssh_private_key: gx10 ssh private key
+    # Optional: leave the 1Password field empty for an unencrypted key.
+    gx10_ssh_passphrase: gx10 ssh passphrase
+    webhook_hmac_secret: webhook hmac secret
+  # Output fields written by provision.py on first run (CONCEALED). They are
+  # never written to Git and never printed in full.
+  outputs:
+    mcp_api_token: mcp api token
+    webhook_url: webhook url
+
+identity:
+  # Dedicated task-runner user: the MCP server authenticates with this user's
+  # API token (the "task-runner project identity"). The built-in project role
+  # task_runner runs tasks; since migration v2.20.18 every role also carries
+  # CanReadProject, so the same identity can read task status and raw output
+  # (the MCP verification path).
+  username: task-runner
+  name: Semaphore Task Runner
+  # Required by the user model; a non-delivered placeholder on the lab domain.
+  email: task-runner@fondevilla.io
+  project_role: task_runner
+
+project:
+  name: homelab-ansible
+  # Project concurrency: the task pool queues new tasks while this many are
+  # active for the project (services/tasks/TaskPool.go, MaxParallelTasks).
+  max_parallel_tasks: 1
+
+repository:
+  name: k8s-homelab
+  # Public repository: anonymous HTTPS clone, no deploy credential needed.
+  # For a private repository replace `credential` with an SSH key access key
+  # (type ssh) or a login/password key; the catalog shape does not change.
+  git_url: https://github.com/vFondevilla/k8s-homelab.git
+  git_branch: main
+  credential: github-public-anonymous
+
+inventory:
+  name: homelab-inventory
+  # File inventory: repository-relative path, resolved against the checkout.
+  type: file
+  path: ansible/inventory.yml
+  # SSH credential attached to the inventory (access key of type ssh, loaded
+  # into a per-task ssh-agent; the playbook runs as this login on gx10).
+  ssh_key: gx10-ssh
+  ssh_login: victor
+
+keys:
+  - name: github-public-anonymous
+    type: none
+    purpose: anonymous HTTPS clone of the public repository
+  - name: gx10-ssh
+    type: ssh
+    login: victor
+    # 1Password input fields holding the private key and optional passphrase.
+    secret_field: gx10_ssh_private_key
+    passphrase_field: gx10_ssh_passphrase
+    purpose: SSH credential for the file inventory hosts
+  - name: webhook-hmac
+    type: string
+    secret_field: webhook_hmac_secret
+    purpose: shared secret verifying the fixed webhook (integration auth)
+
+template:
+  # Template-owned --check: the arguments below are appended to every run of
+  # this template no matter the trigger (manual, webhook, schedule, MCP), and
+  # allow_override_args_in_task stays false so a task cannot inject competing
+  # arguments (services/tasks/local_executor.go getCLIArgs).
+  name: gx10-check
+  app: ansible
+  playbook: ansible/gx10.yml
+  arguments:
+    - "--check"
+  task_params:
+    # GX10 only: every run gets --limit=gx10 (the file inventory holds other
+    # groups; the template must never touch them).
+    limit:
+      - gx10
+    # The template owns check mode: hide the per-task Dry Run/Diff toggles so
+    # no caller can add a second --check/--diff or turn a run into an apply.
+    hide_dry_run: true
+    hide_diff: true
+    allow_debug: false
+    allow_override_inventory: false
+    allow_override_limit: false
+    allow_override_tags: false
+    allow_override_skip_tags: false
+    allow_override_skip_galaxy_install: false
+    skip_galaxy_install: false
+
+schedule:
+  name: gx10-check-daily
+  # Native cron (5-field standard format), evaluated by the server scheduler
+  # in UTC. The expression is an operator-tunable catalog value.
+  cron_format: "30 5 * * *"
+  active: true
+
+integration:
+  # Fixed HMAC-authenticated webhook. In v2.20.23 webhooks are "integrations":
+  # a public endpoint POST /api/integrations/<alias> whose alias is generated
+  # server-side and works as a locator; the HMAC secret is the real auth.
+  name: gx10-check-webhook
+  auth_method: hmac
+  # Signature header name (fixed). Value: lowercase hex HMAC-SHA256 of the raw
+  # request body, no prefix (api/integration.go isValidHmacPayload with
+  # sha256 and an empty prefix).
+  auth_header: X-Homelab-Signature
+  # Key store entry (type string) holding the shared secret; the integration
+  # references it by id, the value never leaves the encrypted key store.
+  auth_secret_key: webhook-hmac
+  # Single alias bound to this integration (no matchers needed).
+  searchable: false
+
+mcp:
+  # Published adapter, pinned. Local stdio, task-runner project identity.
+  # No custom orchestrator or MCP server: the catalog only configures it.
+  package: semaphore-mcp
+  version: 1.0.6
+  command: semaphore-mcp
+  transport: stdio
+  # Tool names verified in src/semaphore_mcp/tools/tasks.py at v1.0.6.
+  tools:
+    launch: run_task
+    status: get_task
+    raw_output: get_task_raw_output
