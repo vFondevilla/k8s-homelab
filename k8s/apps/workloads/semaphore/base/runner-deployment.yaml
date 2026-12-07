@@ -44,10 +44,18 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
         fsGroup: 1001
       containers:
         - name: runner
           image: semaphoreui/runner-community:v2.20.23@sha256:33162443f2b31e54a187490b9c1e1f65b12cd35b3beadb15d7dc9fd82290ccc4
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           env:
             # Internal service URL; the runner only calls the server API.
             - name: SEMAPHORE_WEB_ROOT

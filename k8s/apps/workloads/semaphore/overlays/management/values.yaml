@@ -25,8 +25,7 @@ general:
 
 # Never let the server execute tasks itself: only registered runners may.
 # The chart (16.2.2) predates runners.default_global_runners_mode, so the
-# newer knob is injected here. require = dispatch to runners only; tasks fail
-# instead of falling back to server-local execution when no runner is up.
+# newer setting is injected here. The server dispatches only to runners.
 extraEnvVariables:
   SEMAPHORE_DEFAULT_GLOBAL_RUNNERS_MODE: require
 
