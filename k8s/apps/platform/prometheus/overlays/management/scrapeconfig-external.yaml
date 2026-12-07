@@ -8,11 +8,16 @@ spec:
     - targets:
         - 10.1.0.162:9100
       labels:
+        # Keep the historical instance identity for existing consumers.
         instance: host-1
+        host: llm01
     - targets:
-        - "PLACEHOLDER_HOST2_IP:PLACEHOLDER_HOST2_PORT"
+        # Cluster DNS still resolves gx10.fondevilla.io at the stale 10.1.0.112,
+        # so pin the node-exporter target like the other GX10 scrape configs.
+        - 10.1.1.230:9100
       labels:
-        instance: host-2
+        instance: gx10
+        host: gx10
   relabelings:
     - action: replace
       targetLabel: job
