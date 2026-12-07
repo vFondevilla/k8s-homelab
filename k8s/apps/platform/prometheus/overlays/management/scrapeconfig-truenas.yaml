@@ -1,0 +1,29 @@
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: truenas-node
+  namespace: prom
+  labels:
+    release: kube-prometheus-stack
+spec:
+  jobName: truenas-node
+  scrapeInterval: 30s
+  scrapeTimeout: 10s
+  metricsPath: /metrics
+  staticConfigs:
+    - targets:
+        # Management-LAN address of the TrueNAS SCALE node_exporter Custom App
+        # (docker-compose/truenas-monitoring/compose.yaml). Pinned by IP; the
+        # listener binds 10.1.0.3 only, so the storage-VLAN iSCSI portal
+        # address 10.254.0.3 is not a scrape path.
+        - 10.1.0.3:9100
+      labels:
+        host: truenas
+        instance: truenas
+  metricRelabelings:
+    # Drop the unbounded node_zfs_zpool_dataset_* objset series at ingestion.
+    # The zfs collector exports one series set per dataset; capacity is served
+    # by the bounded truenas_dataset_* gauges from the ZFS sampler instead.
+    - sourceLabels: [__name__]
+      regex: node_zfs_zpool_dataset_.*
+      action: drop
