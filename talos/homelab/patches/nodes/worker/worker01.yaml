@@ -1,0 +1,37 @@
+apiVersion: v1alpha1
+kind: HostnameConfig
+hostname: worker01.fondevilla.io
+---
+apiVersion: v1alpha1
+kind: LinkAliasConfig
+name: mgmt0
+selector:
+  match: 'mac(link.permanent_addr) == "bc:24:11:09:80:9f"'
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: mgmt0
+up: true
+addresses:
+  - address: 10.1.0.12/24
+routes:
+  - gateway: 10.1.0.1
+  # This routed path drops jumbo packets; constrain NAS traffic to 1500 bytes.
+  - destination: 10.254.0.3/32
+    gateway: 10.1.0.1
+    mtu: 1500
+---
+apiVersion: v1alpha1
+kind: ResolverConfig
+nameservers:
+  - address: 10.1.0.1
+  - address: 1.1.1.1
+---
+machine:
+  certSANs:
+    - worker01.fondevilla.io
+    - 10.1.0.12
+
+  install:
+    disk: /dev/sda
+    image: factory.talos.dev/metal-installer/58e4656b31857557c8bad0585e1b2ee53f7446f4218f3fae486aa26d4f6470d8:v1.13.6

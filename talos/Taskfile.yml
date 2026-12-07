@@ -6,16 +6,57 @@ tasks:
             - task --list
         silent: true
 
-    gen-workload-cluster:
-        desc: Generate Talos configs for workload-cluster from encrypted secrets bundle
+    gen-homelab:
+        desc: Generate homelab Talos configs from encrypted secrets and layered patches
         cmds:
+            - mkdir -p homelab/generated/base homelab/generated/nodes
             - >-
-                sops exec-file workload-cluster/secrets.yaml
-                'talosctl gen config homelab https://k8s.fondevilla.io:6443
+                sops exec-file homelab/secrets.yaml
+                'talosctl gen config homelab https://kube.fondevilla.io:6443
                 --with-secrets {}
-                --config-patch-control-plane @workload-cluster/patches/controlplane.yaml
-                --output-dir workload-cluster
+                --talos-version v1.13.6
+                --with-kubespan
+                --config-patch @homelab/patches/common.yaml
+                --config-patch-control-plane @homelab/patches/controlplane.yaml
+                --config-patch-worker @homelab/patches/worker.yaml
+                --output homelab/generated/base
                 --force'
+            - >-
+                sops exec-file homelab/patches/tailscale.secrets.yaml
+                'talosctl machineconfig patch homelab/generated/base/controlplane.yaml
+                --patch {}
+                --output homelab/generated/base/controlplane.with-tailscale.yaml'
+            - mv homelab/generated/base/controlplane.with-tailscale.yaml homelab/generated/base/controlplane.yaml
+            - >-
+                sops exec-file homelab/patches/tailscale.secrets.yaml
+                'talosctl machineconfig patch homelab/generated/base/worker.yaml
+                --patch {}
+                --output homelab/generated/base/worker.with-tailscale.yaml'
+            - mv homelab/generated/base/worker.with-tailscale.yaml homelab/generated/base/worker.yaml
+            - task: gen-homelab-nodes
+            - >-
+                talosctl config endpoint cp2.fondevilla.io
+                --talosconfig homelab/generated/base/talosconfig
+
+    gen-homelab-nodes:
+        desc: Generate all node-specific homelab machine configurations
+        cmds:
+            - mkdir -p homelab/generated/nodes
+            - >-
+                for role in controlplane worker; do
+                for patch in homelab/patches/nodes/"${role}"/*.yaml; do
+                [ -e "${patch}" ] || continue;
+                node="$(basename "${patch}" .yaml)";
+                echo "Generating ${role} configuration for ${node}";
+                talosctl machineconfig patch
+                "homelab/generated/base/${role}.yaml"
+                --patch "@${patch}"
+                --output "homelab/generated/nodes/${node}.yaml";
+                yq eval --inplace
+                'with(select(.kind == "HostnameConfig"); del(.auto))'
+                "homelab/generated/nodes/${node}.yaml";
+                done;
+                done
 
     gen-control-cluster-v2:
         desc: Generate Talos configs for control-cluster-v2 from encrypted secrets bundle

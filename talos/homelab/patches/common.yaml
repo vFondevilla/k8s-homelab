@@ -1,0 +1,16 @@
+machine:
+  features:
+    diskQuotaSupport: true
+    kubePrism:
+      enabled: true
+      port: 7445
+    hostDNS:
+      enabled: true
+      forwardKubeDNSToHost: true
+
+cluster:
+  network:
+    cni:
+      name: none
+  proxy:
+    disabled: true
