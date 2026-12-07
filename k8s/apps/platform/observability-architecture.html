@@ -343,11 +343,11 @@
       </article>
       <article>
         <h3>Fleet ingestion and other senders</h3>
-        <p>The general Tailscale write proxy and tenant/standalone fixture ports <code>:4328</code> and <code>:4338</code> are outside the active management Service routing. Tenant/VPS collectors, Linux host agents, SNMP/syslog expansion and native Prometheus remote-write ingest are staged. Existing LAN exporters still have direct scrape paths.</p>
+        <p>The general Tailscale write proxy and tenant/standalone fixture ports <code>:4328</code> and <code>:4338</code> are outside the active management Service routing. Tenant cluster collectors, Linux host agents, SNMP/syslog expansion and native Prometheus remote-write ingest are staged. Existing LAN exporters still have direct scrape paths.</p>
       </article>
       <article>
         <h3>Application instrumentation and payloads</h3>
-        <p>LiteLLM's active metrics are scraped. LiteLLM OTLP/payload integration, Hermes/Python instrumentation and the private S3 payload reader are staged. Garage already has the payload bucket and lifecycle. The expanded whole-lab dashboards, new alert routing and independent watchdog are also staged.</p>
+        <p>LiteLLM's active metrics are scraped. LiteLLM OTLP/payload integration, Hermes/Python instrumentation and the private S3 payload reader are staged. Garage already has the payload bucket and lifecycle. The expanded whole-lab dashboards and new alert routing are also staged.</p>
       </article>
       <article class="wide">
         <h3>Stale GitOps entries</h3>

@@ -1,6 +1,6 @@
 # Kubernetes repository structure
 
-This directory contains Kubernetes resources for the management cluster, tenant clusters, and the VPS cluster.
+This directory contains Kubernetes resources for the management cluster and tenant clusters.
 
 The structure separates deployable components, Argo orchestration, bootstrap resources, and fleet lifecycle resources.
 
@@ -48,7 +48,7 @@ Argo resources do not belong inside component directories. Store them under `arg
 
 ## Component contract
 
-Each component has one base and one or more overlays:
+Each component has one base. A deployment selects a role overlay:
 
 ```text
 <component>/
@@ -68,7 +68,6 @@ Supported role names are:
 
 - `management` for the existing homelab management cluster.
 - `tenant` for CAPI-managed tenant clusters.
-- `vps` for the separate VPS Kubernetes cluster.
 
 Do not add an empty overlay. Add an overlay only when a deployment path selects it.
 

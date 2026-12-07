@@ -191,7 +191,7 @@ def build():
         "Whole-lab overview. Retention: metrics 30d, logs 14d, traces 7d, "
         "redacted payloads 7d (reader-enforced). Grafana is authenticated "
         "HTTPS on LAN **and** Tailscale only; no public exposure.\n\n"
-        "**Not yet collected (visible gaps, never zero-filled):** tenant/VPS "
+        "**Not yet collected (visible gaps, never zero-filled):** tenant "
         "cluster fleet (VFO-70), standalone Linux/GPU hosts (VFO-71), syslog "
         "coverage (VFO-72), Garage internal metrics (not scraped), payload "
         "reader metrics (PR49 G4)."), 0, y, h=5)); y += 5
@@ -237,7 +237,7 @@ def build():
     p = []
     y = 0
     p.append(text("Fleet scope", (
-        "Management cluster only (native scrape). **Tenant and VPS clusters "
+        "Management cluster only (native scrape). **Tenant clusters "
         "are not onboarded yet (VFO-70):** their `k8s_cluster_name` series do "
         "not exist and no panel here fabricates them. Panels appear once "
         "cluster collectors deliver metrics under the PR52 contract."), 0, y, h=4)); y += 4
