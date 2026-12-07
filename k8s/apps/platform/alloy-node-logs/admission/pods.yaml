@@ -23,7 +23,8 @@ spec:
       expression: params.spec.template.spec
   validations:
     - expression: >-
-        request.subResource == "" && !has(variables.pod.ephemeralContainers) &&
+        (!has(request.subResource) || request.subResource == "") &&
+        !has(variables.pod.ephemeralContainers) &&
         (request.operation != "CREATE" || request.userInfo.username in
           ["system:serviceaccount:kube-system:daemon-set-controller", "system:kube-controller-manager"]) &&
         object.metadata.ownerReferences.exists(o, o.kind == "DaemonSet" && o.name == params.metadata.name &&
