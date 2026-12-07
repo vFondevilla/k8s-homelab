@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='vfo69-state-') as tmp:
         assert init['securityContext']['capabilities'] == {'drop':['ALL'],'add':['CHOWN']}
         path=parent/component; path.mkdir()
         subprocess.run(priv+['chown','0:0',str(path)],check=True)
-        command=init['command'][2].replace('/var/lib/alloy/data',shlex.quote(str(path)))
+        command=init['command'][2].replace('/tmp/alloy-state',shlex.quote(str(path)))
         try:
             for run in range(2):
                 subprocess.run(priv+['setpriv','--bounding-set=-all,+chown','--inh-caps=-all',

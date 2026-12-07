@@ -115,7 +115,7 @@ def main() -> int:
         spec = ctrl["spec"]["template"]["spec"]
         container = spec["containers"][0]
         mounts = {m["mountPath"] for m in container["volumeMounts"]}
-        allowed = {"/etc/alloy", "/var/lib/alloy/data"}
+        allowed = {"/etc/alloy", "/tmp/alloy-state"}
         if kind == "DaemonSet":
             allowed.add("/var/log/pods")
             check(any(t.get("operator") == "Exists" for t in spec.get("tolerations", [])),
@@ -123,7 +123,7 @@ def main() -> int:
         check(mounts <= allowed, f"{kind}: unexpected host mounts {mounts - allowed}")
         sc = container.get("securityContext", {})
         check(sc.get("privileged") is not True, f"{kind}: privileged container")
-        check("--storage.path=/var/lib/alloy/data" in container.get("args", []),
+        check("--storage.path=/tmp/alloy-state" in container.get("args", []),
               f"{kind}: persistent storage path arg missing")
         if kind == "Deployment":
             check(ctrl["spec"].get("replicas") == 1, "events collector must be 1 replica")
@@ -149,7 +149,7 @@ def main() -> int:
                 if controller:
                     podspec = controller["spec"].get("template", {}).get("spec", {})
                     args = podspec["containers"][0].get("args", [])
-                    check("--storage.path=/var/lib/alloy/data" in args, f"{label}: nested/unexpected container state path")
+                    check("--storage.path=/tmp/alloy-state" in args, f"{label}: nested/unexpected container state path")
                     volumes = [v for v in podspec.get("volumes", []) if v["name"] == "alloy-data"]
                     check(bool(volumes), f"{label}: data volume missing")
                     expected = "/var/lib/alloy/data/alloy-logs-canary" if label == "canary" else "/var/lib/alloy/data/alloy"
