@@ -1,0 +1,141 @@
+{
+  "completed": true,
+  "versions": {
+    "garage": "2.6.0",
+    "alloy": "1.22.0",
+    "loki": "3.6.7",
+    "tempo": "2.9.0",
+    "prometheus": "3.1.0"
+  },
+  "gateway_values_sha256": "4c550740a60a1a49bbbbd8f2d404fd906fc8f6d2def7a48590cafc0cd4e56790",
+  "checks": [
+    {
+      "name": "oversized trace OTLP response is 2xx (discard is silent)",
+      "passed": true
+    },
+    {
+      "name": "Prometheus rejects too-old OTLP with expected rejection response",
+      "passed": true
+    },
+    {
+      "name": "too-old rejection identifies timestamp/age policy",
+      "passed": true
+    },
+    {
+      "name": "gateway accepts all four synthetic signal submissions",
+      "passed": true
+    },
+    {
+      "name": "trace by ID found in Tempo via gateway",
+      "passed": true
+    },
+    {
+      "name": "gateway overwrote spoofed k8s.cluster.name",
+      "passed": true
+    },
+    {
+      "name": "gateway removed host.name on management route",
+      "passed": true
+    },
+    {
+      "name": "opaque payload reference preserved (does not prove an object exists or is retrievable)",
+      "passed": true
+    },
+    {
+      "name": "credential attribute redacted (api_key)",
+      "passed": true
+    },
+    {
+      "name": "exception message redacted",
+      "passed": true
+    },
+    {
+      "name": "span status message cleared",
+      "passed": true
+    },
+    {
+      "name": "fixture-route trace found",
+      "passed": true
+    },
+    {
+      "name": "standalone fixture has no k8s.cluster.name",
+      "passed": true
+    },
+    {
+      "name": "standalone fixture stamped host.name=linux-fixture",
+      "passed": true
+    },
+    {
+      "name": "Tempo trace_too_large discard counter increased (silent 200)",
+      "passed": true
+    },
+    {
+      "name": "oversized trace not queryable",
+      "passed": true
+    },
+    {
+      "name": "log found in Loki via gateway (service_name index label)",
+      "passed": true
+    },
+    {
+      "name": "bearer token masked in Loki body",
+      "passed": true
+    },
+    {
+      "name": "credential attribute dropped from Loki record",
+      "passed": true
+    },
+    {
+      "name": "credential absent from Loki labels and structured metadata",
+      "passed": true
+    },
+    {
+      "name": "Loki indexed series lookup returns the fixture stream",
+      "passed": true
+    },
+    {
+      "name": "trace_id structured-metadata lookup finds the log (correlation)",
+      "passed": true
+    },
+    {
+      "name": "correlation IDs and payload refs are absent from Loki index labels",
+      "passed": true
+    },
+    {
+      "name": "OTLP counter promoted to Prometheus with service_name label",
+      "passed": true
+    },
+    {
+      "name": "forbidden datapoint labels absent (api_key/request_id)",
+      "passed": true
+    },
+    {
+      "name": "allowed datapoint labels present (http_route)",
+      "passed": true
+    },
+    {
+      "name": "exemplar carries the trace ID (metric->trace correlation)",
+      "passed": true
+    },
+    {
+      "name": "too-old sample absent at historical timestamp range",
+      "passed": true
+    },
+    {
+      "name": "Prometheus running with 30d retention flag",
+      "passed": true
+    },
+    {
+      "name": "Loki composed with 336h retention",
+      "passed": true
+    },
+    {
+      "name": "Tempo composed with 168h block retention",
+      "passed": true
+    },
+    {
+      "name": "gateway composed from actual PR52 ConfigMap content",
+      "passed": true
+    }
+  ]
+}
