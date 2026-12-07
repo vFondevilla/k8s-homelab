@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alloy-node-logs
+resources:
+  - ../../../../alloy/networkpolicies
+commonAnnotations:
+  argocd.argoproj.io/sync-wave: "-1"
+patches:
+  - target:
+      kind: NetworkPolicy
+      name: alloy-collectors-(ingress|egress)
+    patch: |-
+      - op: replace
+        path: /spec/podSelector
+        value:
+          matchLabels:
+            app.kubernetes.io/instance: alloy-logs
+  - target:
+      kind: CiliumNetworkPolicy
+    patch: |-
+      - op: replace
+        path: /spec/endpointSelector
+        value:
+          matchLabels:
+            app.kubernetes.io/instance: alloy-logs

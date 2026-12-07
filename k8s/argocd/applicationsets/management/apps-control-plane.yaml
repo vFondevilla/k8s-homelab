@@ -28,6 +28,7 @@ spec:
                 # entering the management cluster by directory convention.
                 - path: k8s/apps/platform/alloy/overlays/management
                 - path: k8s/apps/platform/alloy-events/overlays/management
+                - path: k8s/apps/platform/alloy-node-logs/overlays/management
                 - path: k8s/apps/platform/alloy-otlp-gateway/overlays/management
                 - path: k8s/apps/platform/garage/overlays/management
                 - path: k8s/apps/platform/tempo/overlays/management

@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: alloy-logs
+spec:
+  template:
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [worker01, node09]
+      containers:
+        - name: alloy
+          env:
+            - name: ALLOY_LOGS_NAMESPACE_KEEP
+              value: ^observability-canary$
+            - name: ALLOY_COLLECTOR_ID
+              value: alloy-logs-canary
+      volumes:
+        - name: alloy-data
+          hostPath:
+            path: /var/lib/alloy/data/alloy-logs-canary
+            type: DirectoryOrCreate
