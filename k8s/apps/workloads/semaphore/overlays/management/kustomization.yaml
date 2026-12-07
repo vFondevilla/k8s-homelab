@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: semaphore
+resources:
+  - ../../base
+helmCharts:
+  - name: semaphore
+    repo: https://semaphoreui.github.io/charts
+    version: 16.2.2
+    releaseName: semaphore
+    namespace: semaphore
+    valuesFile: values.yaml
+patches:
+  # Helm test hook pod; same treatment as the zot overlay.
+  - target:
+      kind: Pod
+      name: semaphore-test-connection
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: semaphore-test-connection

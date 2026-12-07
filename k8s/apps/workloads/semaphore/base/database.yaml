@@ -1,0 +1,34 @@
+# Dedicated CloudNativePG cluster for the Semaphore UI server. The CNPG
+# operator generates the semaphore-db-app Secret (keys username/password)
+# that the server chart consumes as database.existingSecret.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: semaphore-db
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  instances: 1
+  # Same pinned CNPG image as the other management clusters; the standard
+  # tag is reused so Renovate-style bumps stay consistent repo-wide.
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.4-standard-trixie@sha256:ebf3919504d7523a63e8e2fee9b051211de714644b36469275558c624afd50ec
+  bootstrap:
+    initdb:
+      database: semaphore
+      owner: semaphore
+      secret:
+        name: semaphore-db-app
+      dataChecksums: true
+  enableSuperuserAccess: false
+  storage:
+    storageClass: truenas-iscsi
+    size: 10Gi
+    resizeInUseVolumes: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi

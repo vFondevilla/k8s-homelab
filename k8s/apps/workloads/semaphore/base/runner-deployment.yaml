@@ -1,0 +1,121 @@
+# Single global Semaphore runner. It polls the server over the cluster
+# network, registers itself with the shared registration token, and executes
+# Ansible tasks in its own pod (the community image's local executor runs
+# tasks as subprocesses of the runner process, so pod isolation is the
+# execution boundary). The server is configured with
+# SEMAPHORE_DEFAULT_GLOBAL_RUNNERS_MODE=require, so tasks never fall back to
+# server-local execution while this runner is the only executor.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: semaphore-runner-data
+  namespace: semaphore
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: semaphore-runner
+  namespace: semaphore
+  labels:
+    app.kubernetes.io/name: semaphore-runner
+    app.kubernetes.io/component: runner
+spec:
+  replicas: 1
+  # RWO claim for the persisted runner token; a rolling update would leave
+  # two pods contending for it.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: semaphore-runner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: semaphore-runner
+        app.kubernetes.io/component: runner
+    spec:
+      securityContext:
+        fsGroup: 1001
+      initContainers:
+        # The SSH client refuses private keys that are not owner-private
+        # (0400/0600, owned by the connecting user). Secret volumes are
+        # root-owned, so stage the key into a uid-1001-owned file.
+        - name: stage-ssh-key
+          image: semaphoreui/runner-community:v2.20.23@sha256:33162443f2b31e54a187490b9c1e1f65b12cd35b3beadb15d7dc9fd82290ccc4
+          command:
+            - /bin/sh
+            - -c
+          args:
+            - install -m 400 /etc/semaphore-runner/ssh-src/id_ed25519 /home/semaphore/.ssh/id_ed25519
+          volumeMounts:
+            - name: ssh-src
+              mountPath: /etc/semaphore-runner/ssh-src
+              readOnly: true
+            - name: ssh-home
+              mountPath: /home/semaphore/.ssh
+      containers:
+        - name: runner
+          image: semaphoreui/runner-community:v2.20.23@sha256:33162443f2b31e54a187490b9c1e1f65b12cd35b3beadb15d7dc9fd82290ccc4
+          env:
+            # Internal service URL; the runner only calls the server API.
+            - name: SEMAPHORE_WEB_ROOT
+              value: http://semaphore.semaphore.svc.cluster.local:3000
+            - name: SEMAPHORE_RUNNER_NAME
+              value: management-global
+            - name: SEMAPHORE_RUNNER_REGISTRATION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: semaphore-runner-registration
+                  key: token
+            # Persist the issued runner token so restarts reuse the
+            # registration instead of creating a new runner record.
+            - name: SEMAPHORE_RUNNER_TOKEN_FILE
+              value: /var/lib/semaphore/runner_token.txt
+            # Env beats the image's /etc/ansible/ansible.cfg (host_key_checking
+            # = False); the ssh_config.d override pins the known_hosts file.
+            - name: ANSIBLE_HOST_KEY_CHECKING
+              value: "True"
+            - name: SEMAPHORE_RUNNER_MAX_PARALLEL_TASKS
+              value: "2"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/semaphore
+            - name: ssh-home
+              mountPath: /home/semaphore/.ssh
+            - name: known-hosts
+              mountPath: /etc/semaphore-runner/known-hosts
+              readOnly: true
+            # Shadows the image's baked-in no-verify ssh config.
+            - name: ssh-config
+              mountPath: /etc/ssh/ssh_config.d/semaphore.conf
+              subPath: semaphore.conf
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 2Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: semaphore-runner-data
+        - name: ssh-src
+          secret:
+            secretName: semaphore-runner-ssh
+            defaultMode: 0440
+        - name: ssh-home
+          emptyDir: {}
+        - name: known-hosts
+          configMap:
+            name: semaphore-runner-known-hosts
+        - name: ssh-config
+          configMap:
+            name: semaphore-runner-ssh-config
