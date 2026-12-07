@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically refresh NVIDIA GPU textfile samples for node_exporter
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

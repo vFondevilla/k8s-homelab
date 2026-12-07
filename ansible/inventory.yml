@@ -28,6 +28,10 @@ all:
       hosts:
         gx10:
           ansible_user: victor
+    host_metrics:
+      hosts:
+        llm01:
+        gx10:
     proxmox:
       hosts:
         node07:
