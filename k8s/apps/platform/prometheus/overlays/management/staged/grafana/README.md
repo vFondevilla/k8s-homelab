@@ -79,7 +79,7 @@ place only the new dashboards in `Whole Lab`; existing dashboards retain their
 root folder. New sources have `prune: true`; chart-owned sources do not inherit
 this flag.
 
-Visible gaps remain: tenant/VPS fleet (VFO-70), host activation and unsupported
+Visible gaps remain: tenant cluster fleet (VFO-70), host activation and unsupported
 AMD/GB10 GPU metrics (VFO-71/PR59), syslog activation (PR54), Garage internal
 metrics, payload-reader scrape/ingress (PR49), and management Alloy cutover
 (PR57). These are staged dependencies, not assertions about live data.

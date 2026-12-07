@@ -23,9 +23,8 @@ for credential setup, T3 configuration, acceptance and rollback.
   not registered for sync. Apply only after live labels/services and the
   VFO-64 Garage contract are verified.
 
-This component serves the central management cluster only. Tenant and VPS
-clusters use their own telemetry collectors/egress contract and do not
-deploy this ingress component.
+This component serves the central management cluster. Tenant clusters use
+their own telemetry collectors and egress contract.
 
 ## Access model
 
@@ -40,12 +39,11 @@ deploy this ingress component.
 
 Grafana must work directly from the trusted LAN **without** a Tailscale
 client and from authorized Tailscale clients, over HTTPS, with normal
-Grafana authentication. Neither path may be reachable from the WAN. A
-Cilium ingress class or a publicly resolvable DNS name is not by itself
-proof of public exposure: verify the actual routing/firewall (external
-probe from a VPS) before treating `grafana.prod.fondevilla.io` as
-public, and do not remove any existing ingress until both private paths
-are verified (see RUNBOOK).
+Grafana authentication. Neither path may be reachable from the WAN. A Cilium
+ingress class or a publicly resolvable DNS name alone leaves WAN reachability
+unverified. Probe `grafana.prod.fondevilla.io` from outside both the LAN and
+tailnet to verify the routing and firewall. Verify both private paths before
+removing any existing ingress (see RUNBOOK).
 
 ## Staged fleet write proxy allowlist
 

@@ -1,6 +1,6 @@
 # Shared telemetry contract (VFO-68)
 
-Source-side contract for the whole-lab OpenTelemetry rollout. It covers the management cluster, tenant/VPS clusters, standalone Linux hosts, applications, and LLM instrumentation. All actual source identities, rates, Kubernetes selectors, and capacity remain provisional until inventory and live verification. Nothing in this component activates Argo or public telemetry intake.
+Source-side contract for the whole-lab OpenTelemetry rollout. It covers the management cluster, tenant clusters, standalone Linux hosts, applications, and LLM instrumentation. All actual source identities, rates, Kubernetes selectors, and capacity remain provisional until inventory and live verification. Nothing in this component activates Argo or public telemetry intake.
 
 ## Endpoints and backends
 
@@ -71,8 +71,8 @@ Only an application that owns metrics should add `OTEL_METRICS_EXPORTER=otlp`, `
 | --- | --- | --- |
 | Management metrics | Prometheus Operator | native scrape |
 | Management container logs | Promtail now; VFO-69 migration owner later | native Loki push |
-| Tenant/VPS metrics | one cluster Alloy collector per cluster | native remote-write WAL via authenticated proxy |
-| Tenant/VPS node logs | node Alloy DaemonSet | native Loki push |
+| Tenant cluster metrics | one cluster Alloy collector per cluster | native remote-write WAL via authenticated proxy |
+| Tenant cluster node logs | node Alloy DaemonSet | native Loki push |
 | Standalone Linux | Ansible-managed Alloy | source-specific OTLP listener only for app/host OTLP; native paths remain preferred for existing scrape/log sources |
 | Network devices | Unpoller, SNMP exporter, syslog receiver | native paths |
 | Apps/LLM | SDK/instrumentation | OTLP only for app-owned signals |
@@ -87,7 +87,7 @@ For a sender that enforces five-minute freshness, the nominal sender/batch/expor
 
 Prometheus returns HTTP 500 for a permanently too-old point. The pinned Alloy OTLP/HTTP exporter marks that response non-retryable and drops immediately; the fixture proves the drop and absent series. Transport failures and retryable statuses use the finite retry policy. Queue capacity alone is not evidence of a drop: the outage test must observe queue-full/drop diagnostics, eventual drain, and stable failed-request counters. No persistence extension is enabled. Restart, overflow, or expiry can lose OTLP telemetry. Scrape-owning roles' native WAL is separate.
 
-**Native remote-write restart gaps are accepted for the initial rollout (user decision, 2026-12-04).** The PR68 Alloy 1.22.0 fixture retained outage samples in its WAL after an abrupt stop, but did not deliver them after process recreation; fresh collection resumed. Do not equate a persistent WAL with restart replay. Treat the same pinned component in tenant, VPS and host roles as having this limitation until a role/version-specific test proves otherwise. Running-process outage buffering is tested separately. Observe source absence, restarts and synthetic sample continuity as well as queue/drop metrics; the latter do not necessarily count skipped historical samples. Preserve the existing sample-age limits and state paths. No custom replay service or backend/version change is part of this decision.
+**Native remote-write restart gaps are accepted for the initial rollout (user decision, 2026-12-04).** The PR68 Alloy 1.22.0 fixture retained outage samples in its WAL after an abrupt stop, but did not deliver them after process recreation; fresh collection resumed. Do not equate a persistent WAL with restart replay. Treat the same pinned component in tenant and host roles as having this limitation until a role/version-specific test proves otherwise. Running-process outage buffering is tested separately. Observe source absence, restarts and synthetic sample continuity as well as queue/drop metrics; the latter do not necessarily count skipped historical samples. Preserve the existing sample-age limits and state paths. No custom replay service or backend/version change is part of this decision.
 
 ## Operational evidence
 

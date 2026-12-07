@@ -12,7 +12,7 @@ alloy:
       // Durability: all queues below are bounded in memory. A process restart,
       // queue overflow, or retry expiry loses telemetry. No persistent OTLP queue
       // is promised and no preview/experimental persistence component (for example
-      // a file storage extension) is used. Scrape-owning roles (tenant/VPS cluster
+      // a file storage extension) is used. Scrape-owning roles (tenant cluster
       // collectors, VFO-70) keep their separate native remote-write WAL; that WAL
       // is deliberately not used here.
       //

@@ -39,7 +39,6 @@ the VFO-12 design.
 | --- | --- | --- | --- | --- |
 | Management cluster (Talos) | `k8s.fondevilla.io:6443` (VIP 10.1.0.90) | Argo root `in-cluster-*` apps; namespace `prom` authoritative | Prometheus Operator + ServiceMonitors/ScrapeConfigs; Alloy DaemonSet **and** Promtail DaemonSet (duplicate log ownership) | Same Prometheus; Alloy node-scoped log pipeline; Promtail retired (VFO-69) |
 | Tenant clusters (CAPI/Kamaji) | live registration unverified; fleet claims directory holds README only | tenant ApplicationSets staged, not in active root | none in inspected Git | one Alloy cluster collector + node collectors (VFO-70) |
-| VPS cluster | `vps` host `100.108.125.31` (Tailscale) | state unverified here | none | Alloy cluster collector (VFO-70) |
 
 ### Non-Kubernetes Linux hosts
 
@@ -50,7 +49,6 @@ the VFO-12 design.
 | `mini`/`minim4` | 10.1.0.107 | Ansible target | none | Alloy host agent (VFO-71) |
 | `node05`, `node06` | `node0X.fondevilla.io` | Talos members / Ansible targets | kubelet via cluster pipeline | keep cluster pipeline only (no double collection) |
 | `node07`–`node09` (Proxmox) | 10.1.0.17–19 | hypervisor hosts | none | Alloy host agent (VFO-71) |
-| `vps` | 100.108.125.31 | VPS host + watchdog home (VFO-77) | none | Alloy + independent watchdog |
 
 ### Network devices
 
@@ -66,7 +64,7 @@ the VFO-12 design.
 | LiteLLM proxy | `litellm.apps.fondevilla.io` | liveliness 200 **measured**; image `ghcr.io/berriai/litellm-non_root:v1.96.2` (Git); Zot cache `ghcr/berriai/litellm-database:1.92.0` | native OTel + S3 payload callback (VFO-73, VFO-15) |
 | gx10 DS4 | `http://10.1.1.230:8000/v1` | Git + scrape config; not reachable from this environment | OTLP via host Alloy |
 | llm01 Halogen | `:8731` | scraped by Git ScrapeConfig | OTLP/metrics via host Alloy |
-| Workloads (home-assistant, n8n, actual, meshcentral, mosquitto, zigbee2mqtt, hindsight, hermes-agent, hwpo-flex, zot) | `*.apps.fondevilla.io` | Git ApplicationSet | SDK/instrumentation → Alloy (VFO-74) |
+| Workloads (home-assistant, actual, meshcentral, mosquitto, zigbee2mqtt, hindsight, hermes-agent, hwpo-flex, zot) | `*.apps.fondevilla.io` | Git ApplicationSet | SDK/instrumentation → Alloy (VFO-74) |
 
 ## 3. Live state verification
 
@@ -199,7 +197,7 @@ or snapshot accounting matches TSDB bytes.
 | Signal | Retention | Basis | Illustrative estimate | Provisional budget, not capacity acceptance |
 | --- | --- | --- | --- | --- |
 | Metrics | 30 d | logical TSDB bytes and ingestion rate unmeasured | no defensible retained-size estimate yet | **200 GiB starting proposal**; validate 30 days plus WAL/head/compaction and ≥30% headroom |
-| Metrics after onboarding | 30 d | tenant/VPS/host/network growth unmeasured | measure canary workload and project agreed source inventory | expansion requires measured growth and a pool budget |
+| Metrics after onboarding | 30 d | growth from tenant clusters, hosts and network devices unmeasured | measure canary workload and project agreed source inventory | expansion requires measured growth and a pool budget |
 | Logs | 14 d | no live data; old MinIO held ~9.6 GiB total (period unknown) | planning placeholder 1 GiB/d ingested | **~25–40 GiB** stored; re-measure after VFO-66 |
 | Traces | 7 d | no data | 100k spans/d × 500 B × 7 / assumed 4× compression ≈ 84 MiB | **2–5 GiB** provisional reserve, not predicted usage; measure actual traces in VFO-67 |
 | LLM payloads | 7 d | no data | 100 req/d × 20,000 B × 7 ≈ 13 MiB | **2–5 GiB** provisional reserve; full prompts/tool payloads may be much larger, measure in VFO-73 |
@@ -283,8 +281,6 @@ Version-specific cross-checks: [kps 68.4.5 chart][kps68-chart] and
   registration remains unverified.
 - Tenant ApplicationSets and AppProject are staged and must stay inactive until
   VFO-70 reachability gates pass; apply only approved telemetry add-ons.
-- VPS cluster state unverified from this environment; watchdog (VFO-77) must not
-  depend on management stack, Garage or home storage.
 
 ## 8. Remaining rollout gates (not accepted by this baseline)
 

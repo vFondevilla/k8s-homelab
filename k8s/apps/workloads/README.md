@@ -2,8 +2,8 @@
 
 User services belong under this directory.
 
-Each component uses one `base/` and one or more role overlays.
+Each component uses one `base/`. A deployment selects a role overlay.
 
-The standard roles are `management`, `tenant`, and `vps`.
+The standard roles are `management` and `tenant`.
 
 Argo CD `Application` wrappers remain under `k8s/argocd/`.

@@ -194,4 +194,4 @@ With zero idle runners, the controller, discovery service, and scale-set control
 
 Run the repository discovery checks with `python3 -m unittest discover -s k8s/apps/platform/github-arc/overlays/management/tests -v`.
 
-The personal ApplicationSet and the management overlay are intentionally active only through the management Argo tree. Do not add the ARC overlay to tenant or VPS discovery.
+The personal ApplicationSet and the management overlay are intentionally active only through the management Argo tree. Do not add the ARC overlay to tenant discovery.

@@ -9,7 +9,7 @@
    },
    "id": 1,
    "options": {
-    "content": "Whole-lab overview. Retention: metrics 30d, logs 14d, traces 7d, redacted payloads 7d (reader-enforced). Grafana is authenticated HTTPS on LAN **and** Tailscale only; no public exposure.\n\n**Not yet collected (visible gaps, never zero-filled):** tenant/VPS cluster fleet (VFO-70), standalone Linux/GPU hosts (VFO-71), syslog coverage (VFO-72), Garage internal metrics (not scraped), payload reader metrics (PR49 G4).",
+    "content": "Whole-lab overview. Retention: metrics 30d, logs 14d, traces 7d, redacted payloads 7d (reader-enforced). Grafana is authenticated HTTPS on LAN **and** Tailscale only; no public exposure.\n\n**Not yet collected (visible gaps, never zero-filled):** tenant cluster fleet (VFO-70), standalone Linux/GPU hosts (VFO-71), syslog coverage (VFO-72), Garage internal metrics (not scraped), payload reader metrics (PR49 G4).",
     "mode": "markdown"
    },
    "title": "Scope",

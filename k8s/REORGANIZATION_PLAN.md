@@ -120,8 +120,6 @@ These components use `k8s/apps/workloads/<component>/`:
 - Zigbee2MQTT
 - Zot
 
-The n8n component uses `overlays/vps/`. Ansible applies that overlay to `vps-cluster`.
-
 ## Argo ownership
 
 The management ApplicationSet owns active management component Applications.
