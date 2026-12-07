@@ -69,8 +69,11 @@ tracked in [PR #92](https://github.com/vFondevilla/k8s-homelab/pull/92).
   missing series read as gaps instead of stale or zero-filled values. The
   failed oneshot is visible in `systemctl --user --failed` and the user journal.
 
-Check mode previews directories and unit files. Apply mode downloads and
-extracts the release, starts the services, and verifies the exported samples.
+Check mode compares the cached archive to its pinned SHA-256 checksum and
+checks for a nonempty executable in the versioned install directory. It reports
+required downloads and binary repairs alongside directory and unit changes.
+Apply downloads and extracts the release, starts the services, and verifies
+the exported samples.
 
 ## Run
 

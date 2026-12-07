@@ -72,37 +72,29 @@
       loop_control:
         label: '{{ item }}'
 
-    - name: Inspect the cached node_exporter release archive
+    - name: Preview the pinned node_exporter archive download
       ansible.builtin.stat:
         path: '{{ node_exporter_cache_dir }}/{{ node_exporter_archive }}'
-        get_checksum: false
+        checksum_algorithm: sha256
         get_mime: false
         get_attributes: false
       register: node_exporter_archive_cache
+      changed_when: >-
+        ('sha256:' ~ (node_exporter_archive_cache.stat.checksum | default('')))
+        != node_exporter_checksums[ansible_facts.architecture]
+      when: ansible_check_mode
 
-    - name: Inspect the installed node_exporter binary
+    - name: Preview installation of the pinned node_exporter executable
       ansible.builtin.stat:
         path: '{{ node_exporter_install_dir }}/node_exporter'
         get_checksum: false
         get_mime: false
         get_attributes: false
       register: node_exporter_binary
-
-    - name: Require a usable pinned node_exporter binary in check mode
-      ansible.builtin.assert:
-        that:
-          - node_exporter_binary.stat.exists
-          - node_exporter_binary.stat.isreg
-          - node_exporter_binary.stat.executable | default(false)
-          - node_exporter_binary.stat.size | default(0) > 0
-        fail_msg: >-
-          The pinned node_exporter {{ node_exporter_version }} binary is missing
-          or unusable on {{ inventory_hostname }}:
-          {{ node_exporter_install_dir }}/node_exporter is
-          {{ 'absent' if not node_exporter_binary.stat.exists else 'not an executable regular file with content' }}.
-          A normal run would
-          {{ 'download and extract ' ~ node_exporter_archive if not node_exporter_archive_cache.stat.exists else 're-extract the cached ' ~ node_exporter_archive }}.
-        quiet: true
+      changed_when: >-
+        not (node_exporter_binary.stat.isreg | default(false))
+        or not (node_exporter_binary.stat.executable | default(false))
+        or (node_exporter_binary.stat.size | default(0)) == 0
       when: ansible_check_mode
 
     - name: Download the pinned node_exporter release archive
@@ -186,7 +178,9 @@
         scope: user
         enabled: true
         daemon_reload: '{{ node_exporter_unit.changed }}'
-        state: "{{ 'restarted' if node_exporter_unit.changed or node_exporter_release.changed else 'started' }}"
+        state: >-
+          {{ 'restarted' if node_exporter_unit.changed or node_exporter_release.changed
+             or node_exporter_binary.changed else 'started' }}
       environment:
         XDG_RUNTIME_DIR: '/run/user/{{ ansible_facts.user_uid }}'
       when: not ansible_check_mode or node_exporter_unit_before.stat.exists
