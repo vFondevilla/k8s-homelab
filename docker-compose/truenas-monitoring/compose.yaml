@@ -1,73 +1,33 @@
-# TrueNAS SCALE 25.10 Docker Custom App: upstream Prometheus node_exporter
-# v1.10.2 for the TrueNAS monitoring design
-# (k8s/apps/platform/prometheus/TRUENAS-MONITORING.md).
-#
-# The management Prometheus (namespace prom) scrapes this target through the
-# truenas-node ScrapeConfig
-# (k8s/apps/platform/prometheus/overlays/management/scrapeconfig-truenas.yaml)
-# every 30s with a 10s timeout. Operator runbook: README.md in this directory.
-#
-# Exposure contract: the listener binds the management-LAN address only
-# (10.1.0.3:9100). It never binds 0.0.0.0, so the storage VLAN that carries the
-# iSCSI portal (10.254.0.3:3260) cannot reach the metrics endpoint. Do not
-# change --web.listen-address to a wildcard or to a 10.254.0.0/24 address.
 services:
   node-exporter:
-    # Upstream image; the same build is mirrored at
-    # quay.io/prometheus/node-exporter:v1.10.2. Pinned like the LLM-host
-    # node_exporter (ansible/llm-host-metrics.yml uses the same version).
     image: prom/node-exporter:v1.10.2
     container_name: truenas-node-exporter
     restart: unless-stopped
-    # Host networking so the exporter sees the NAS VM's real interfaces, block
-    # devices and OpenZFS kernel counters, and can bind 10.1.0.3 directly.
     network_mode: host
-    # The image already runs as nobody (USER nobody, uid/gid 65534); pin it so
-    # the textfile read contract in README.md stays explicit and reproducible.
     user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     volumes:
-      # Read-only host procfs/sysfs. The collectors read the NAS kernel through
-      # --path.procfs/--path.sysfs below, never the container's own namespaces.
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
-      # The ZFS sampler's atomic *.prom output on the persistent dataset
-      # (flash/truenas-monitoring). Read-only: the app only reads the result;
-      # the per-minute Cron Job writes it. The directory must exist before the
-      # app starts and be readable by uid 65534 (see README.md).
       - /mnt/flash/truenas-monitoring/textfile:/host/textfile:ro
     command:
-      # Bind the management-LAN address only (see exposure contract above).
       - --web.listen-address=10.1.0.3:9100
       - --path.procfs=/host/proc
       - --path.sysfs=/host/sys
-      # textfile collector: exposes the sampler's *.prom files (truenas_*
-      # gauges) published by the Cron Job.
-      - --collector.textfile
-      - --collector.textfile.directory=/host/textfile
-      # Collectors selected for the TrueNAS Storage / Performance dashboards.
-      # stat: node_boot_time_seconds (uptime), forks, interrupts, context
-      # switches. cpu/loadavg/meminfo: CPU busy, load, available RAM.
-      - --collector.stat
+      - --collector.disable-defaults
       - --collector.cpu
+      - --collector.diskstats
+      - --collector.hwmon
       - --collector.loadavg
       - --collector.meminfo
-      # diskstats: per-disk throughput, IOPS, latency, busy time, queue depth
-      # (node_disk_*). netdev: interface RX/TX, errors, drops (node_network_*).
-      - --collector.diskstats
       - --collector.netdev
-      # hwmon: temperature sensors when the VM exposes them (node_hwmon_*).
-      - --collector.hwmon
-      # zfs: ARC size/hit-ratio kstats plus pool I/O and state. The unbounded
-      # node_zfs_zpool_dataset_* objset series are dropped at ingestion by the
-      # ScrapeConfig metricRelabelings, not here.
-      - --collector.zfs
+      - --collector.stat
+      - --collector.textfile
+      - --collector.textfile.directory=/host/textfile
       - --collector.time
       - --collector.uname
       - --collector.vmstat
-      # Capacity comes from the ZFS sampler (truenas_* gauges). The filesystem
-      # collector would need the host root bind-mounted (--path.rootfs), which
-      # this app deliberately does not do, so it is disabled to avoid
-      # statfs errors against host mount points that are absent in-container.
-      - --no-collector.filesystem
+      - --collector.zfs
