@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alloy-node-logs
+nameSuffix: -canary
+resources:
+  - ../../alloy/node-collector
+patches:
+  - target:
+      kind: ClusterRoleBinding
+      name: alloy-logs
+    patch: |-
+      - op: replace
+        path: /subjects/0/namespace
+        value: alloy-node-logs
+  - target:
+      kind: DaemonSet
+      name: alloy-logs
+    path: canary-pod.yaml

@@ -1,0 +1,75 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: alloy-node-logs-pods
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: apps/v1
+    kind: DaemonSet
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: alloy-node-logs
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+  variables:
+    - name: pod
+      expression: object.spec
+    - name: template
+      expression: params.spec.template.spec
+  validations:
+    - expression: >-
+        request.subResource == "" && !has(variables.pod.ephemeralContainers) &&
+        (request.operation != "CREATE" || request.userInfo.username in
+          ["system:serviceaccount:kube-system:daemon-set-controller", "system:kube-controller-manager"]) &&
+        object.metadata.ownerReferences.exists(o, o.kind == "DaemonSet" && o.name == params.metadata.name &&
+          o.uid == params.metadata.uid && has(o.controller) && o.controller) &&
+        object.metadata.labels["app.kubernetes.io/instance"] == "alloy-logs" &&
+        object.metadata.labels["app.kubernetes.io/name"] == "alloy" &&
+        variables.pod.serviceAccountName == "alloy-logs-canary"
+      message: Only pods owned and created by the reviewed DaemonSet are admitted.
+    - expression: >-
+        (!has(variables.pod.hostNetwork) || !variables.pod.hostNetwork) &&
+        (!has(variables.pod.hostPID) || !variables.pod.hostPID) &&
+        (!has(variables.pod.hostIPC) || !variables.pod.hostIPC) &&
+        (!has(variables.pod.securityContext) || variables.pod.securityContext == variables.template.securityContext)
+      message: Use the reviewed pod security context and isolated namespaces.
+    - expression: >-
+        variables.pod.volumes.filter(v, has(v.hostPath)).size() == 2 &&
+        variables.pod.volumes.all(v,
+          (v.name == "host-pods-log" && has(v.hostPath) && v.hostPath.path == "/var/log/pods" && v.hostPath.type == "Directory") ||
+          (v.name == "alloy-data" && has(v.hostPath) && v.hostPath.path == "/var/lib/alloy/data/alloy-logs-canary" && v.hostPath.type == "DirectoryOrCreate") ||
+          (v.name == "config" && has(v.configMap) && v.configMap.name == "alloy-logs-canary") ||
+          (v.name.startsWith("kube-api-access-") && has(v.projected)))
+      message: Only the pod-log directory, collector positions, collector config and service account token volumes are allowed.
+    - expression: >-
+        variables.pod.containers.size() == 2 && variables.pod.initContainers.size() == 1 &&
+        (variables.pod.containers + variables.pod.initContainers).all(c,
+          (variables.template.containers + variables.template.initContainers).exists(t,
+            c.name == t.name && c.image == t.image && c.securityContext == t.securityContext &&
+            c.?command.orValue([]) == t.?command.orValue([]) && c.?args.orValue([]) == t.?args.orValue([]) &&
+            c.?env.orValue([]) == t.?env.orValue([]) && !has(c.envFrom)) &&
+          !has(c.volumeDevices) && !has(c.lifecycle) &&
+          c.volumeMounts.all(m,
+            !has(m.subPath) && !has(m.subPathExpr) && !has(m.mountPropagation) &&
+            ((c.name == "alloy" && m.name == "host-pods-log" && m.mountPath == "/var/log/pods" && m.readOnly) ||
+             (c.name in ["alloy","prepare-alloy-data"] && m.name == "alloy-data" && m.mountPath == "/tmp/alloy-state") ||
+             (c.name in ["alloy","config-reloader"] && m.name == "config" && m.mountPath == "/etc/alloy") ||
+             (m.name.startsWith("kube-api-access-") && m.mountPath == "/var/run/secrets/kubernetes.io/serviceaccount" && m.readOnly))))
+      message: Collector images, commands, environment, privileges and mounts must match the reviewed workload.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: alloy-node-logs-pods
+spec:
+  policyName: alloy-node-logs-pods
+  paramRef:
+    name: alloy-logs-canary
+    namespace: alloy-node-logs
+    parameterNotFoundAction: Deny
+  validationActions: [Deny]
