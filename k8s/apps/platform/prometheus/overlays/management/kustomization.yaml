@@ -5,8 +5,10 @@ resources:
   - scrapeconfig-external.yaml
   - scrapeconfig-local-llm.yaml
   - scrapeconfig-gx10-vllm.yaml
+  - scrapeconfig-truenas.yaml
   - core-access.yaml
   - core-storage-rule.yaml
+  - truenas-rules.yaml
 configMapGenerator:
   - name: grafana-core-datasources
     namespace: prom
@@ -60,6 +62,22 @@ configMapGenerator:
     namespace: prom
     files:
       - dashboards/host-hardware.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+  - name: grafana-dashboard-truenas-storage
+    namespace: prom
+    files:
+      - dashboards/truenas-storage.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+  - name: grafana-dashboard-truenas-performance
+    namespace: prom
+    files:
+      - dashboards/truenas-performance.json
     options:
       disableNameSuffixHash: true
       labels:
