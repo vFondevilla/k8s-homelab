@@ -18,7 +18,7 @@
         "start_time": 1765000000,
         "end_time": 0,
         "to_examine": 3985729650688,
-        "examined": 996432412672,
+        "examined": 1992864825344,
         "skipped": 0,
         "processed": 0,
         "errors": 0,
@@ -27,7 +27,7 @@
         "scrub_pause": 0,
         "scrub_spent_paused": 0,
         "issued_bytes_per_scan": 0,
-        "issued": 0
+        "issued": 996432412672
       },
       "vdevs": {
         "flash": {

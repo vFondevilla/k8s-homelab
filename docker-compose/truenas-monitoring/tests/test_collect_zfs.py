@@ -98,13 +98,6 @@ def expected_vdev_samples(vdevs=VDEV_FIXTURE):
     return expected
 
 
-class CommandResult:
-    def __init__(self, returncode, stdout, stderr=""):
-        self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = stderr
-
-
 def fake_runner(responses, calls=None):
     def run(argv, timeout=collect_zfs.COMMAND_TIMEOUT_SECONDS):
         if calls is not None:
@@ -112,10 +105,7 @@ def fake_runner(responses, calls=None):
         response = responses[" ".join(argv[:2])]
         if isinstance(response, BaseException):
             raise response
-        if len(response) == 3:
-            return CommandResult(*response)
-        returncode, stdout = response
-        return CommandResult(returncode, stdout)
+        return subprocess.CompletedProcess(argv, *response)
     return run
 
 
@@ -177,7 +167,7 @@ class CollectZfsTests(unittest.TestCase):
             _, _, calls = run_sampler(directory, normal_responses())
             self.assertEqual([argv for argv, _ in calls], [
                 ["zpool", "list", "-Hp", "-o", "name,size,alloc,free,health"],
-                ["zfs", "list", "-Hp", "-o", "name,used,avail,usedbysnaps,quota,refquota",
+                ["zfs", "list", "-Hp", "-o", "name,used,available,usedbysnapshots,quota,refquota",
                  "flash", "SSD", "main_pool",
                  "flash/democratic-csi/control-plane/iscsi",
                  "flash/democratic-csi/control-plane/nfs",
@@ -284,6 +274,15 @@ class CollectZfsTests(unittest.TestCase):
                 ("truenas_zfs_collection_success", ""): "0",
             })
 
+    def test_command_error_with_partial_output_is_a_core_failure(self):
+        for key in ("zpool list", "zfs list"):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                responses = normal_responses()
+                responses[key] = (2, responses[key][1])
+                code, text, _ = run_sampler(Path(tmp), responses)
+                self.assertEqual(code, 1)
+                self.assertEqual(parse_samples(text), {("truenas_zfs_collection_success", ""): "0"})
+
     def test_status_timeout_leaves_gap_but_keeps_capacity(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -366,30 +365,44 @@ class CollectZfsTests(unittest.TestCase):
                 sorted([collect_zfs.OUTPUT_FILENAME, collect_zfs.LOCK_FILENAME]),
             )
 
+    def test_published_textfile_is_readable_by_exporter_after_each_replace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / collect_zfs.OUTPUT_FILENAME
+            previous_umask = os.umask(0o077)
+            try:
+                for _ in range(2):
+                    run_sampler(directory, normal_responses())
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                    path.chmod(0o600)
+            finally:
+                os.umask(previous_umask)
+
 
 class CollectStatusTests(unittest.TestCase):
     def test_resilver_with_valid_denominator_publishes_ratio(self):
         payload = {"pools": {"flash": {"scan_stats": {
             "function": "RESILVER", "state": "SCANNING",
-            "to_examine": 1000, "examined": 250,
+            "to_examine": 1000, "skipped": 200, "issued": 200, "examined": 900,
         }}}}
         _, scan = collect_zfs.collect_status(payload)
         self.assertEqual(scan, [("flash", "resilver", 0.25)])
 
     def test_invalid_denominator_is_a_gap(self):
-        payload = {"pools": {"flash": {"scan_stats": {
-            "function": "SCRUB", "state": "SCANNING",
-            "to_examine": 0, "examined": 0,
-        }}}}
-        _, scan = collect_zfs.collect_status(payload)
-        self.assertEqual(scan, [])
+        for total, skipped in ((0, 0), (100, 100), (100, 150)):
+            payload = {"pools": {"flash": {"scan_stats": {
+                "function": "SCRUB", "state": "SCANNING",
+                "to_examine": total, "skipped": skipped, "issued": 0,
+            }}}}
+            _, scan = collect_zfs.collect_status(payload)
+            self.assertEqual(scan, [])
 
     def test_finished_or_unknown_scan_is_a_gap(self):
         for state, function in (("FINISHED", "SCRUB"), ("SCANNING", "NONE"),
                                 ("SCANNING", "ERRORSCRUB")):
             payload = {"pools": {"flash": {"scan_stats": {
                 "function": function, "state": state,
-                "to_examine": 100, "examined": 50,
+                "to_examine": 100, "skipped": 0, "issued": 50,
             }}}}
             _, scan = collect_zfs.collect_status(payload)
             self.assertEqual(scan, [], (function, state))
@@ -458,8 +471,8 @@ class ParsingTests(unittest.TestCase):
 
     def test_label_string_escapes_quotes_and_backslashes(self):
         self.assertEqual(
-            collect_zfs.label_string((("pool", 'a"b\\c'),)),
-            '{pool="a\\"b\\\\c"}',
+            collect_zfs.label_string((("pool", 'a"b\\c\nd'),)),
+            '{pool="a\\"b\\\\c\\nd"}',
         )
         self.assertEqual(collect_zfs.label_string(()), "")
 

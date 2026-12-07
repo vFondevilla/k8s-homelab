@@ -20,7 +20,7 @@ CSI_PARENTS = (
 )
 DATASETS = POOLS + CSI_PARENTS
 POOL_PROPERTIES = "name,size,alloc,free,health"
-DATASET_PROPERTIES = "name,used,avail,usedbysnaps,quota,refquota"
+DATASET_PROPERTIES = "name,used,available,usedbysnapshots,quota,refquota"
 COMMAND_TIMEOUT_SECONDS = 10
 OUTPUT_FILENAME = "truenas-zfs.prom"
 LOCK_FILENAME = ".collect-zfs.lock"
@@ -114,7 +114,7 @@ def collect_datasets(stdout):
                 "used_by_snapshots": parse_count(fields[3]),
             }
             for name, text in (("quota", fields[4]), ("refquota", fields[5])):
-                if text != "none":
+                if text not in ("0", "none"):
                     entry[name] = parse_count(text)
         except ValueError:
             continue
@@ -129,9 +129,9 @@ def iter_leaf_vdevs(section):
         if not isinstance(vdev, dict):
             continue
         children = vdev.get("vdevs")
-        if isinstance(children, dict) and children:
+        if "vdevs" in vdev:
             yield from iter_leaf_vdevs(children)
-        else:
+        elif vdev.get("vdev_type") != "root":
             yield name, vdev
 
 
@@ -156,12 +156,12 @@ def collect_status(payload):
         if not isinstance(scan, dict) or scan.get("state") != "SCANNING":
             continue
         function = SCAN_FUNCTIONS.get(scan.get("function"))
-        total = scan.get("to_examine")
-        examined = scan.get("examined")
-        if function is None or not isinstance(total, int) or not isinstance(examined, int):
+        total, skipped, issued = (scan.get(key) for key in ("to_examine", "skipped", "issued"))
+        if function is None or any(type(n) is not int or n < 0 for n in (total, skipped, issued)):
             continue
-        if total > 0 and examined >= 0:
-            scan_progress.append((pool, function, examined / total))
+        # Match the "% done" in zpool status. Examined blocks can still be queued for I/O.
+        if total > skipped:
+            scan_progress.append((pool, function, issued / (total - skipped)))
     return vdev_errors, scan_progress
 
 
@@ -170,7 +170,7 @@ def label_string(labels):
         return ""
     parts = []
     for key, value in labels:
-        escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+        escaped = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
         parts.append(f'{key}="{escaped}"')
     return "{" + ",".join(parts) + "}"
 
@@ -251,6 +251,8 @@ def write_atomic(output_dir, filename, text):
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()
+            # The NAS cron user and the Node Exporter container have different UIDs.
+            os.fchmod(handle.fileno(), 0o644)
             os.fsync(handle.fileno())
         os.replace(temp_path, os.path.join(output_dir, filename))
     except BaseException:
@@ -262,32 +264,29 @@ def write_atomic(output_dir, filename, text):
 
 
 def sample():
-    pools = {}
     try:
-        pools = collect_pools(
-            run_command(["zpool", "list", "-Hp", "-o", POOL_PROPERTIES]).stdout
-        )
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        pools = {}
-    datasets = {}
-    try:
-        datasets = collect_datasets(
-            run_command(["zfs", "list", "-Hp", "-o", DATASET_PROPERTIES, *DATASETS]).stdout
-        )
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        datasets = {}
+        pool_list = run_command(["zpool", "list", "-Hp", "-o", POOL_PROPERTIES])
+        pool_list.check_returncode()
+        pools = collect_pools(pool_list.stdout)
+        dataset_list = run_command(["zfs", "list", "-Hp", "-o", DATASET_PROPERTIES, *DATASETS])
+        # zfs list exits 1 if an optional CSI parent is missing, but prints the other rows.
+        if dataset_list.returncode not in (0, 1):
+            dataset_list.check_returncode()
+        datasets = collect_datasets(dataset_list.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"ZFS capacity collection failed: {error}", file=sys.stderr)
+        return {}, {}, [], [], False
     core_ok = all(pool in pools for pool in POOLS) and all(
         pool in datasets for pool in POOLS
     )
     vdev_errors, scan_progress = [], []
     if core_ok:
         try:
-            payload = json.loads(
-                run_command(["zpool", "status", "-j", "--json-int"]).stdout
-            )
-            vdev_errors, scan_progress = collect_status(payload)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            pass
+            status = run_command(["zpool", "status", "-j", "--json-int"])
+            status.check_returncode()
+            vdev_errors, scan_progress = collect_status(json.loads(status.stdout))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"ZFS status details unavailable: {error}", file=sys.stderr)
     return pools, datasets, vdev_errors, scan_progress, core_ok
 
 
@@ -304,16 +303,12 @@ def main(argv=None):
 
     output_dir = args.output_dir
     os.makedirs(output_dir, exist_ok=True)
-    lock_fd = os.open(
-        os.path.join(output_dir, LOCK_FILENAME), os.O_CREAT | os.O_RDWR, 0o644
-    )
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(lock_fd)
-        print("another collect-zfs run is in progress; skipping", file=sys.stderr)
-        return 0
-    try:
+    with open(os.path.join(output_dir, LOCK_FILENAME), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another collect-zfs run is in progress; skipping", file=sys.stderr)
+            return 0
         pools, datasets, vdev_errors, scan_progress, core_ok = sample()
         if core_ok:
             success = 1
@@ -331,8 +326,6 @@ def main(argv=None):
             pools, datasets, vdev_errors, scan_progress, success, last_success
         )
         write_atomic(output_dir, OUTPUT_FILENAME, text)
-    finally:
-        os.close(lock_fd)
     return 0 if core_ok else 1
 
 
