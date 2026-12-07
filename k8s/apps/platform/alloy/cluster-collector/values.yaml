@@ -1,5 +1,5 @@
-# Staged VFO-69 cluster-wide events collector. Source-only; not registered
-# with Argo. Single replica so Kubernetes events have exactly one owner.
+# VFO-69 cluster-wide Events collector, provisioned by the alloy-events
+# management overlay. A single replica owns the Kubernetes Events watch.
 alloy:
   configMap:
     create: true
