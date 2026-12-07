@@ -1,7 +1,7 @@
 {
   "uid": "truenas-performance",
   "title": "TrueNAS Performance",
-  "description": "NAS device-level performance from node_exporter v1.10.2 on TrueNAS (job=truenas-node): CPU busy, load, uptime, available RAM, ZFS ARC size and hit ratio, per-disk throughput, IOPS, mean read/write latency, busy time and average queue depth, interface RX/TX, errors and drops, and temperatures when sensors exist. Native counters are rated with $__rate_interval. Device-level I/O stays separate from the client view of NFS or iSCSI latency. See TRUENAS-MONITORING.md.",
+  "description": "NAS VM performance from Linux disk, CPU, memory, interface, sensor and OpenZFS ARC counters.",
   "tags": [
     "truenas",
     "node-exporter",
@@ -85,7 +85,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "CPU busy",
-      "description": "Share of CPU time not idle, averaged over all logical CPUs.",
+      "description": "Average CPU utilization across the NAS VM’s logical processors.",
       "gridPos": {
         "x": 0,
         "y": 0,
@@ -120,7 +120,8 @@
         {
           "refId": "A",
           "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{job=\"truenas-node\",mode=\"idle\"}[$__rate_interval])))",
-          "legendFormat": "busy"
+          "legendFormat": "busy",
+          "interval": "30s"
         }
       ]
     },
@@ -274,7 +275,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "ZFS ARC size",
-      "description": "Current ARC size in bytes from the OpenZFS arcstats kstat via the node_exporter zfs collector. A gap means the collector or kstat is unavailable, not a zero-byte ARC.",
+      "description": "Memory currently occupied by the ZFS adaptive replacement cache.",
       "gridPos": {
         "x": 8,
         "y": 8,
@@ -316,7 +317,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "ZFS ARC hit ratio",
-      "description": "ARC hits as a share of hits plus misses over $__rate_interval. An idle ARC has no ratio sample; gaps are not zero percent.",
+      "description": "Share of ARC accesses served from cache during the rate window. The ratio requires at least one access.",
       "gridPos": {
         "x": 16,
         "y": 8,
@@ -350,8 +351,9 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * rate(node_zfs_arc_hits{job=\"truenas-node\"}[$__rate_interval]) / (rate(node_zfs_arc_hits{job=\"truenas-node\"}[$__rate_interval]) + rate(node_zfs_arc_misses{job=\"truenas-node\"}[$__rate_interval]))",
-          "legendFormat": "hit ratio"
+          "expr": "100 * rate(node_zfs_arc_hits{job=\"truenas-node\"}[$__rate_interval]) / ((rate(node_zfs_arc_hits{job=\"truenas-node\"}[$__rate_interval]) + rate(node_zfs_arc_misses{job=\"truenas-node\"}[$__rate_interval])) > 0)",
+          "legendFormat": "hit ratio",
+          "interval": "30s"
         }
       ]
     },
@@ -393,7 +395,8 @@
         {
           "refId": "A",
           "expr": "rate(node_disk_read_bytes_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval])",
-          "legendFormat": "{{device}} read"
+          "legendFormat": "{{device}} read",
+          "interval": "30s"
         }
       ]
     },
@@ -435,7 +438,8 @@
         {
           "refId": "A",
           "expr": "rate(node_disk_written_bytes_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval])",
-          "legendFormat": "{{device}} write"
+          "legendFormat": "{{device}} write",
+          "interval": "30s"
         }
       ]
     },
@@ -477,12 +481,14 @@
         {
           "refId": "A",
           "expr": "rate(node_disk_reads_completed_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval])",
-          "legendFormat": "{{device}} read"
+          "legendFormat": "{{device}} read",
+          "interval": "30s"
         },
         {
           "refId": "B",
           "expr": "rate(node_disk_writes_completed_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval])",
-          "legendFormat": "{{device}} write"
+          "legendFormat": "{{device}} write",
+          "interval": "30s"
         }
       ]
     },
@@ -490,7 +496,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Mean disk latency",
-      "description": "Rate of completed device time divided by the rate of completed operations on the same device, in seconds. An idle device has no latency sample; gaps are not zero. Device-level I/O is separate from the client view of NFS or iSCSI latency.",
+      "description": "Mean time per completed read or write on the selected block device. Only intervals with completed operations have a latency value.",
       "gridPos": {
         "x": 12,
         "y": 24,
@@ -523,13 +529,15 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(node_disk_read_time_seconds_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval]) / rate(node_disk_reads_completed_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval])",
-          "legendFormat": "{{device}} read"
+          "expr": "rate(node_disk_read_time_seconds_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval]) / (rate(node_disk_reads_completed_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval]) > 0)",
+          "legendFormat": "{{device}} read",
+          "interval": "30s"
         },
         {
           "refId": "B",
-          "expr": "rate(node_disk_write_time_seconds_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval]) / rate(node_disk_writes_completed_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval])",
-          "legendFormat": "{{device}} write"
+          "expr": "rate(node_disk_write_time_seconds_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval]) / (rate(node_disk_writes_completed_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval]) > 0)",
+          "legendFormat": "{{device}} write",
+          "interval": "30s"
         }
       ]
     },
@@ -572,7 +580,8 @@
         {
           "refId": "A",
           "expr": "100 * rate(node_disk_io_time_seconds_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval])",
-          "legendFormat": "{{device}}"
+          "legendFormat": "{{device}}",
+          "interval": "30s"
         }
       ]
     },
@@ -580,7 +589,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Average queue depth",
-      "description": "Rate of weighted I/O time: the average number of requests queued or in service per device.",
+      "description": "Average number of requests queued or in service per block device, calculated from weighted I/O time.",
       "gridPos": {
         "x": 12,
         "y": 32,
@@ -614,7 +623,8 @@
         {
           "refId": "A",
           "expr": "rate(node_disk_io_time_weighted_seconds_total{job=\"truenas-node\",device=~\"$device\"}[$__rate_interval])",
-          "legendFormat": "{{device}}"
+          "legendFormat": "{{device}}",
+          "interval": "30s"
         }
       ]
     },
@@ -622,7 +632,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Interface RX/TX",
-      "description": "Bytes per second received and transmitted per interface. Select the management and storage interfaces with the interface filter; a gap means the interface counter is unavailable.",
+      "description": "Receive and transmit throughput on the selected NAS interfaces.",
       "gridPos": {
         "x": 0,
         "y": 40,
@@ -656,12 +666,14 @@
         {
           "refId": "A",
           "expr": "rate(node_network_receive_bytes_total{job=\"truenas-node\",device=~\"$interface\"}[$__rate_interval])",
-          "legendFormat": "{{device}} rx"
+          "legendFormat": "{{device}} rx",
+          "interval": "30s"
         },
         {
           "refId": "B",
           "expr": "rate(node_network_transmit_bytes_total{job=\"truenas-node\",device=~\"$interface\"}[$__rate_interval])",
-          "legendFormat": "{{device}} tx"
+          "legendFormat": "{{device}} tx",
+          "interval": "30s"
         }
       ]
     },
@@ -703,12 +715,14 @@
         {
           "refId": "A",
           "expr": "rate(node_network_receive_errs_total{job=\"truenas-node\",device=~\"$interface\"}[$__rate_interval])",
-          "legendFormat": "{{device}} rx errs"
+          "legendFormat": "{{device}} rx errs",
+          "interval": "30s"
         },
         {
           "refId": "B",
           "expr": "rate(node_network_transmit_errs_total{job=\"truenas-node\",device=~\"$interface\"}[$__rate_interval])",
-          "legendFormat": "{{device}} tx errs"
+          "legendFormat": "{{device}} tx errs",
+          "interval": "30s"
         }
       ]
     },
@@ -716,7 +730,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Interface drops",
-      "description": "Received and dropped packet events per second per interface.",
+      "description": "Receive and transmit packet drops per second on each selected interface.",
       "gridPos": {
         "x": 18,
         "y": 40,
@@ -750,12 +764,14 @@
         {
           "refId": "A",
           "expr": "rate(node_network_receive_drop_total{job=\"truenas-node\",device=~\"$interface\"}[$__rate_interval])",
-          "legendFormat": "{{device}} rx drops"
+          "legendFormat": "{{device}} rx drops",
+          "interval": "30s"
         },
         {
           "refId": "B",
           "expr": "rate(node_network_transmit_drop_total{job=\"truenas-node\",device=~\"$interface\"}[$__rate_interval])",
-          "legendFormat": "{{device}} tx drops"
+          "legendFormat": "{{device}} tx drops",
+          "interval": "30s"
         }
       ]
     },
@@ -763,7 +779,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "Temperatures",
-      "description": "Hardware monitor temperatures per chip and sensor. Plotted only when the VM exposes sensors; no series means no sensor, not a zero reading.",
+      "description": "Temperatures by chip and sensor when the NAS VM exposes hardware monitoring.",
       "gridPos": {
         "x": 0,
         "y": 48,
@@ -800,6 +816,14 @@
           "legendFormat": "{{chip}}/{{sensor}}"
         }
       ]
+    }
+  ],
+  "links": [
+    {
+      "type": "link",
+      "title": "TrueNAS Storage",
+      "url": "/d/truenas-storage",
+      "keepTime": true
     }
   ]
 }

@@ -2,7 +2,7 @@
 
 The opening Grafana panel answers “how much can this dataset still write?”.
 It reads the ZFS filesystem's `available` property in bytes. Pool physical
-free space gets its own column and trend. Datasets on the same pool can draw
+free space has its own graph. Datasets on the same pool can draw
 from the same free space, so each appears individually.
 
 ## What the capacity figures mean
@@ -73,7 +73,8 @@ client view of NFS or iSCSI latency.
 
 Provision both JSON dashboards through the active management overlay's
 `grafana_dashboard: "1"` ConfigMaps with datasource UID `prometheus`. Use a
-PrometheusRule for a missing/down target or stale sampler (three minutes),
+PrometheusRule for a missing/down target, a reachable exporter missing its
+first successful ZFS sample, or a stale sampler (three minutes),
 an unhealthy pool (two minutes), and low space (15 minutes). Initial warning
 thresholds are physical free below 15% per data pool and dataset available
 below 32 GiB per monitored CSI parent. Restrict storage alerts to fresh

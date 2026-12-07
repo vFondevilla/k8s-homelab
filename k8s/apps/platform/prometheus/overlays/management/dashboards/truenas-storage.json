@@ -1,7 +1,7 @@
 {
   "uid": "truenas-storage",
   "title": "TrueNAS Storage",
-  "description": "TrueNAS SCALE ZFS capacity: dataset available bytes (how much can still write), pool physical free, allocated, size and percent allocated, snapshot usage and finite quotas, pool health, leaf vdev errors and active scrub/resilver progress. Sourced from the truenas-node node_exporter textfile ZFS sampler. Capacity and health panels require a successful sample less than three minutes old and show No data otherwise. See TRUENAS-MONITORING.md.",
+  "description": "Writable space per filesystem, raw pool capacity, snapshot usage and ZFS health for the TrueNAS appliance.",
   "tags": [
     "truenas",
     "zfs",
@@ -84,12 +84,12 @@
       "id": 1,
       "type": "stat",
       "title": "Dataset available",
-      "description": "How much each monitored dataset can still write, from the ZFS available property. Datasets on the same pool draw from the same pool free space, so each appears individually. Requires a successful ZFS sample less than three minutes old; otherwise No data.",
+      "description": "Space each filesystem can still write. Several datasets can draw from the same pool. Values come from successful ZFS samples less than three minutes old.",
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 12,
-        "h": 5
+        "w": 24,
+        "h": 6
       },
       "datasource": {
         "type": "prometheus",
@@ -112,9 +112,9 @@
         "overrides": []
       },
       "options": {
-        "colorMode": "value",
+        "colorMode": "none",
         "graphMode": "none",
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "reduceOptions": {
           "values": false,
           "calcs": [
@@ -137,12 +137,12 @@
       "id": 2,
       "type": "stat",
       "title": "Exporter up",
-      "description": "Scrape reachability of the truenas-node target (node_exporter plus the textfile ZFS sampler).",
+      "description": "Prometheus scrape status for the TrueNAS Node Exporter.",
       "gridPos": {
-        "x": 12,
-        "y": 0,
-        "w": 4,
-        "h": 5
+        "x": 0,
+        "y": 6,
+        "w": 8,
+        "h": 4
       },
       "datasource": {
         "type": "prometheus",
@@ -205,12 +205,12 @@
       "id": 3,
       "type": "stat",
       "title": "ZFS collection",
-      "description": "Result of the core ZFS collection in the latest scrape: 1 when the sampler reported success, 0 when it failed.",
+      "description": "Result of the latest attempt to collect ZFS pool and dataset properties.",
       "gridPos": {
-        "x": 16,
-        "y": 0,
-        "w": 4,
-        "h": 5
+        "x": 8,
+        "y": 6,
+        "w": 8,
+        "h": 4
       },
       "datasource": {
         "type": "prometheus",
@@ -273,12 +273,12 @@
       "id": 4,
       "type": "stat",
       "title": "Sample age",
-      "description": "Age of the last successful ZFS collection. Capacity and health panels only trust samples younger than 180 seconds.",
+      "description": "Time since the last successful ZFS collection. The cutoff for capacity and health panels is three minutes.",
       "gridPos": {
-        "x": 20,
-        "y": 0,
-        "w": 4,
-        "h": 5
+        "x": 16,
+        "y": 6,
+        "w": 8,
+        "h": 4
       },
       "datasource": {
         "type": "prometheus",
@@ -330,10 +330,10 @@
       "id": 5,
       "type": "timeseries",
       "title": "Dataset available history",
-      "description": "Available bytes per dataset over time. Gaps and No data mean no fresh sample, not zero headroom.",
+      "description": "Filesystem headroom over time. Gaps indicate a missing, failed or stale sample.",
       "gridPos": {
         "x": 0,
-        "y": 5,
+        "y": 10,
         "w": 12,
         "h": 8
       },
@@ -372,10 +372,10 @@
       "id": 6,
       "type": "timeseries",
       "title": "Pool physical free",
-      "description": "Pool physical free bytes. This is raw pool accounting and is distinct from any dataset's available capacity.",
+      "description": "Free physical bytes reported by zpool list. Usable dataset capacity also reflects redundancy, reserves and quotas.",
       "gridPos": {
         "x": 12,
-        "y": 5,
+        "y": 10,
         "w": 12,
         "h": 8
       },
@@ -417,7 +417,7 @@
       "description": "Raw pool size from zpool list.",
       "gridPos": {
         "x": 0,
-        "y": 13,
+        "y": 18,
         "w": 8,
         "h": 8
       },
@@ -459,7 +459,7 @@
       "description": "Bytes allocated within each pool from zpool list.",
       "gridPos": {
         "x": 8,
-        "y": 13,
+        "y": 18,
         "w": 8,
         "h": 8
       },
@@ -501,7 +501,7 @@
       "description": "Allocated share of raw pool size.",
       "gridPos": {
         "x": 16,
-        "y": 13,
+        "y": 18,
         "w": 8,
         "h": 8
       },
@@ -540,11 +540,11 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "Snapshot usage by dataset",
-      "description": "Bytes each dataset uses through snapshots. ZFS used already includes this contribution.",
+      "title": "Dataset usage and snapshot space",
+      "description": "Total ZFS used space and its snapshot contribution for each selected dataset. The total already includes the snapshot bytes.",
       "gridPos": {
         "x": 0,
-        "y": 21,
+        "y": 26,
         "w": 12,
         "h": 8
       },
@@ -575,7 +575,12 @@
         {
           "refId": "A",
           "expr": "truenas_dataset_used_by_snapshots_bytes{job=\"truenas-node\",pool=~\"$pool\",dataset=~\"$dataset\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
-          "legendFormat": "{{dataset}}"
+          "legendFormat": "{{dataset}} snapshots"
+        },
+        {
+          "refId": "B",
+          "expr": "truenas_dataset_used_bytes{job=\"truenas-node\",pool=~\"$pool\",dataset=~\"$dataset\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{dataset}} total used"
         }
       ]
     },
@@ -586,7 +591,7 @@
       "description": "Quota and refquota in bytes, finite values only. Unlimited quotas export no series and show No data.",
       "gridPos": {
         "x": 12,
-        "y": 21,
+        "y": 26,
         "w": 12,
         "h": 8
       },
@@ -633,7 +638,7 @@
       "description": "1 when the pool reports ONLINE, 0 for any other reported state. Requires a fresh ZFS sample.",
       "gridPos": {
         "x": 0,
-        "y": 29,
+        "y": 34,
         "w": 8,
         "h": 4
       },
@@ -699,10 +704,10 @@
       "id": 13,
       "type": "timeseries",
       "title": "Vdev errors",
-      "description": "Cumulative leaf-vdev read, write and checksum error counts from zpool status. Optional detail: an unavailable status leaves a gap, not a zero.",
+      "description": "Read, write and checksum error counts on leaf devices, as reported by zpool status.",
       "gridPos": {
         "x": 8,
-        "y": 29,
+        "y": 34,
         "w": 16,
         "h": 8
       },
@@ -742,10 +747,10 @@
       "id": 14,
       "type": "timeseries",
       "title": "Active scrub/resilver progress",
-      "description": "Progress ratio published while a scrub or resilver runs with a valid denominator. Gaps mean no active scan.",
+      "description": "Progress reported by OpenZFS for an active scrub or resilver. A gap means there is no measurable active scan.",
       "gridPos": {
         "x": 0,
-        "y": 33,
+        "y": 38,
         "w": 8,
         "h": 4
       },
@@ -780,6 +785,14 @@
           "legendFormat": "{{pool}}/{{function}}"
         }
       ]
+    }
+  ],
+  "links": [
+    {
+      "type": "link",
+      "title": "TrueNAS Performance",
+      "url": "/d/truenas-performance",
+      "keepTime": true
     }
   ]
 }
