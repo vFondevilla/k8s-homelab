@@ -72,6 +72,39 @@
       loop_control:
         label: '{{ item }}'
 
+    - name: Inspect the cached node_exporter release archive
+      ansible.builtin.stat:
+        path: '{{ node_exporter_cache_dir }}/{{ node_exporter_archive }}'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: node_exporter_archive_cache
+
+    - name: Inspect the installed node_exporter binary
+      ansible.builtin.stat:
+        path: '{{ node_exporter_install_dir }}/node_exporter'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: node_exporter_binary
+
+    - name: Require a usable pinned node_exporter binary in check mode
+      ansible.builtin.assert:
+        that:
+          - node_exporter_binary.stat.exists
+          - node_exporter_binary.stat.isreg
+          - node_exporter_binary.stat.executable | default(false)
+          - node_exporter_binary.stat.size | default(0) > 0
+        fail_msg: >-
+          The pinned node_exporter {{ node_exporter_version }} binary is missing
+          or unusable on {{ inventory_hostname }}:
+          {{ node_exporter_install_dir }}/node_exporter is
+          {{ 'absent' if not node_exporter_binary.stat.exists else 'not an executable regular file with content' }}.
+          A normal run would
+          {{ 'download and extract ' ~ node_exporter_archive if not node_exporter_archive_cache.stat.exists else 're-extract the cached ' ~ node_exporter_archive }}.
+        quiet: true
+      when: ansible_check_mode
+
     - name: Download the pinned node_exporter release archive
       ansible.builtin.get_url:
         url: 'https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/{{ node_exporter_archive }}'
