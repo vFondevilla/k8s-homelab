@@ -1,12 +1,10 @@
 # LLM host metrics
 
-`llm-host-metrics.yml` is the standalone Ansible host-collector half of the
-LLM01 and GX10 hardware monitoring. It deploys one pinned, checksum-verified
-upstream Prometheus node_exporter per host as an unprivileged systemd user
-service and does not modify the inference playbooks (`llm01.yml`, `gx10.yml`)
-or any live service beyond the new exporter. The management Prometheus side
-(`k8s/apps/platform/prometheus/overlays/management/scrapeconfig-external.yaml`)
-scrapes the hosts through the `external-hosts` ScrapeConfig.
+`llm-host-metrics.yml` deploys a checksum-pinned Prometheus node_exporter on
+each LLM host as an unprivileged systemd user service. Management Prometheus
+scrapes the two endpoints through its `external-hosts` ScrapeConfig. Run this
+playbook directly for collectors, or use the shared entry point to reconcile
+inference and metrics together. [Reconcile the LLM hosts](llm-hosts.md)
 
 ## Scrape contract
 
@@ -23,6 +21,11 @@ by IP because cluster DNS still resolves `gx10.fondevilla.io` at the stale
 `10.1.0.112`; `host_vars/gx10.yml` keeps the address in sync with
 `ansible_host`. If a host's LAN address changes, update its
 `node_exporter_listen_address` and the ScrapeConfig together.
+
+The management Prometheus selects ScrapeConfigs labeled
+`release=kube-prometheus-stack`. Both targets appeared in its live target
+list on 2026-12-07. The manifest change that persists the selector label is
+tracked in [PR #92](https://github.com/vFondevilla/k8s-homelab/pull/92).
 
 ## Managed state
 
