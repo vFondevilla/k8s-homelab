@@ -295,6 +295,14 @@ class ProvisionUnitTests(unittest.TestCase):
             with self.assertRaises(provision.ProvisionError):
                 provision.resolve_secrets(CATALOG, plan=False)
 
+    def test_literal_field_value_is_rejected_without_printing_or_passing_it_to_op(self):
+        value = "example field label"
+        with unittest.mock.patch.object(provision.subprocess, "run") as op:
+            with self.assertRaises(provision.ProvisionError) as raised:
+                provision.read_ref(value)
+        op.assert_not_called()
+        self.assertNotIn(value, str(raised.exception))
+
     def test_first_plan_skips_project_scoped_requests(self):
         api = FakeApi()
         planner = provision.Provisioner(CATALOG, api, {}, plan=True)

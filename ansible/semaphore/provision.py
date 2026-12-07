@@ -100,6 +100,9 @@ def op(*args, payload=None):
 
 
 def read_ref(ref):
+    parts = ref.removeprefix("op://").split("/") if isinstance(ref, str) else []
+    if len(parts) not in (3, 4) or not ref.startswith("op://") or not all(parts):
+        raise ProvisionError("Expected a 1Password field reference in the catalog.")
     result = subprocess.run(["op", "read", ref], capture_output=True, text=True, timeout=30)
     if result.returncode or not result.stdout.strip():
         raise ProvisionError(f"Unable to read the populated 1Password field {ref}.")
