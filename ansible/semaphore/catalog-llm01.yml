@@ -1,0 +1,59 @@
+---
+semaphore:
+  url_env: SEMAPHORE_URL
+
+onepassword:
+  inputs:
+    admin_username: op://Lab/semaphore-admin/username
+    admin_password: op://Lab/semaphore-admin/password
+    llm01_ssh_private_key: op://2w4dyciswfctvp42ue7hn5znam/v55zxzq5vdr3hba7gs5syzgryy/private key
+
+runner:
+  name: management-global
+
+project:
+  name: homelab-llm01
+  max_parallel_tasks: 1
+
+repository:
+  name: k8s-homelab
+  git_url: https://github.com/vFondevilla/k8s-homelab.git
+  git_branch: main
+  credential: github-public-anonymous
+
+inventory:
+  name: llm01-inventory
+  type: file
+  path: ansible/inventory.yml
+  ssh_key: llm01-ssh
+
+keys:
+  - name: github-public-anonymous
+    type: none
+  - name: llm01-ssh
+    type: ssh
+    login: victor
+    secret_field: llm01_ssh_private_key
+
+templates:
+  - name: llm01-check
+    app: ansible
+    playbook: ansible/llm01.yml
+    arguments: ["--check", "--diff"]
+    task_params: &llm01_task_params
+      limit: [llm01]
+      hide_dry_run: true
+      hide_diff: true
+      allow_debug: false
+      allow_override_inventory: false
+      allow_override_limit: false
+      allow_override_tags: false
+      allow_override_skip_tags: false
+      allow_override_skip_galaxy_install: false
+      skip_galaxy_install: false
+
+  - name: llm01-apply
+    app: ansible
+    playbook: ansible/llm01.yml
+    arguments: []
+    task_params: *llm01_task_params

@@ -86,6 +86,14 @@ zero: gaps mean the collector or driver counters are unavailable.
    variable, and confirm host-specific panels populate while the other host's
    GPU panels stay empty (not zero).
 
+## TrueNAS storage and performance
+
+The `truenas-node` target exposes ZFS capacity and Linux host counters on
+`10.1.0.3:9100`. Open **TrueNAS Storage** for writable space per dataset,
+physical pool headroom and health. Open **TrueNAS Performance** for disk
+latency, throughput, ARC and network traffic. The management overlay provisions
+both dashboards and their alerts. [Design](TRUENAS-MONITORING.md) · [Install and verify the NAS collector](../../../../docker-compose/truenas-monitoring/README.md)
+
 ## Migration constraint
 
 Preserve the `in-cluster-prometheus` Application name.

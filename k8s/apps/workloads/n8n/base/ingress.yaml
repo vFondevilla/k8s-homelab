@@ -1,5 +1,4 @@
 # Traefik IngressRoute for n8n GUI (Tailnet access)
-# Note: k0s includes Traefik by default
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:

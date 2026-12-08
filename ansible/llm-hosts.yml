@@ -1,0 +1,27 @@
+---
+- name: Configure noninteractive sudo for the LLM host administrator
+  hosts: llm01:gx10
+  gather_facts: false
+  tags: [sudo_access]
+  tasks:
+    - name: Disable the password prompt for victor's existing sudo privileges
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/90-homelab-victor
+        content: |
+          Defaults:victor !authenticate
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+
+- name: Reconcile the llm01 baseline and Gufo workload
+  ansible.builtin.import_playbook: llm01.yml
+
+- name: Reconcile the selected GX10 inference service
+  ansible.builtin.import_playbook: gx10.yml
+  tags: [inference]
+
+- name: Deploy the unprivileged host metrics collectors
+  ansible.builtin.import_playbook: llm-host-metrics.yml
+  tags: [host_metrics]

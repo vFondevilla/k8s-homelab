@@ -1,26 +1,6 @@
 version: "3"
 
 tasks:
-  default:
-    desc: Run VPS playbook (full provisioning)
-    cmds:
-      - ansible-playbook -i inventory.yml vps.yml
-
-  vps:
-    desc: Run VPS playbook (full provisioning)
-    cmds:
-      - ansible-playbook -i inventory.yml vps.yml
-
-  vps:stacks:
-    desc: Run VPS playbook skipping provisioning (stacks only)
-    cmds:
-      - ansible-playbook -i inventory.yml vps.yml --skip-tags provisioning
-
-  vps:provision:
-    desc: Run VPS playbook provisioning only
-    cmds:
-      - ansible-playbook -i inventory.yml vps.yml --tags provisioning
-
   minim4:
     desc: Run Mac Mini M4 playbook (full provisioning)
     cmds:
@@ -41,6 +21,26 @@ tasks:
     cmds:
       - ansible-playbook -i inventory.yml gx10.yml --check --diff {{.CLI_ARGS}}
 
+  host-metrics:
+    desc: Deploy the node_exporter host metrics collector on llm01 and gx10
+    cmds:
+      - ansible-playbook -i inventory.yml llm-host-metrics.yml {{.CLI_ARGS}}
+
+  host-metrics:check:
+    desc: Preview node_exporter host metrics changes
+    cmds:
+      - ansible-playbook -i inventory.yml llm-host-metrics.yml --check --diff {{.CLI_ARGS}}
+
+  llm-hosts:
+    desc: Reconcile both inference hosts, the Fedora baseline and host metrics
+    cmds:
+      - ansible-playbook -i inventory.yml llm-hosts.yml {{.CLI_ARGS}}
+
+  llm-hosts:check:
+    desc: Preview combined llm01 and gx10 changes
+    cmds:
+      - ansible-playbook -i inventory.yml llm-hosts.yml --check --diff {{.CLI_ARGS}}
+
   strix-halo:
     desc: Configure a Fedora 43 Strix Halo workstation (no automatic reboot)
     cmds:
@@ -60,68 +60,3 @@ tasks:
     desc: Restart NextDNS on the UniFi gateway
     cmds:
       - ansible-playbook -i inventory.yml restart-nextdns.yml
-
-  k0s:
-    desc: Deploy k0s cluster on VPS (full deployment)
-    cmds:
-      - ansible-playbook k0s.yml
-
-  k0s:install:
-    desc: Install k0sctl tool only
-    cmds:
-      - ansible-playbook k0s.yml --tags install
-
-  k0s:deploy:
-    desc: Run k0sctl apply to bootstrap/update cluster
-    cmds:
-      - ansible-playbook k0s.yml --tags deploy
-
-  k0s:kubeconfig:
-    desc: Retrieve kubeconfig from cluster
-    cmds:
-      - ansible-playbook k0s.yml --tags kubeconfig
-
-  k0s:verify:
-    desc: Verify cluster connectivity
-    cmds:
-      - ansible-playbook k0s.yml --tags verify
-
-  k0s:reset:
-    desc: Destroy k0s cluster (DESTRUCTIVE)
-    cmds:
-      - ansible-playbook k0s.yml --tags reset
-
-  # n8n Migration Tasks
-  n8n:backup:
-    desc: Backup n8n data from Docker volume
-    cmds:
-      - ansible-playbook -i inventory.yml migrate-n8n.yml --tags backup
-
-  n8n:restore:
-    desc: Restore n8n data to k8s hostPath
-    cmds:
-      - ansible-playbook -i inventory.yml migrate-n8n.yml --tags restore
-
-  n8n:deploy:
-    desc: Deploy n8n to k8s cluster
-    cmds:
-      - ansible-playbook -i inventory.yml migrate-n8n.yml --tags deploy
-
-  n8n:verify:
-    desc: Verify n8n k8s deployment
-    cmds:
-      - ansible-playbook -i inventory.yml migrate-n8n.yml --tags verify
-
-  n8n:migrate:
-    desc: Full migration (backup, stop docker, restore, deploy)
-    cmds:
-      - task: n8n:backup
-      - ansible-playbook -i inventory.yml migrate-n8n.yml --tags stop-docker
-      - task: n8n:restore
-      - task: n8n:deploy
-      - task: n8n:verify
-
-  n8n:rollback:
-    desc: Rollback to Docker (start docker stack)
-    cmds:
-      - ansible-playbook -i inventory.yml migrate-n8n.yml --tags start-docker

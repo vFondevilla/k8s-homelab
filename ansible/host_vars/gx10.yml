@@ -3,3 +3,22 @@
 ansible_host: 10.1.1.230
 ansible_python_interpreter: /usr/bin/python3
 gx10_inference_service: qwen4
+# node_exporter scrape endpoint for the management Prometheus external-hosts
+# ScrapeConfig (10.1.1.230:9100, job external-node-exporter). GPU metrics come
+# from the textfile sampler; shared GB10 RAM is covered by the default Linux
+# memory collector because nvidia-smi reports [N/A] for memory.used/total.
+# The textfile directory must match the sampler script default in
+# files/gx10/node-exporter-nvidia-textfile.
+node_exporter_listen_address: '{{ ansible_host }}'
+node_exporter_textfile_dir: '{{ ansible_facts.user_dir }}/.local/share/node-exporter/textfile'
+node_exporter_extra_args:
+  - --collector.textfile
+  - '--collector.textfile.directory={{ node_exporter_textfile_dir }}'
+node_exporter_nvidia_textfile: true
+node_exporter_expected_metrics:
+  - node_nvidia_gpu_utilization_percent
+  - node_nvidia_gpu_temperature_celsius
+  - node_nvidia_gpu_power_watts
+  - node_nvidia_gpu_sm_clock_hertz
+  - node_memory_MemTotal_bytes
+  - node_memory_MemAvailable_bytes

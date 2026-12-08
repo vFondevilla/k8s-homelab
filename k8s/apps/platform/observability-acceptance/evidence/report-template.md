@@ -29,7 +29,7 @@ Forecast against 30d metrics, 14d logs, 7d traces and 7d payloads. Record the ca
 | Drill / dependency | Start/end UTC | Expected | Observed | Drop/gap/delay visibility | App usable? | Recovery time | Evidence |
 |---|---|---|---|---|---|---|---|
 
-Cover collector restart/queue overflow, Tailscale interruption, each backend, Garage and TrueNAS, management outage/VPS watchdog. Retain checksums and fencing evidence. Distinguish retained-volume recovery from backup restore: both Garage PVCs are excluded from automatic snapshots/replication/backups. Record an actual approved backup method and measured RTO/RPO only where one exists. Velero staging alone is not backup evidence. Record irreversible Garage data loss if its retained volumes are lost; no backup recovery is promised.
+Cover collector restart and queue overflow, Tailscale interruption, backend failures, Garage and TrueNAS failures, and management cluster outages. Retain checksums and fencing evidence. Distinguish retained-volume recovery from backup restore: both Garage PVCs are excluded from automatic snapshots/replication/backups. Record an actual approved backup method and measured RTO/RPO only where one exists. Velero staging alone is not backup evidence. Record irreversible Garage data loss if its retained volumes are lost; no backup recovery is promised.
 
 ## Retention and access
 

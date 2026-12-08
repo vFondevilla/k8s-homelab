@@ -1,0 +1,12 @@
+apiVersion: v1alpha1
+kind: HostnameConfig
+hostname: node05.fondevilla.io
+auto: off
+---
+machine:
+  certSANs:
+    - node05.fondevilla.io
+    - 10.1.0.10
+    - 10.1.0.15
+  install:
+    disk: /dev/disk/by-id/ata-SanDisk_SDSSDA120G_164136475301

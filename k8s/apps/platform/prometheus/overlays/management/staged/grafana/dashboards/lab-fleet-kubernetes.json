@@ -9,7 +9,7 @@
    },
    "id": 1,
    "options": {
-    "content": "Management cluster only (native scrape). **Tenant and VPS clusters are not onboarded yet (VFO-70):** their `k8s_cluster_name` series do not exist and no panel here fabricates them. Panels appear once cluster collectors deliver metrics under the PR52 contract.",
+    "content": "Management cluster only (native scrape). **Tenant clusters are not onboarded yet (VFO-70):** their `k8s_cluster_name` series do not exist and no panel here fabricates them. Panels appear once cluster collectors deliver metrics under the PR52 contract.",
     "mode": "markdown"
    },
    "title": "Fleet scope",

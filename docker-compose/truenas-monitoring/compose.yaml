@@ -1,0 +1,33 @@
+services:
+  node-exporter:
+    image: prom/node-exporter:v1.10.2
+    container_name: truenas-node-exporter
+    restart: unless-stopped
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /mnt/flash/truenas-monitoring/textfile:/host/textfile:ro
+    command:
+      - --web.listen-address=10.1.0.3:9100
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.disable-defaults
+      - --collector.cpu
+      - --collector.diskstats
+      - --collector.hwmon
+      - --collector.loadavg
+      - --collector.meminfo
+      - --collector.netdev
+      - --collector.stat
+      - --collector.textfile
+      - --collector.textfile.directory=/host/textfile
+      - --collector.time
+      - --collector.uname
+      - --collector.vmstat
+      - --collector.zfs

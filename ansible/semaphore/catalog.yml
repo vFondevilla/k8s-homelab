@@ -1,0 +1,94 @@
+---
+semaphore:
+  url_env: SEMAPHORE_URL
+  expected_version: 2.20.23
+  schedule_timezone: UTC
+
+onepassword:
+  inputs:
+    admin_username: op://Lab/semaphore-admin/username
+    admin_password: op://Lab/semaphore-admin/password
+    task_runner_password: op://Lab/semaphore-task-runner/password
+    gx10_ssh_private_key: op://2w4dyciswfctvp42ue7hn5znam/v55zxzq5vdr3hba7gs5syzgryy/private key
+    webhook_hmac_secret: op://Lab/semaphore-webhook/hmac-secret
+  outputs:
+    mcp_api_token: op://Lab/semaphore-mcp/token
+    webhook_url: op://Lab/semaphore-webhook/url
+
+runner:
+  name: management-global
+
+identity:
+  username: task-runner
+  name: Semaphore Task Runner
+  email: semaphore-task-runner@localhost
+  project_role: task_runner
+
+project:
+  name: homelab-ansible
+  max_parallel_tasks: 1
+
+repository:
+  name: k8s-homelab
+  git_url: https://github.com/vFondevilla/k8s-homelab.git
+  git_branch: main
+  credential: github-public-anonymous
+
+inventory:
+  name: homelab-inventory
+  type: file
+  path: ansible/inventory.yml
+  ssh_key: gx10-ssh
+  ssh_login: victor
+
+keys:
+  - name: github-public-anonymous
+    type: none
+  - name: gx10-ssh
+    type: ssh
+    login: victor
+    secret_field: gx10_ssh_private_key
+  - name: webhook-hmac
+    type: string
+    secret_field: webhook_hmac_secret
+
+template:
+  name: gx10-check
+  app: ansible
+  playbook: ansible/gx10.yml
+  arguments:
+    - "--check"
+  task_params:
+    limit:
+      - gx10
+    hide_dry_run: true
+    hide_diff: true
+    allow_debug: false
+    allow_override_inventory: false
+    allow_override_limit: false
+    allow_override_tags: false
+    allow_override_skip_tags: false
+    allow_override_skip_galaxy_install: false
+    skip_galaxy_install: false
+
+schedule:
+  name: gx10-check-daily
+  cron_format: "17 3 * * *"
+  active: true
+
+integration:
+  name: gx10-check-webhook
+  auth_method: hmac
+  auth_header: X-Homelab-Signature
+  auth_secret_key: webhook-hmac
+  searchable: false
+
+mcp:
+  package: semaphore-mcp
+  version: 1.0.6
+  command: semaphore-mcp
+  transport: stdio
+  tools:
+    launch: run_task
+    status: get_task
+    raw_output: get_task_raw_output

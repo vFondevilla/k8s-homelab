@@ -1,0 +1,78 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: prometheus-truenas-storage
+  namespace: prom
+spec:
+  groups:
+    - name: management-prometheus-truenas
+      rules:
+        - alert: TrueNASNodeExporterDown
+          expr: |
+            absent(up{job="truenas-node"})
+            or
+            up{job="truenas-node"} == 0
+          for: 3m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS node_exporter target is down or missing
+            description: Check target discovery and the management listener at 10.1.0.3:9100.
+        - alert: TrueNASZfsSamplerMissing
+          expr: |
+            (up{job="truenas-node"} == 1)
+              unless on(job, instance, host)
+            truenas_zfs_last_success_timestamp_seconds{job="truenas-node"}
+          for: 3m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS exporter has no successful ZFS sample
+            description: Check the NAS cron job, textfile mount and node_textfile_scrape_error.
+        - alert: TrueNASZfsSamplerStale
+          expr: |
+            (time() - truenas_zfs_last_success_timestamp_seconds{job="truenas-node"} >= 180)
+              and on(job, instance, host) (up{job="truenas-node"} == 1)
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS ZFS capacity data is stale
+            description: The last successful ZFS collection was {{ $value | humanizeDuration }} ago. Check the one-minute cron job on the NAS.
+        - alert: TrueNASZfsPoolUnhealthy
+          expr: |
+            truenas_pool_healthy{job="truenas-node"} == 0
+              and on(job, instance, host)
+            (
+              truenas_zfs_collection_success{job="truenas-node"} == 1
+              and (time() - truenas_zfs_last_success_timestamp_seconds{job="truenas-node"} < 180)
+            )
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS ZFS pool {{ $labels.pool }} is unhealthy
+            description: Pool {{ $labels.pool }} reported a non-ONLINE state from a fresh ZFS sample. Compare with zpool status on the NAS before acting.
+        - alert: TrueNASZfsPoolLowPhysicalFree
+          expr: |
+            truenas_pool_free_bytes{job="truenas-node"}
+              / truenas_pool_size_bytes{job="truenas-node"} < 0.15
+              and on(job, instance, host)
+            (
+              truenas_zfs_collection_success{job="truenas-node"} == 1
+              and (time() - truenas_zfs_last_success_timestamp_seconds{job="truenas-node"} < 180)
+            )
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS pool {{ $labels.pool }} physical free space is below 15%
+            description: Pool {{ $labels.pool }} has {{ $value | humanizePercentage }} of its raw capacity physically free. Check dataset headroom on the TrueNAS Storage dashboard.
+        - alert: TrueNASZfsCsiDatasetLowAvailable
+          expr: |
+            truenas_dataset_available_bytes{job="truenas-node",dataset=~"flash/democratic-csi/(control-plane|workload)/(iscsi|nfs)"}
+              < 32 * 1024 * 1024 * 1024
+              and on(job, instance, host)
+            (
+              truenas_zfs_collection_success{job="truenas-node"} == 1
+              and (time() - truenas_zfs_last_success_timestamp_seconds{job="truenas-node"} < 180)
+            )
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: TrueNAS CSI parent {{ $labels.dataset }} has less than 32 GiB available
+            description: Dataset {{ $labels.dataset }} has {{ $value | humanize1024 }}B available for writes. Review its quota and shared pool headroom.

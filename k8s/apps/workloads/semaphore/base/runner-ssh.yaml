@@ -1,0 +1,30 @@
+# SSH enforcement for the global Ansible runner.
+#
+# The upstream runner image disables host key verification twice:
+#   - /etc/ansible/ansible.cfg sets host_key_checking = False
+#   - /etc/ssh/ssh_config.d/semaphore.conf sets StrictHostKeyChecking no
+#     and UserKnownHostsFile /dev/null
+# The runner Deployment overrides the ssh config file below (same path, so
+# the ConfigMap mount shadows the baked-in file) and sets
+# ANSIBLE_HOST_KEY_CHECKING=True, which takes precedence over
+# /etc/ansible/ansible.cfg (env beats ini in ansible-core). Tasks therefore
+# only reach hosts whose key is present in the known_hosts file below.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: semaphore-runner-ssh-config
+data:
+  semaphore.conf: |
+    Host *
+      StrictHostKeyChecking yes
+      UserKnownHostsFile /etc/semaphore-runner/known-hosts/known_hosts
+      GlobalKnownHostsFile /dev/null
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: semaphore-runner-known-hosts
+data:
+  known_hosts: |
+    10.1.1.230 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIspW2Mazv7GP3pufcMG7ZDq+IWtMriAfn0aSGutQjKo
+    llm01.fondevilla.io ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDz3EMeJm2XgOGmkWCl3JgzKZpIlc7HsERqxlqFL3wBZ

@@ -1,0 +1,23 @@
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: truenas-node
+  namespace: prom
+  labels:
+    release: kube-prometheus-stack
+spec:
+  jobName: truenas-node
+  scrapeInterval: 30s
+  scrapeTimeout: 10s
+  metricsPath: /metrics
+  staticConfigs:
+    - targets:
+        - 10.1.0.3:9100
+      labels:
+        host: truenas
+        instance: truenas
+  metricRelabelings:
+    # Each OpenZFS objset creates series. The sampler covers the selected datasets.
+    - sourceLabels: [__name__]
+      regex: node_zfs_zpool_dataset_.*
+      action: drop

@@ -185,8 +185,8 @@ is staged in VFO-65 until the authenticated writer path is ready.
 
 Tailnet ACLs and grants are additive. Audit broad existing rules before using
 these results as evidence of isolation; a narrow new rule cannot override an
-existing broad accept. The VPS watchdog may itself be on Tailscale, so explicitly
-use its public internet route for row 5.
+existing broad accept. For row 5, use a public internet connection such as
+cellular data with Tailscale disconnected.
 
 ## 5. Rollback during cutover
 

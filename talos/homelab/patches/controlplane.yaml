@@ -1,0 +1,10 @@
+machine:
+  nodeLabels:
+    node-role.fondevilla.io/stable: "true"
+    node-role.fondevilla.io/critical: "true"
+    node.kubernetes.io/exclude-from-external-load-balancers: ""
+  # nodeTaints:
+  #   critical-only: "true:NoSchedule"
+
+cluster:
+  allowSchedulingOnControlPlanes: false

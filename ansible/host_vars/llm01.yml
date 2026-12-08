@@ -1,4 +1,5 @@
 ---
+ansible_host: llm01.fondevilla.io
 llm01_packages:
   - podman
   - crun
@@ -17,3 +18,21 @@ llm01_kernel_args:
   - amd_iommu=off
   - amdgpu.gttsize=126976
   - ttm.pages_limit=32505856
+llm01_gufo_image: ghcr.io/gufo-org/toolboxes/gufo-runtime:0.40.0@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec
+llm01_gufo_models_dir: /home/victor/gufo-models
+llm01_gufo_model: qwen4-35b-a3b-q4
+llm01_gufo_served_model: qwen4-35b-a3b-q4
+llm01_gufo_port: 8731
+# node_exporter scrape endpoint for the management Prometheus external-hosts
+# ScrapeConfig (10.1.0.162:9100, job external-node-exporter). The DRM collector
+# exposes the amdgpu counters; the default hwmon collector covers temperatures.
+node_exporter_listen_address: 10.1.0.162
+node_exporter_extra_args:
+  - --collector.drm
+node_exporter_expected_metrics:
+  - node_drm_gpu_busy_percent
+  - node_drm_memory_gtt_used_bytes
+  - node_drm_memory_gtt_size_bytes
+  - node_drm_memory_vram_used_bytes
+  - node_drm_memory_vram_size_bytes
+  - node_hwmon_temp_celsius

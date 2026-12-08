@@ -1,0 +1,798 @@
+{
+  "uid": "truenas-storage",
+  "title": "TrueNAS Storage",
+  "description": "Writable space per filesystem, raw pool capacity, snapshot usage and ZFS health for the TrueNAS appliance.",
+  "tags": [
+    "truenas",
+    "zfs",
+    "storage"
+  ],
+  "schemaVersion": 40,
+  "version": 1,
+  "editable": false,
+  "timezone": "browser",
+  "graphTooltip": 1,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "timepicker": {
+    "refresh_intervals": [
+      "1m",
+      "5m",
+      "15m",
+      "1h"
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "type": "query",
+        "name": "pool",
+        "label": "Pool",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(truenas_pool_size_bytes{job=\"truenas-node\"}, pool)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "definition": "label_values(truenas_pool_size_bytes{job=\"truenas-node\"}, pool)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      },
+      {
+        "type": "query",
+        "name": "dataset",
+        "label": "Dataset",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(truenas_dataset_available_bytes{job=\"truenas-node\",pool=~\"$pool\"}, dataset)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "definition": "label_values(truenas_dataset_available_bytes{job=\"truenas-node\",pool=~\"$pool\"}, dataset)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Dataset available",
+      "description": "Space each filesystem can still write. Several datasets can draw from the same pool. Values come from successful ZFS samples less than three minutes old.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_dataset_available_bytes{job=\"truenas-node\",pool=~\"$pool\",dataset=~\"$dataset\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{dataset}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Exporter up",
+      "description": "Prometheus scrape status for the TrueNAS Node Exporter.",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Down",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Up",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"truenas-node\"}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "ZFS collection",
+      "description": "Result of the latest attempt to collect ZFS pool and dataset properties.",
+      "gridPos": {
+        "x": 8,
+        "y": 6,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Failed",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "OK",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_zfs_collection_success{job=\"truenas-node\"}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Sample age",
+      "description": "Time since the last successful ZFS collection. The cutoff for capacity and health panels is three minutes.",
+      "gridPos": {
+        "x": 16,
+        "y": 6,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 180
+              }
+            ]
+          },
+          "unit": "s",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Dataset available history",
+      "description": "Filesystem headroom over time. Gaps indicate a missing, failed or stale sample.",
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {},
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_dataset_available_bytes{job=\"truenas-node\",pool=~\"$pool\",dataset=~\"$dataset\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{dataset}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Pool physical free",
+      "description": "Free physical bytes reported by zpool list. Usable dataset capacity also reflects redundancy, reserves and quotas.",
+      "gridPos": {
+        "x": 12,
+        "y": 10,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {},
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_pool_free_bytes{job=\"truenas-node\",pool=~\"$pool\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{pool}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Pool size",
+      "description": "Raw pool size from zpool list.",
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {},
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_pool_size_bytes{job=\"truenas-node\",pool=~\"$pool\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{pool}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Pool allocated",
+      "description": "Bytes allocated within each pool from zpool list.",
+      "gridPos": {
+        "x": 8,
+        "y": 18,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {},
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_pool_allocated_bytes{job=\"truenas-node\",pool=~\"$pool\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{pool}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Pool percent allocated",
+      "description": "Allocated share of raw pool size.",
+      "gridPos": {
+        "x": 16,
+        "y": 18,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {},
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * truenas_pool_allocated_bytes{job=\"truenas-node\",pool=~\"$pool\"} / truenas_pool_size_bytes{job=\"truenas-node\",pool=~\"$pool\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{pool}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Dataset usage and snapshot space",
+      "description": "Total ZFS used space and its snapshot contribution for each selected dataset. The total already includes the snapshot bytes.",
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {},
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_dataset_used_by_snapshots_bytes{job=\"truenas-node\",pool=~\"$pool\",dataset=~\"$dataset\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{dataset}} snapshots"
+        },
+        {
+          "refId": "B",
+          "expr": "truenas_dataset_used_bytes{job=\"truenas-node\",pool=~\"$pool\",dataset=~\"$dataset\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{dataset}} total used"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Finite dataset quotas",
+      "description": "Quota and refquota in bytes, finite values only. Unlimited quotas export no series and show No data.",
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {},
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_dataset_quota_bytes{job=\"truenas-node\",pool=~\"$pool\",dataset=~\"$dataset\"} > 0 and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{dataset}} quota"
+        },
+        {
+          "refId": "B",
+          "expr": "truenas_dataset_refquota_bytes{job=\"truenas-node\",pool=~\"$pool\",dataset=~\"$dataset\"} > 0 and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{dataset}} refquota"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Pool health",
+      "description": "1 when the pool reports ONLINE, 0 for any other reported state. Requires a fresh ZFS sample.",
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Not ONLINE",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "ONLINE",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_pool_healthy{job=\"truenas-node\",pool=~\"$pool\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{pool}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Vdev errors",
+      "description": "Read, write and checksum error counts on leaf devices, as reported by zpool status.",
+      "gridPos": {
+        "x": 8,
+        "y": 34,
+        "w": 16,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {},
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_vdev_errors{job=\"truenas-node\",pool=~\"$pool\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{pool}}/{{vdev}}/{{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Active scrub/resilver progress",
+      "description": "Progress reported by OpenZFS for an active scrub or resilver. A gap means there is no measurable active scan.",
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {},
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "truenas_pool_scan_progress_ratio{job=\"truenas-node\",pool=~\"$pool\"} and on(job, instance, host) (truenas_zfs_collection_success{job=\"truenas-node\"} == 1 and (time() - truenas_zfs_last_success_timestamp_seconds{job=\"truenas-node\"} < 180))",
+          "legendFormat": "{{pool}}/{{function}}"
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "type": "link",
+      "title": "TrueNAS Performance",
+      "url": "/d/truenas-performance",
+      "keepTime": true
+    }
+  ]
+}

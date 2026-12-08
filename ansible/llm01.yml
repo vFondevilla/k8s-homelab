@@ -3,6 +3,7 @@
   hosts: llm_servers
   become: true
   gather_facts: true
+  tags: [host_baseline]
   tasks:
     - name: Require the observed operating system and existing account
       ansible.builtin.assert:
@@ -78,124 +79,223 @@
       when: not linger.stat.exists
       changed_when: true
 
-- name: Restore victor user service definitions
+- name: Serve Qwen4 with Gufo on llm01
   hosts: llm_servers
   become: false
   gather_facts: false
+  tags: [inference]
   environment:
     XDG_RUNTIME_DIR: /run/user/1000
+  vars:
+    llm01_gufo_model_command:
+      - /usr/bin/podman
+      - run
+      - --rm
+      - --pull=never
+      - --userns=keep-id:uid=1000,gid=1000
+      - --env=GUFO_MODELS_DIR=/models
+      - '--volume={{ llm01_gufo_models_dir }}:/models:z'
+      - '{{ llm01_gufo_image }}'
+      - gufo
+      - model
+    llm01_gufo_url: 'http://127.0.0.1:{{ llm01_gufo_port }}'
   tasks:
-    - name: Create service and model directories
+    - name: Create the Gufo model store
       ansible.builtin.file:
-        path: '{{ item }}'
-        state: directory
-        mode: '0755'
-      loop:
-        - /home/victor/.config/systemd/user
-        - /home/victor/halogen-models
-
-    - name: Create private Halogen configuration and persistent cache directories
-      ansible.builtin.file:
-        path: '{{ item }}'
+        path: '{{ llm01_gufo_models_dir }}'
         state: directory
         mode: '0700'
-      loop:
-        - /home/victor/.config/halogen
-        - /home/victor/halogen-models/.halogen-cache
 
-    - name: Install the interactive inference settings
-      ansible.builtin.copy:
-        src: llm01/server.env
-        dest: /home/victor/.config/halogen/server.env
-        mode: '0600'
-        backup: true
-      notify: Restart Halogen
-
-    - name: Install the Halogen launcher with configuration file support
-      ansible.builtin.copy:
-        src: llm01/run_halogen_server.sh
-        dest: /home/victor/run_halogen_server.sh
+    - name: Create the user unit directory
+      ansible.builtin.file:
+        path: /home/victor/.config/systemd/user
+        state: directory
         mode: '0755'
-        backup: true
-        validate: /usr/bin/bash -n %s
-      notify: Restart Halogen
 
-    - name: Install observed service definitions
+    - name: Install inactive auxiliary unit definitions
       ansible.builtin.copy:
-        src: '{{ item }}'
-        dest: '/home/victor/.config/systemd/user/{{ item | basename }}'
+        src: 'llm01/user-units/{{ item }}'
+        dest: '/home/victor/.config/systemd/user/{{ item }}'
         mode: '0644'
-      with_fileglob:
-        - files/llm01/user-units/*
-      register: user_units
+      loop:
+        - livesync-cli.service
+        - real-estate-monitor-web.service
+      register: llm01_auxiliary_units
 
     - name: Reload changed user definitions
       ansible.builtin.systemd_service:
         scope: user
         daemon_reload: true
-      when: user_units.changed
+      when: llm01_auxiliary_units.changed and not ansible_check_mode
 
-    - name: Restart Halogen when its definition changes
-      ansible.builtin.debug:
-        msg: Halogen unit changed
-      changed_when: true
-      when: user_units.results | selectattr('changed') | selectattr('dest', 'defined') | selectattr('dest', 'search', 'halogen-server.service$') | list | length > 0
-      notify: Restart Halogen
-
-    - name: Preserve inactive auxiliary services
+    - name: Keep the auxiliary services disabled and stopped
       ansible.builtin.systemd_service:
-        name: '{{ item }}'
+        name: '{{ item.item }}'
         scope: user
         enabled: false
         state: stopped
-      loop:
-        - livesync-cli.service
-        - real-estate-monitor-web.service
+      loop: '{{ llm01_auxiliary_units.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      when: not ansible_check_mode or not item.changed
 
-    - name: Enable Halogen
-      ansible.builtin.systemd_service:
-        name: halogen-server.service
-        scope: user
-        enabled: true
-        state: started
+    - name: Stage the Gufo image and model before cutover
+      when: not ansible_check_mode
+      block:
+        - name: Check whether the pinned Gufo image is cached
+          ansible.builtin.command:
+            argv: [/usr/bin/podman, image, exists, '{{ llm01_gufo_image }}']
+          register: llm01_gufo_image_cache
+          changed_when: false
+          failed_when: llm01_gufo_image_cache.rc not in [0, 1]
 
-  handlers:
-    - name: Wait until no Halogen requests are running or queued
-      listen: Restart Halogen
-      ansible.builtin.uri:
-        url: http://127.0.0.1:8731/health
-        return_content: true
-        timeout: 10
-      register: llm01_idle
-      until: >-
-        llm01_idle.status == 200
-        and llm01_idle.json.status == 'ok'
-        and not llm01_idle.json.busy
-        and llm01_idle.json.in_flight == 0
-        and llm01_idle.json.queued == 0
-      retries: 60
-      delay: 2
+        - name: Pull the pinned Gufo runtime
+          ansible.builtin.command:
+            argv: [/usr/bin/podman, pull, '{{ llm01_gufo_image }}']
+          when: llm01_gufo_image_cache.rc == 1
+          changed_when: true
 
-    - name: Restart the Halogen user service
-      listen: Restart Halogen
-      ansible.builtin.systemd_service:
-        name: halogen-server.service
-        scope: user
-        state: restarted
+        - name: Check the installed model against the Gufo catalog
+          ansible.builtin.command:
+            argv: '{{ llm01_gufo_model_command + ["list", "--json"] }}'
+          register: llm01_gufo_catalog
+          changed_when: false
 
-    - name: Wait for the tuned model and API to be ready
-      listen: Restart Halogen
-      ansible.builtin.uri:
-        url: http://127.0.0.1:8731/health
-        return_content: true
-        timeout: 10
-      register: llm01_ready
-      until: >-
-        llm01_ready.status == 200
-        and llm01_ready.json.status == 'ok'
-        and llm01_ready.json.engine.responds
-        and llm01_ready.json.version.match
-        and llm01_ready.json.kv_pool_positions == 262144
-        and llm01_ready.json.reasoning_effort_default == 'medium'
-      retries: 120
-      delay: 2
+        - name: Install the catalog-pinned Qwen4 weights and image projector
+          ansible.builtin.command:
+            argv: '{{ llm01_gufo_model_command + ["install", llm01_gufo_model] }}'
+          register: llm01_gufo_install
+          when: >-
+            (llm01_gufo_catalog.stdout | from_json).models
+            | selectattr('id', 'equalto', llm01_gufo_model)
+            | selectattr('status', 'equalto', 'installed')
+            | list | length == 0
+          changed_when: true
+
+    - name: Install the Gufo service definition
+      become: true
+      ansible.builtin.template:
+        src: gufo-server.service.j2
+        dest: /etc/systemd/system/gufo-server.service
+        owner: root
+        group: root
+        mode: '0644'
+      register: llm01_gufo_unit
+
+    - name: Switch the inference service to Gufo
+      when: not ansible_check_mode
+      block:
+        - name: Inspect the legacy Halogen unit
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/systemctl
+              - --user
+              - show
+              - --property=LoadState,ActiveState
+              - halogen-server.service
+          register: llm01_halogen_unit
+          changed_when: false
+          failed_when: >-
+            llm01_halogen_unit.rc != 0
+            and 'LoadState=not-found' not in llm01_halogen_unit.stdout_lines
+
+        - name: Wait for Halogen requests to finish before cutover
+          ansible.builtin.uri:
+            url: '{{ llm01_gufo_url }}/health'
+            timeout: 10
+            use_proxy: false
+          register: llm01_halogen_health
+          until: >-
+            llm01_halogen_health.status == 200
+            and llm01_halogen_health.json.status == 'ok'
+            and not llm01_halogen_health.json.busy
+            and llm01_halogen_health.json.in_flight == 0
+            and llm01_halogen_health.json.queued == 0
+          retries: 60
+          delay: 2
+          when: "'ActiveState=active' in llm01_halogen_unit.stdout_lines"
+
+        - name: Activate Gufo and verify the cutover
+          block:
+            - name: Stop Halogen before reusing its API port
+              ansible.builtin.systemd_service:
+                name: halogen-server.service
+                scope: user
+                state: stopped
+              when: "'LoadState=loaded' in llm01_halogen_unit.stdout_lines"
+
+            - name: Start Gufo with the staged image and weights
+              become: true
+              ansible.builtin.systemd_service:
+                name: gufo-server.service
+                daemon_reload: true
+                state: '{{ "restarted" if llm01_gufo_unit.changed or llm01_gufo_install.changed else "started" }}'
+              register: llm01_gufo_service
+
+            - name: Wait for the Qwen4 model to be advertised
+              ansible.builtin.uri:
+                url: '{{ llm01_gufo_url }}/v1/models'
+                timeout: 10
+                use_proxy: false
+              register: llm01_gufo_ready
+              until: >-
+                llm01_gufo_ready.status == 200
+                and llm01_gufo_served_model in (llm01_gufo_ready.json.data | map(attribute='id') | list)
+              retries: 120
+              delay: 2
+
+            - name: Verify that Qwen4 generates a completion after startup
+              ansible.builtin.uri:
+                url: '{{ llm01_gufo_url }}/v1/chat/completions'
+                method: POST
+                body_format: json
+                body:
+                  model: '{{ llm01_gufo_served_model }}'
+                  messages:
+                    - role: user
+                      content: Reply with the word ready.
+                  reasoning_effort: none
+                  max_tokens: 16
+                timeout: 120
+                use_proxy: false
+              register: llm01_gufo_completion
+              failed_when: >-
+                llm01_gufo_completion.status != 200
+                or llm01_gufo_completion.json.choices[0].message.content | default('', true) | length == 0
+              when: llm01_gufo_service.changed
+
+            - name: Enable the verified Gufo service at boot
+              become: true
+              ansible.builtin.systemd_service:
+                name: gufo-server.service
+                enabled: true
+
+            - name: Disable Halogen at boot
+              ansible.builtin.systemd_service:
+                name: halogen-server.service
+                scope: user
+                enabled: false
+              when: "'LoadState=loaded' in llm01_halogen_unit.stdout_lines"
+
+          rescue:
+            - name: Stop and disable Gufo after failed activation
+              become: true
+              ansible.builtin.systemd_service:
+                name: gufo-server.service
+                daemon_reload: true
+                state: stopped
+                enabled: false
+              when: >-
+                llm01_gufo_unit.changed or llm01_gufo_service.changed | default(false)
+                or 'ActiveState=active' in llm01_halogen_unit.stdout_lines
+
+            - name: Restart the previously active Halogen service
+              ansible.builtin.systemd_service:
+                name: halogen-server.service
+                scope: user
+                state: started
+              when: "'ActiveState=active' in llm01_halogen_unit.stdout_lines"
+
+            - name: Report the failed cutover
+              ansible.builtin.fail:
+                msg: 'Gufo activation failed at "{{ ansible_failed_task.name }}". See journalctl -u gufo-server.service.'
