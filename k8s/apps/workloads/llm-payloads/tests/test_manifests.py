@@ -317,6 +317,7 @@ class GarageIntegrationContract(unittest.TestCase):
         expected = {
             ("llm-payloads", "llm-payload-reader"),
             ("litellm", "litellm"),
+            ("litellm", "litellm-trace-canary"),
             ("llm-payloads", "llm-payload-writer"),
         }
         found = set()
