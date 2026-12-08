@@ -1,9 +1,8 @@
 # Application and agent instrumentation (VFO-74)
 
-Staged opt-in source for owned Python applications and the Hermes agent. No
-ApplicationSet registration, host installation or runtime configuration is
-activated by this component. [VFO-74](https://linear.app/vfondevilla/issue/VFO-74)
-remains open until the live gates below pass. PR53 is superseded by PR56.
+Owned Python applications and the Hermes agent can opt in to this telemetry.
+One foreground Hermes profile has completed live acceptance. Installation
+and activation are explicit for each service. [VFO-74](https://linear.app/vfondevilla/issue/VFO-74)
 
 ## Components and verified dependencies
 
@@ -288,27 +287,23 @@ for source imports the venv lacks (the canary e2e uses it). Tests exercise:
 - WSGI/ASGI propagation and failure semantics, route cardinality, log privacy,
   explicit opt-out and no global-provider replacement.
 
-Parent verification on 2026-12-04 passed 32 tests with no skips. The PR49
-core-import addition also passed its 55-test suite. No live acceptance is
-implied. Remaining rollout gates:
+### Foreground Hermes acceptance
 
-1. Merge accepted dependencies; pin and provision this library plus the
-   `CORE_ONLY` PR49 adapter in the Hermes runtime. Confirm the deployed Hermes
-   pin, runtime dependencies/isolation mode and per-profile settings/secrets.
-2. Activate private gateway/source mapping (VFO63/68), payload store (VFO64/73),
-   host scrape ownership (VFO71), Prometheus exemplars (VFO65) and dashboards
-   (VFO75). Validate resource envelope, payload/trace byte rates and loss
-   budgets with a canary; synthetic tests are not capacity measurements.
-3. With separately authorized deployment, run a real Hermes turn and verify
-   connected Tempo trace, Loki log, exemplar and redacted payload retrieval;
-   then outage/recovery/unload behavior. Check missing/expired reader objects
-   and seven-day physical cleanup. The reader LAN/Tailscale scope remains an
-   independent pending decision; Grafana remains LAN **and** Tailscale.
-4. Extend request-only instrumentation to real-estate-monitor only after its
-   ownership/reactivation decision. Its read-only inspected pin is
-   `53112456470f0b4a6abc0464aba1e8cb0712e89e`, with user edits preserved; it
-   cannot substitute for an agent tool canary. Do not blindly instrument
-   unrelated third-party workloads.
+On 2026-12-08, the 54 pinned tests passed with zero skips. On the owned
+Hermes VM at `17c691fd7b95c605639c41a37aeb86be576ac7a5`, one live
+`AIAgent.run_conversation` turn made two requests through the isolated LiteLLM
+endpoint and executed the read-only tool once. Tempo showed both proxy spans
+under their respective client spans and the tool under its requesting span.
+Grafana panel 63 linked the real LLM exemplar to that trace. The tool span's
+Loki event linked to the authenticated reader, which returned the captured
+tool object with matching trace and span IDs. The issue records the UTC
+window, IDs and independent verification. [VFO-74](https://linear.app/vfondevilla/issue/VFO-74)
+
+Sustained resource use, byte rates and loss budgets require a longer
+observation window. VFO-73 tracks the payload storage lifecycle, including
+seven-day physical cleanup. Request instrumentation for real-estate-monitor
+depends on its ownership and reactivation decision. Its inspected source pin
+was `53112456470f0b4a6abc0464aba1e8cb0712e89e`.
 
 Rollback: disable the profile setting/plugin and use Hermes's supported reload
 (or an authorized restart). `ctx.on_unload` tears down the instance. Remove
