@@ -3,5 +3,11 @@ kind: Kustomization
 
 namespace: promtail
 
+# VFO-69 stage C (retirement): this overlay now owns only the existing
+# shared `promtail` Namespace. The ApplicationSet entry, the Argo
+# application and the Namespace are kept at all times; the tracked legacy
+# resources (DaemonSet, ConfigMap, RBAC, Service) are pruned by Argo only
+# after an exact preview of the live inventory. Hostpaths on the nodes are
+# untouched, and the Namespace checkpoint is retained for rollback.
 resources:
-  - ../../base
+  - ../../base/namespace

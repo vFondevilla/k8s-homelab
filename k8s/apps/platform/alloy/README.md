@@ -5,14 +5,18 @@ The management ApplicationSet selects the singleton Events collector through
 select only the `alloy-events` release. Pod-log migration is tracked in
 [VFO-69](https://linear.app/vfondevilla/issue/VFO-69/observability-consolidate-management-cluster-logs-in-alloy-and-retire).
 
-The management overlay still selects the original Alloy 0.12.0 pod-log
-collector; the ApplicationSet also selects Promtail. On December 7, 2026,
-Alloy had three ready pods, Promtail had zero of five ready, and node08 was
-unreachable. Use the current DaemonSet status and numbered source lines when
-establishing the parity baseline. The guarded canary
+The management `alloy` overlay (this stack's stage-C retirement PR) owns only
+the existing shared `alloy` Namespace: the ApplicationSet path, the Argo
+application and the Namespace checkpoint are kept, and the tracked legacy
+0.12.0 chart resources are pruned by Argo after an exact live-inventory
+preview. The same narrowing applies to the `promtail` overlay (entry kept,
+tracked resources pruned, Namespace retained). Historical baseline: on
+December 7, 2026, Alloy had three ready pods, Promtail had zero of five
+ready, and node08 was unreachable. The guarded canary
 (`alloy-node-logs`, `alloy-logs-canary`) is promoted to all namespaces on
 worker01, node09, node07 and cp2 as the current staged window; the legacy
-writers stay active during it (bounded dual-write — see `MIGRATION.md`).
+writers stay active until their gated retirement (bounded dual-write — see
+`MIGRATION.md`).
 
 ## Components
 

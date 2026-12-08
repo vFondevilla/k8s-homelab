@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# VFO-69 stage C: the Namespace-only composition kept separately so the
+# retirement overlays can own exactly the shared Namespace while the legacy
+# chart resources below it stay pruned by Argo. The label pair and namespace
+# must keep the rendered Namespace byte-identical to the deployed one.
+namespace: promtail
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: promtail
+    includeSelectors: true
+
+resources:
+  - namespace.yaml
