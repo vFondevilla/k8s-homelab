@@ -406,7 +406,10 @@ class LiteLLMRuntimeTests(unittest.IsolatedAsyncioTestCase):
         exc2, tb2 = self._raised_failure(litellm_exceptions.NotFoundError)
         await obj.async_failure_handler(exception=exc2, traceback_exception=tb2)
         await self._wait_captures(2)
-        await asyncio.sleep(0.2)
+        # A late sibling notification about the earlier attempt must keep its
+        # original ref even after a later attempt took the same logical ID.
+        obj.failure_handler(exc1, tb1)
+        self.callback.core.drain(5)
         self.assertEqual(len(self.captures), 2)
         error_types = {(payload.get("error") or {}).get("type") for _, payload in self.captures}
         self.assertEqual(error_types, {"BadRequestError", "NotFoundError"})

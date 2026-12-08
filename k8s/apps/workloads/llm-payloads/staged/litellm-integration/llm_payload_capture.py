@@ -768,22 +768,6 @@ def make_boto3_uploader(config: CaptureConfig):
 
 # --- LiteLLM callback wiring -------------------------------------------------
 
-# LiteLLM 1.96.2 delivers one proxy/router failure to BOTH failure hooks of the
-# same Logging object: ``post_call_failure_hook`` awaits ``async_failure_handler``
-# and then threads ``failure_handler`` (litellm/proxy/utils.py), and the router's
-# deployment-selection failure runs the two concurrently. Both callbacks receive
-# the same ``model_call_details`` dict and the same exception instance, while
-# distinct retry attempts reuse the logical call id but raise distinct
-# exceptions. Claiming the exception by identity inside the shared per-request
-# dict therefore collapses the paired delivery to one capture without a
-# process-wide cache, timing heuristics, or retained content: each callback
-# instance keeps one claim slot, holding only the exception
-# ``model_call_details["exception"]`` already references, replaced by each newer
-# attempt and dying with the request. Instances are namespaced separately so a
-# stale callback left in LiteLLM's callback lists cannot suppress a live one.
-_FAILURE_CLAIM_KEY = "llm_payload_capture_failure_claim"
-
-
 def _build_core(config: CaptureConfig) -> CaptureCore:
     core = CaptureCore(config)
     if config.enabled:
@@ -819,26 +803,26 @@ try:  # pragma: no cover - exercised inside the LiteLLM image
             self.core = _build_core(config or CaptureConfig())
             self._prepare_slot = threading.Lock()
             self._failure_claim_lock = threading.Lock()
+            self._failure_claim_key = "_llm_payload_failure_" + uuid.uuid4().hex
 
-        def _duplicate_failure_event(self, kwargs) -> bool:
-            """True when the sibling failure hook already claimed this event.
-
-            The router's deployment-selection failure runs both hooks
-            concurrently, so the claim must be atomic. Failures without an
-            exception instance carry no shared identity and are never
-            suppressed.
-            """
-            if not isinstance(kwargs, dict):
-                return False
-            exception = kwargs.get("exception")
-            if exception is None:
-                return False
-            with self._failure_claim_lock:
-                claims = kwargs.setdefault(_FAILURE_CLAIM_KEY, {})
-                if claims.get(self) is exception:
-                    return True
-                claims[self] = exception
-                return False
+        def _schedule_failure(self, kwargs, response_obj):
+            if self.core._uploader is None or self.core._closing:
+                return
+            error = kwargs.get("exception")
+            if isinstance(error, BaseException):
+                # LiteLLM passes both callbacks the same request dict and error.
+                # Store only an opaque request token on each. A new error can
+                # be captured even if an earlier attempt's second hook is late.
+                # Separate callback instances cannot claim each other's events.
+                key = self._failure_claim_key
+                with self._failure_claim_lock:
+                    request_token = kwargs.get(key)
+                    if request_token is None:
+                        request_token = kwargs[key] = uuid.uuid4().hex
+                    if vars(error).get(key) == request_token:
+                        return
+                    vars(error)[key] = request_token
+            self._schedule(kwargs, response_obj, error or RuntimeError("llm_failure"))
 
         def _capture(self, kwargs, response_obj, error, payload_id, trace_id, span_id, span):
             try:
@@ -903,17 +887,13 @@ try:  # pragma: no cover - exercised inside the LiteLLM image
             self._schedule(kwargs, response_obj, None)
 
         async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
-            if self._duplicate_failure_event(kwargs):
-                return
-            self._schedule(kwargs, response_obj, kwargs.get("exception") or RuntimeError("llm_failure"))
+            self._schedule_failure(kwargs, response_obj)
 
         def log_success_event(self, kwargs, response_obj, start_time, end_time):
             self._schedule(kwargs, response_obj, None)
 
         def log_failure_event(self, kwargs, response_obj, start_time, end_time):
-            if self._duplicate_failure_event(kwargs):
-                return
-            self._schedule(kwargs, response_obj, kwargs.get("exception") or RuntimeError("llm_failure"))
+            self._schedule_failure(kwargs, response_obj)
 
     proxy_handler_instance = None if globals().get("CORE_ONLY", False) else LiteLLMPayloadCapture()
 except ImportError:  # core-only import (tests, tool-runner contract)
