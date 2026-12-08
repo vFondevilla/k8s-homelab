@@ -2,8 +2,7 @@
 # writer (VFO-74). It never sees credentials: the VM signs each PUT with the
 # write-only hermes-tool-payloads key and the proxy forwards Host, path,
 # signed headers and body verbatim to the Garage S3 endpoint (TCP 3900
-# only). The namespace-local garage-key-hermes-tool-payloads Secret exists
-# for the VFO-74 protected handoff and is deliberately NOT mounted here.
+# only). The VM receives its dedicated key directly from 1Password.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -10,7 +10,6 @@ namespace: llm-payloads
 resources:
   - deployment.yaml
   - service.yaml
-  - external-secret.yaml
   - networkpolicy.yaml
   - ingress.yaml
 configMapGenerator:

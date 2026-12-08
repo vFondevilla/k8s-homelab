@@ -95,7 +95,7 @@ Values are never stored in Git.
 | `garage-key-tempo`         | same shape        | `garage-key-tempo`             |
 | `garage-key-payloads`      | same shape        | `garage-key-payloads`          |
 | `garage-key-payloads-reader` | same shape      | `garage-key-payloads-reader`   |
-| `garage-key-hermes-tool-payloads` | same shape | `garage-key-hermes-tool-payloads` (bootstrap verification; runtime copy is namespace-local in `llm-payloads` for the VFO-74 protected handoff) |
+| `garage-key-hermes-tool-payloads` | same shape | `garage-key-hermes-tool-payloads` (bootstrap verification; VFO-74 reads the 1Password item directly for its scoped VM process) |
 | `garage-key-lifecycle` | same shape | `garage-key-lifecycle` (bootstrap only; owner on `llm-payloads`) |
 
 Keys must be created by Garage itself. `ImportKey` is reserved for migration/restore and
@@ -251,8 +251,7 @@ physical object deletion, including after any approved restore.
 - **VFO-73 (payloads):** writer Secret `garage-key-payloads`, read-only retrieval
   Secret `garage-key-payloads-reader`, and the write-only Hermes tool-writer key
   `garage-key-hermes-tool-payloads` (delivered to the off-cluster VM through the VFO-74
-  protected handoff; in-cluster it is only used by bootstrap verification and the
-  namespace-local handoff provisioning in `llm-payloads`). Server-side 7-day cutoff
+  protected handoff; in-cluster it is only used by Garage bootstrap verification). Server-side 7-day cutoff
   required because Garage expiration is asynchronous; never mint presigned URLs that
   outlive 7 days.
 

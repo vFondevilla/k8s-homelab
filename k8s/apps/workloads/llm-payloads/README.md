@@ -238,9 +238,8 @@ The off-cluster Hermes tool writer uploads the same schema through
   **write permission on `llm-payloads` only** (managed in the Garage
   bootstrap plan; no read, no owner, no other bucket). It is never the
   reader, owner or shared LiteLLM writer identity. The VM receives it
-  through the VFO-74 protected handoff from the namespace-local
-  `garage-key-hermes-tool-payloads` Secret (ESO-provisioned from the
-  1Password item of the same name). The writer proxy is a signing-blind
+  through the VFO-74 protected handoff from the 1Password item
+  `garage-key-hermes-tool-payloads`. Only Garage bootstrap mounts its ESO copy. The writer proxy is a signing-blind
   passthrough and deliberately does **not** mount that Secret.
 - **Proxy contract (`writer/nginx.conf`):** SigV4 signs Host, path, the
   selected headers and the body, so all are forwarded verbatim — the client
@@ -353,7 +352,7 @@ part of the captured schema at all.
 | --- | --- | --- |
 | `garage-key-payloads` (from PR41) | username/password | writer, via namespace-local Secret in `litellm` |
 | `garage-key-payloads-reader` (from PR41) | username/password | reader, via namespace-local Secret in `llm-payloads` |
-| `garage-key-hermes-tool-payloads` (**new**) | username/password | Hermes tool writer: bootstrap verification in `garage` + namespace-local handoff provisioning in `llm-payloads` (write-only key) |
+| `garage-key-hermes-tool-payloads` (**new**) | username/password | Hermes tool writer: bootstrap verification in `garage` and direct protected handoff from 1Password to the canary process (write-only key) |
 | `llm-payload-reader-auth` (**new**) | password → reader bearer token | reader; operator-generated long random value |
 
 No secret values in Git. The reader token is the only human-facing credential;
@@ -460,9 +459,10 @@ original draft; hosted checks must also pass on any subsequent push.
 
 ## Rollback
 
-Remove the callback entry and mounted file from LiteLLM (capture stops;
-inference unaffected), and delete the `llm-payloads` namespace resources
-(the registered overlay prunes them on unregistration). Existing objects age
-out via the PR41 lifecycle rule; the reader is stateless. The writer proxy is
-stateless; removing it stops off-cluster writes without affecting in-cluster
-capture.
+Coordinate capture shutdown with VFO-15 and VFO-74 first. Remove or disable
+the callback on those consumers, then remove the registered LAN Ingresses and
+writer proxy from the component overlay and let Argo reconcile. Verify the
+private hostnames no longer serve payload routes. The management ApplicationSet
+uses `applicationsSync: create-update` and `preserveResourcesOnDeletion: true`;
+removing the discovery entry alone can leave the Application and workloads
+running. Existing objects continue to age out under the Garage lifecycle rule.

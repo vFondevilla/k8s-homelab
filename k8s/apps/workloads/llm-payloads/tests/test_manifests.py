@@ -224,7 +224,7 @@ class HermesWriterProxyContract(unittest.TestCase):
         self.conf = (self.writer / "nginx.conf").read_text()
 
     def test_allowlist_is_single_signed_put_only(self):
-        self.assertIn("location ~ ^/llm-payloads/[0-9a-f]{32}\\.json$ {", self.conf)
+        self.assertIn('location ~ "^/llm-payloads/[0-9a-f]{32}[.]json$" {', self.conf)
         self.assertIn("if ($request_method != PUT) { return 405; }", self.conf)
         self.assertIn("if ($is_args) { return 403; }", self.conf)
         self.assertRegex(self.conf, r"location / \{\s*return 403;")
@@ -293,19 +293,6 @@ class HermesWriterProxyContract(unittest.TestCase):
         for volume in pod["volumes"]:
             self.assertNotIn("secret", volume)
 
-    def test_hermes_secret_is_namespace_local_for_handoff(self):
-        secret = resource([d for d in yaml.safe_load_all(
-            (self.writer / "external-secret.yaml").read_text()) if d],
-            "ExternalSecret", "garage-key-hermes-tool-payloads")
-        self.assertEqual(secret["metadata"]["namespace"], "llm-payloads")
-        items = {item["secretKey"]: item["remoteRef"] for item in secret["spec"]["data"]}
-        self.assertEqual(set(items), {"accessKeyId", "secretAccessKey"})
-        for remote in items.values():
-            self.assertEqual(remote["key"], "garage-key-hermes-tool-payloads")
-        self.assertEqual(items["accessKeyId"]["property"], "username")
-        self.assertEqual(items["secretAccessKey"]["property"], "password")
-
-
 class GarageIntegrationContract(unittest.TestCase):
     def test_hermes_key_is_write_only_and_matches_eso_source(self):
         import json
@@ -318,7 +305,7 @@ class GarageIntegrationContract(unittest.TestCase):
         eso_item = "garage-key-" + keys["hermes-tool-payloads"]["name"]
         self.assertEqual(keys["hermes-tool-payloads"]["secretDir"], "/secrets/" + eso_item)
         secret = resource([d for d in yaml.safe_load_all(
-            (COMPONENT / "writer" / "external-secret.yaml").read_text()) if d],
+            (GARAGE / "base" / "external-secrets.yaml").read_text()) if d],
             "ExternalSecret", eso_item)
         for item in secret["spec"]["data"]:
             self.assertEqual(item["remoteRef"]["key"], eso_item)
@@ -419,7 +406,6 @@ generatorOptions:
         # Reader, writer and ingress resources stay in llm-payloads...
         for key in (("ExternalSecret", "garage-key-payloads-reader"),
                     ("ExternalSecret", "llm-payload-reader-auth"),
-                    ("ExternalSecret", "garage-key-hermes-tool-payloads"),
                     ("ConfigMap", "llm-payload-reader-code"),
                     ("ConfigMap", "llm-payload-writer-config"),
                     ("Deployment", "llm-payload-reader"),
@@ -428,6 +414,7 @@ generatorOptions:
                     ("Ingress", "llm-payload-writer-lan")):
             self.assertIn(key, by_key, str(key))
             self.assertEqual(by_key[key]["metadata"].get("namespace"), "llm-payloads", str(key))
+        self.assertNotIn(("ExternalSecret", "garage-key-hermes-tool-payloads"), by_key)
         # ...while the writer-side LiteLLM artifacts stay namespace-local.
         for key in (("ExternalSecret", "garage-key-payloads"),
                     ("ConfigMap", "litellm-payload-callback"),
