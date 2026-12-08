@@ -21,8 +21,8 @@ spec:
               - matchExpressions:
                   - key: kubernetes.io/hostname
                     operator: In
-                    # Explicit promotion allowlist. node08 is unreachable and
-                    # deliberately absent until its separate recovery gate.
+                    # The allowlist covers all four retained management nodes.
+                    # node08 is being retired from the cluster.
                     # Cordons do not exclude a node: the DaemonSet controller
                     # tolerates the unschedulable taint, and the chart's
                     # tolerate-everything tolerations are preserved.

@@ -7,9 +7,8 @@ source configuration comes from the staged node collector and is byte-identical
 to it. Loki records `collector="alloy-logs-canary"`. Compare the numbered
 source logs and their CRI timestamps with the canary stream, including after a
 collector restart. Positions stay in the release-specific directory on each
-node. `node08` is unreachable and deliberately not allowlisted; adding it
-requires its own recovery gate and per-node evidence (see the [migration
-runbook](../alloy/MIGRATION.md)).
+node. The lab owner is retiring `node08` from the cluster. The four
+allowlisted nodes constitute the full management pod-log scope.
 
 The rollout is `maxSurge: 0` / `maxUnavailable: 1`: one node at a time, never
 a second collector on a node whose previous pod still holds the positions
