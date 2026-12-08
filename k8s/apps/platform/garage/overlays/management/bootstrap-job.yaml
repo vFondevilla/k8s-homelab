@@ -59,6 +59,9 @@ spec:
             - name: garage-key-payloads-reader
               mountPath: /secrets/garage-key-payloads-reader
               readOnly: true
+            - name: garage-key-hermes-tool-payloads
+              mountPath: /secrets/garage-key-hermes-tool-payloads
+              readOnly: true
             - name: garage-key-lifecycle
               mountPath: /secrets/garage-key-lifecycle
               readOnly: true
@@ -84,6 +87,9 @@ spec:
         - name: garage-key-payloads-reader
           secret:
             secretName: garage-key-payloads-reader
+        - name: garage-key-hermes-tool-payloads
+          secret:
+            secretName: garage-key-hermes-tool-payloads
         - name: garage-key-lifecycle
           secret:
             secretName: garage-key-lifecycle

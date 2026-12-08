@@ -1,6 +1,10 @@
-# STAGED: not registered in any ApplicationSet. Rendered output is applied
-# manually during the documented activation, after the ExternalSecret and
-# ConfigMap exist and before the litellm overlay patch is merged.
+# Writer-side artifacts for the litellm namespace. The ExternalSecret and both
+# ConfigMaps are applied as artifacts through the registered management
+# overlay (they create no behavior on their own; capture stays disabled by
+# default). The deployment patch and the litellm_settings callback snippet in
+# this directory remain MANUAL activation artifacts (README gate G5): they are
+# merged into the litellm component only after the coordinated verification
+# with VFO-15. Nothing here mounts or alters the active LiteLLM automatically.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: litellm

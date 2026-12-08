@@ -453,10 +453,72 @@ class ReaderHttpTests(unittest.TestCase):
     def test_expired_enforced_without_physical_delete(self):
         pid = "d" * 32
         self.put_object(pid, self._doc(pid), age_seconds=7201)
-        status, _, body = self.request("/payloads/" + pid)
+        status, headers, body = self.request("/payloads/" + pid)
         self.assertEqual(status, 410)
         self.assertEqual(json.loads(body)["status"], "expired")
+        self.assertEqual(headers["X-Payload-Status"], "expired")
+        self.assertIn("X-Payload-Expires-At", headers)
         self.assertIn(pid, self.objects)  # bytes may still exist; access denied
+
+    def _put_with_times(self, pid, *, last_modified, captured_at):
+        doc = json.dumps({"schema_version": 1, "payload_id": pid,
+                          "captured_at": captured_at,
+                          "request": {"messages": [{"role": "user",
+                                                    "content": "restored-secret-content"}]}}).encode()
+        self.objects[pid] = ({
+            "last-modified": reader.format_datetime(last_modified),
+            "x-amz-meta-schema-version": "1",
+            "x-amz-meta-sha256": hashlib.sha256(doc).hexdigest(),
+            "content-length": str(len(doc)),
+        }, doc)
+        return doc
+
+    def test_restored_backdated_document_expires_by_earlier_cutoff(self):
+        # Garage reports a fresh upload time (restore/re-upload), but the
+        # integrity-verified captured_at is older than the retention window.
+        # The earlier cutoff governs: 410 before serving, on GET and HEAD.
+        pid = "a" * 31 + "1"
+        last_modified = datetime.now(timezone.utc).replace(microsecond=0)
+        captured = last_modified - timedelta(seconds=7200)  # > 3600s retention
+        doc = self._put_with_times(pid, last_modified=last_modified,
+                                   captured_at=captured.isoformat(timespec="seconds"))
+        status, headers, body = self.request("/payloads/" + pid)
+        self.assertEqual(status, 410)
+        self.assertEqual(json.loads(body)["status"], "expired")
+        self.assertEqual(headers["X-Payload-Status"], "expired")
+        expected = (captured + timedelta(seconds=3600)).isoformat(timespec="seconds")
+        self.assertEqual(headers["X-Payload-Expires-At"], expected)
+        self.assertNotIn(b"restored-secret-content", body)  # no payload bytes served
+        self.assertEqual(json.loads(body)["expired_at"], expected)
+        status, headers, body = self.request("/payloads/" + pid, method="HEAD")
+        self.assertEqual(status, 410)
+        self.assertEqual(body, b"")
+        self.assertEqual(headers["X-Payload-Status"], "expired")
+
+    def test_expiry_cutoff_is_earlier_of_verified_times_never_extends(self):
+        # captured_at slightly ahead of Last-Modified (within skew tolerance)
+        # must NOT extend the window: the cutoff stays Last-Modified-based.
+        pid = "b" * 31 + "2"
+        last_modified = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=60)
+        captured = last_modified + timedelta(seconds=100)
+        self._put_with_times(pid, last_modified=last_modified,
+                             captured_at=captured.isoformat(timespec="seconds"))
+        status, headers, _ = self.request("/payloads/" + pid)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Payload-Status"], "available")
+        expected = (last_modified + timedelta(seconds=3600)).isoformat(timespec="seconds")
+        self.assertEqual(headers["X-Payload-Expires-At"], expected)
+
+    def test_backdated_within_window_serves_with_earlier_cutoff(self):
+        pid = "c" * 31 + "3"
+        last_modified = datetime.now(timezone.utc).replace(microsecond=0)
+        captured = last_modified - timedelta(seconds=1800)  # inside the window
+        self._put_with_times(pid, last_modified=last_modified,
+                             captured_at=captured.isoformat(timespec="seconds"))
+        status, headers, _ = self.request("/payloads/" + pid)
+        self.assertEqual(status, 200)
+        expected = (captured + timedelta(seconds=3600)).isoformat(timespec="seconds")
+        self.assertEqual(headers["X-Payload-Expires-At"], expected)
 
     def test_integrity_failure(self):
         pid = "e" * 32
@@ -522,6 +584,85 @@ class ReaderHttpTests(unittest.TestCase):
         status, headers, body = self.request("/payloads/" + pid, method="HEAD")
         self.assertEqual(status, 200)
         self.assertEqual(body, b"")
+
+    def raw_request(self, method, path, headers=None, body=None):
+        """Raw HTTP control: redirects are not followed, headers inspected."""
+        import http.client
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.httpd.server_address[1], timeout=5)
+        try:
+            connection.request(method, path, body=body, headers=headers or {})
+            response = connection.getresponse()
+            return response.status, dict(response.getheaders()), response.read()
+        finally:
+            connection.close()
+
+    def test_browser_navigation_gets_login_return_path_without_token(self):
+        pid = "d" * 31 + "4"
+        self.put_object(pid, self._doc(pid))
+        status, headers, _ = self.raw_request(
+            "GET", "/payloads/" + pid, headers={"Accept": "text/html"})
+        self.assertEqual(status, 302)
+        location = headers["Location"]
+        self.assertTrue(location.startswith("/login?next="), location)
+        # The return path carries only the opaque payload path — never a token.
+        self.assertNotIn(TEST_TOKEN, location)
+        self.assertIn(urllib.parse.quote("/payloads/" + pid, safe=""), location)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+
+    def test_api_clients_keep_plain_401_and_no_validity_oracle(self):
+        pid = "e" * 31 + "5"
+        self.put_object(pid, self._doc(pid))
+        for accept in (None, "*/*", "application/json"):
+            headers = {} if accept is None else {"Accept": accept}
+            status, _, _ = self.raw_request("GET", "/payloads/" + pid, headers=headers)
+            self.assertEqual(status, 401, accept)
+        # Browsers are not redirected for malformed ids either (no oracle).
+        status, _, _ = self.raw_request(
+            "GET", "/payloads/nope", headers={"Accept": "text/html"})
+        self.assertEqual(status, 401)
+
+    def test_login_page_and_post_return_path_round_trip(self):
+        pid = "f" * 31 + "6"
+        self.put_object(pid, self._doc(pid))
+        target = "/payloads/" + pid
+        status, _, body = self.raw_request(
+            "GET", "/login?next=" + urllib.parse.quote(target, safe=""))
+        self.assertEqual(status, 200)
+        self.assertIn(b'name="next"', body)
+        self.assertIn(target.encode(), body)  # escaped into the hidden field
+        form = urllib.parse.urlencode({"token": TEST_TOKEN, "next": target}).encode()
+        status, headers, _ = self.raw_request(
+            "POST", "/login",
+            headers={"Content-Type": "application/x-www-form-urlencoded"}, body=form)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], target)
+        cookie = headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("Secure", cookie)
+        self.assertIn("SameSite=Lax", cookie)
+        session = cookie.split("llm_payload_session=")[1].split(";")[0]
+        status, headers, body = self.raw_request(
+            "GET", target, headers={"Cookie": f"llm_payload_session={session}"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["payload_id"], pid)
+
+    def test_invalid_next_is_never_redirected_or_reflected(self):
+        pid = "0" * 31 + "7"
+        self.put_object(pid, self._doc(pid))
+        evil = "https://evil.example/payloads/" + pid
+        form = urllib.parse.urlencode({"token": TEST_TOKEN, "next": evil}).encode()
+        status, headers, body = self.raw_request(
+            "POST", "/login",
+            headers={"Content-Type": "application/x-www-form-urlencoded"}, body=form)
+        # No open redirect: the JSON API behavior is preserved, cookie still set.
+        self.assertEqual(status, 200)
+        self.assertNotIn("Location", headers)
+        self.assertIn("Set-Cookie", headers)
+        status, _, body = self.raw_request("GET", "/login?next=" + urllib.parse.quote(evil, safe=""))
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"evil.example", body)
+        self.assertNotIn(b'name="next"', body)
 
     def test_log_hygiene_no_bodies(self):
         pid = "7" * 32

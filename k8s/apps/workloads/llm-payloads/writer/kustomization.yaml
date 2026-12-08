@@ -1,0 +1,21 @@
+# Hermes tool-writer signed-S3 write endpoint (VFO-73/VFO-74): a small
+# stateless allowlist proxy in front of the Garage S3 endpoint, following the
+# observability-ingress proxy pattern. Registered through the component's
+# management overlay. It changes no active LiteLLM, Hermes or Grafana
+# resource; the off-cluster VM signs its own requests and receives the
+# write-only key through the VFO-74 protected handoff.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: llm-payloads
+resources:
+  - deployment.yaml
+  - service.yaml
+  - external-secret.yaml
+  - networkpolicy.yaml
+  - ingress.yaml
+configMapGenerator:
+  - name: llm-payload-writer-config
+    files:
+      - nginx.conf
+generatorOptions:
+  disableNameSuffixHash: true

@@ -71,6 +71,7 @@ Buckets are created as global aliases; every bucket is private (website access o
 | `tempo-blocks` | Tempo block/compact store  | `garage-key-tempo`            | read, write |
 | `llm-payloads` | Full redacted LLM payloads | `garage-key-payloads`         | read, write |
 | `llm-payloads` | Payload retrieval UI       | `garage-key-payloads-reader`  | read only   |
+| `llm-payloads` | Hermes tool writer (VFO-74, off-cluster VM via the VFO-73 signed-S3 write proxy) | `garage-key-hermes-tool-payloads` | write only |
 | `llm-payloads` | Bootstrap lifecycle only   | `garage-key-lifecycle`        | owner       |
 
 Only the separate bootstrap lifecycle key has bucket owner permission; it is not mounted
@@ -94,6 +95,7 @@ Values are never stored in Git.
 | `garage-key-tempo`         | same shape        | `garage-key-tempo`             |
 | `garage-key-payloads`      | same shape        | `garage-key-payloads`          |
 | `garage-key-payloads-reader` | same shape      | `garage-key-payloads-reader`   |
+| `garage-key-hermes-tool-payloads` | same shape | `garage-key-hermes-tool-payloads` (bootstrap verification; runtime copy is namespace-local in `llm-payloads` for the VFO-74 protected handoff) |
 | `garage-key-lifecycle` | same shape | `garage-key-lifecycle` (bootstrap only; owner on `llm-payloads`) |
 
 Keys must be created by Garage itself. `ImportKey` is reserved for migration/restore and
@@ -104,7 +106,7 @@ store it as `garage-admin-token`; (4) create each named S3 key using
 `garage key create <name>` against the running node; (5) copy the returned ID and
 one-time secret directly into the matching 1Password item's `username` and `password`
 fields using a protected operator session; never put output in shell history, CI logs or
-Git; (6) let ESO sync the five S3 key items, then run bootstrap. Bootstrap compares the
+Git; (6) let ESO sync the six S3 key items, then run bootstrap. Bootstrap compares the
 supplied ID and name with `GetKeyInfo` and then performs a signed bucket-list request
 with each read-capable handed-off secret; Garage does not expose a stored secret for
 comparison. Invalid or mismatched credentials fail closed.
@@ -247,8 +249,12 @@ physical object deletion, including after any approved restore.
 - **VFO-67 (Tempo):** same endpoint/region/path-style contract, bucket
   `tempo-blocks`, Secret `garage-key-tempo`.
 - **VFO-73 (payloads):** writer Secret `garage-key-payloads`, read-only retrieval
-  Secret `garage-key-payloads-reader`; server-side 7-day cutoff required because Garage
-  expiration is asynchronous; never mint presigned URLs that outlive 7 days.
+  Secret `garage-key-payloads-reader`, and the write-only Hermes tool-writer key
+  `garage-key-hermes-tool-payloads` (delivered to the off-cluster VM through the VFO-74
+  protected handoff; in-cluster it is only used by bootstrap verification and the
+  namespace-local handoff provisioning in `llm-payloads`). Server-side 7-day cutoff
+  required because Garage expiration is asynchronous; never mint presigned URLs that
+  outlive 7 days.
 
 ## Deployment gates (all must pass before activation)
 
@@ -256,7 +262,7 @@ physical object deletion, including after any approved restore.
   space and iSCSI latency verified. A PVC request reserves nothing on the NAS.
 - G2: preserve the historical MinIO/Loki datasets and snapshots already found by
   VFO-62; verify new volume identities and never reuse those datasets blindly.
-- G3 (VFO-63): all eight 1Password items exist; ESO `ClusterSecretStore 1password` healthy
+- G3 (VFO-63): all nine 1Password items exist; ESO `ClusterSecretStore 1password` healthy
   in the management cluster; ExternalSecrets report `Ready`.
 - G4: admin token created and stored (procedure in "Secret contracts").
 - G5: plaintext-at-rest acceptance recorded; both Garage PVCs excluded from automatic

@@ -2,10 +2,17 @@
 
 Stores full **redacted** LLM prompts, responses and tool arguments/results as
 immutable objects in the dedicated Garage `llm-payloads` bucket for seven
-days, reachable from a trace through a private authenticated reader. Traces
-(Tempo) keep only opaque references and status. This component is **staged**:
-nothing here is registered in the management ApplicationSet and nothing was
-deployed.
+days, reachable from a trace through a private authenticated reader, and
+writable by the off-cluster Hermes tool writer through a narrow signed-S3
+write endpoint. Traces (Tempo) keep only opaque references and status.
+
+**Status: registered.** `overlays/management` is registered exactly once in
+the `apps-control-plane` management ApplicationSet. It applies the reader,
+the writer-side LiteLLM namespace artifacts (ExternalSecret + ConfigMaps),
+the Hermes writer proxy and both private LAN Ingresses. It deliberately
+changes **no** active LiteLLM, Hermes or Grafana resource: the LiteLLM
+deployment patch and callback snippet remain manual activation artifacts,
+and writer capture ships disabled. The Tailscale ingress remains staged.
 
 Owned by [VFO-73](https://linear.app/vfondevilla/issue/VFO-73/observability-store-full-llm-payloads-with-private-retrieval-and-seven)
 under the [VFO-12 architecture](https://linear.app/vfondevilla/issue/VFO-12/monitoring-stack-deployment)
@@ -15,12 +22,32 @@ and [VFO-15 LLM tracing](https://linear.app/vfondevilla/issue/VFO-15/opentelemet
 
 ```text
 base/                        reader workload (namespace, ESO, Deployment, Service, NetworkPolicy)
-overlays/management/         management role — NOT registered in the ApplicationSet
-staged/litellm-integration/  writer callback adapter + namespace-local writer Secret + patches
-staged/ingress/              selected LAN + Tailscale ingress — staged, not applied
+writer/                      Hermes signed-S3 write allowlist proxy + LAN Ingress + ESO + policy
+overlays/management/         registered management composition (no cross-resource namespace override)
+staged/litellm-integration/  writer callback adapter + namespace-local writer Secret + ConfigMaps
+                             (applied as artifacts) + MANUAL activation patch/snippet
+staged/ingress/              Tailscale Ingress — staged, pending the verified ACL/DNS gate
 examples/                    VFO-74 tool-runner capture contract
 tests/                       offline contract tests + disposable Garage v2.6.0 integration
 ```
+
+The management overlay carries **no top-level `namespace:`**: every resource
+keeps its own explicit namespace (reader/writer in `llm-payloads`; the
+writer-side LiteLLM artifacts in `litellm` via the
+`staged/litellm-integration` child). A cross-resource namespace override
+would silently relocate the namespace-local `litellm` artifacts.
+
+## Access paths and hosts
+
+| Path | Host | State | Enforcement |
+| --- | --- | --- | --- |
+| Reader LAN | `llm-payloads.prod.fondevilla.io` | registered | Cilium Ingress, forced HTTPS, Cloudflare-proxied disabled (unproxied), routes limited to `/login` + `/payloads`; `fromEntities: [ingress]` Cilium policy with L7 method/path rules (no `/metrics`, no health, nothing else) |
+| Writer LAN | `llm-payload-writer.prod.fondevilla.io` | registered | Cilium Ingress, forced HTTPS, unproxied; nginx allowlist proxy: `PUT /llm-payloads/<32 lowercase hex>.json` only, no query, no list/get/delete/admin/multipart |
+| Reader Tailscale | operator-derived `ts.net` hostname | **staged** | pending verified tailnet ACL/DNS/certificate; no new tailnet grants; routes match the LAN policy |
+
+No public exposure exists on any path. Bearer/session application
+authentication is unchanged on the reader; the writer path is authenticated
+by per-request SigV4 with a write-only Garage key.
 
 ## LiteLLM v1.96.2 capability findings (checked against pinned upstream source)
 
@@ -44,19 +71,25 @@ read-only service (reader). No second tracing platform was added.
 
 ```text
 LiteLLM proxy ──(async bounded queue)──> Garage llm-payloads bucket <──(read-only key)── llm-payload-reader ──> authenticated users / Grafana span links
+Hermes VM (off-cluster) ──(signed PUT, write-only key)──> llm-payload-writer allowlist proxy ──(TCP 3900)──┘
    sets llm.payload.ref / llm.payload.status on the active span
 ```
 
-- Writer Secret `garage-key-payloads` and reader Secret `garage-key-payloads-reader`
-  are namespace-local ExternalSecrets mapped from the 1Password items created
-  by the Garage bootstrap (PR41 contract: separate writer/reader/lifecycle
-  identities; runtime never receives the lifecycle owner). No cross-namespace
-  Secret mounting.
+- Writer Secret `garage-key-payloads`, reader Secret
+  `garage-key-payloads-reader` and Hermes tool-writer Secret
+  `garage-key-hermes-tool-payloads` are namespace-local ExternalSecrets
+  mapped from the 1Password items created by the Garage bootstrap (PR41
+  contract: separate writer/reader/tool-writer/lifecycle identities; runtime
+  never receives the lifecycle owner). No cross-namespace Secret mounting.
 - S3 endpoint `http://garage.garage.svc:3900`, region `us-east-1`, path-style.
 - Object keys are `<uuid4hex>.json`: opaque, unique, immutable (never
   overwritten; uuid4 collision is not a practical concern). No identifiers or
   content ever enter metric or Loki index labels; object keys and trace IDs
   stay out of labels by construction.
+- Garage ingress NetworkPolicy (garage component) admits exactly the reader
+  pod, the LiteLLM writer pod and the writer allowlist proxy on TCP 3900
+  with exact namespace+pod labels. None of them receives the 3903 admin/RPC
+  port; lifecycle ownership stays with the bootstrap owner key.
 
 ## Payload schema (version 1)
 
@@ -67,7 +100,7 @@ serialization (sorted keys, compact separators):
 {
   "schema_version": 1,
   "payload_id": "<32 hex, equals the object key stem>",
-  "captured_at": "<writer ISO-8601 UTC, informational only>",
+  "captured_at": "<writer ISO-8601 UTC>",
   "source": {"service.name": "litellm", "service.namespace": "litellm",
              "service.instance.id": null, "service.version": null,
              "deployment.environment.name": "homelab",
@@ -75,7 +108,7 @@ serialization (sorted keys, compact separators):
   "correlation": {"trace_id": "...", "span_id": "...", "request_id": "...",
                   "litellm_call_id": "...", "tool_call_ids": ["..."]},
   "request":  {"model": "...", "messages": [...], "stream": true,
-              "tools": [...], "params": {...}, "received_headers": {...}},
+               "tools": [...], "params": {...}, "received_headers": {...}},
   "response": { ...aggregated provider response, including tool_calls... },
   "error":    null,
   "status":   "success"
@@ -107,17 +140,20 @@ reader before any byte is returned.
   separate LiteLLM OTel callback from recording prompt/response bodies in
   Tempo while the payload adapter stores the redacted full bodies in Garage.
 - Grafana 11.4.1 navigation (VFO-75/PR61): trace → correlated logs →
-  authenticated `https://<reader-host>/payloads/<opaque-ref>`. The shared
-  `CaptureCore` emits a dedicated body-free JSON `payload_capture` event on
-  admission and terminal upload outcome. Fields are `llm.payload.ref`,
-  `llm.payload.status`, byte count and validated W3C `trace_id`/`span_id` when
-  available. This works for both LiteLLM and PR56 tool capture; span attributes
-  do not automatically become log fields. Events go to stdout through a
-  private logger without changing application/root logging. The owning
-  Kubernetes or host collector must explicitly collect that stream. These
-  identifiers remain log fields, never indexed labels. Invalid/missing trace
-  context cannot yield a correlated trace link. Reader results remain
-  authoritative after outages or callback/span completion races.
+  authenticated `https://llm-payloads.prod.fondevilla.io/payloads/<opaque-ref>`.
+  An unauthenticated browser navigation receives a 302 to the local `/login`
+  page with a validated return path and is returned to the payload after
+  sign-in (see Reader API). The shared `CaptureCore` emits a dedicated
+  body-free JSON `payload_capture` event on admission and terminal upload
+  outcome. Fields are `llm.payload.ref`, `llm.payload.status`, byte count and
+  validated W3C `trace_id`/`span_id` when available. This works for both
+  LiteLLM and PR56 tool capture; span attributes do not automatically become
+  log fields. Events go to stdout through a private logger without changing
+  application/root logging. The owning Kubernetes or host collector must
+  explicitly collect that stream. These identifiers remain log fields, never
+  indexed labels. Invalid/missing trace context cannot yield a correlated
+  trace link. Reader results remain authoritative after outages or
+  callback/span completion races.
 - Tool executions outside the proxy (VFO-74) must upload the same schema and
   set the same attributes; see
   [vfo74_tool_capture_example.py](examples/vfo74_tool_capture_example.py).
@@ -127,15 +163,17 @@ reader before any byte is returned.
 | Route | Auth | Result |
 | --- | --- | --- |
 | `GET /healthz` | none | liveness |
-| `GET /metrics` | none (NetworkPolicy-restricted) | Prometheus counters: served, expired, not_found, denied, malformed, integrity_failure, upstream_error, bytes |
-| `GET /login`, `POST /login` | form token | sets `HttpOnly Secure SameSite=Lax` HMAC session cookie (default TTL 900 s) |
-| `GET`/`HEAD /payloads/<id>` | bearer token **or** session cookie | see statuses |
+| `GET /metrics` | none (NetworkPolicy-restricted, never routed by any Ingress) | Prometheus counters: served, expired, not_found, denied, malformed, integrity_failure, upstream_error, login_ok, login_denied, login_redirect, bytes |
+| `GET /login`, `POST /login` | form token | sets `HttpOnly Secure SameSite=Lax` HMAC session cookie (default TTL 900 s). With a validated `next=/payloads/<id>` return path, `POST` answers `303` + cookie and the browser is returned to the payload; without it the JSON API behavior is unchanged |
+| `GET`/`HEAD /payloads/<id>` | bearer token **or** session cookie; unauthenticated browser navigation (`Accept: text/html`) on a well-formed id gets `302 /login?next=...` | see statuses |
 
 Statuses (explicit, never ambiguous): `200 available`, `404 not-found`,
 `410 expired`, `401 unauthorized`, `400 malformed-request` (bad id/traversal),
 `400 malformed-metadata` (bad schema meta, forged `captured_at`, unparseable
 body, id mismatch), `400 integrity-failure`, `502 upstream-unavailable`
-(Garage outage or reader key misconfiguration).
+(Garage outage or reader key misconfiguration). Every `200` and `410`
+carries explicit `X-Payload-Status` and `X-Payload-Expires-At` headers;
+`410` is always answered before any payload byte is served (GET and HEAD).
 
 Security properties (all covered by tests):
 
@@ -145,6 +183,11 @@ Security properties (all covered by tests):
 - Bearer comparison and session MAC use constant-time comparison. The reader
   key is read-only in Garage; writes and cross-bucket access are denied by
   Garage itself (integration-tested).
+- The login return path accepts only `/payloads/<32 hex>`; anything else is
+  dropped (no open redirect, nothing reflected). Tokens are only ever posted
+  in the form body or sent as bearer headers — never placed in a URL. API
+  clients that do not claim `text/html` keep the plain `401`, and browsers
+  are not redirected for malformed ids (no validity oracle).
 - Logs contain fixed safe fields only (`event/outcome/status/id/bytes`); no
   bodies, tokens or raw query strings (real HTTP log-hygiene test). The
   login cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`.
@@ -153,20 +196,27 @@ Security properties (all covered by tests):
   defeats a socket timeout. Stalled S3 workers retain only their fixed slots;
   subsequent reads fail promptly while health/metrics remain responsive.
   Connections close after one request, including rejected request bodies.
-- No anonymous payload access; no public exposure (see ingress gate).
+- No anonymous payload access; no public exposure (see access paths above).
 
 ## Expiry and source-time semantics
 
 - The seven-day access cutoff is enforced **server-side in the reader** from
-  the object's S3 `Last-Modified`, which Garage (not the writer) sets at
-  upload. Client-controlled `captured_at` cannot extend the window; a
-  `captured_at` more than 300 s ahead of `Last-Modified` is rejected as forged
-  metadata.
+  the **earlier** of two server-verified times: the object's S3
+  `Last-Modified` (set by Garage at upload, not by the writer) and the
+  integrity-verified document `captured_at`. A restored or backdated document
+  therefore expires from its original capture time even when Garage reports a
+  fresh upload time; a client-controlled `captured_at` can only **shorten**
+  the access window, never extend it. A `captured_at` more than 300 s ahead
+  of `Last-Modified` is rejected as forged metadata.
+- Expiry is decided before serving: the `Last-Modified` fast path answers
+  `410` without fetching the body; the `captured_at` cutoff answers `410`
+  after integrity verification but before any payload byte is returned. Both
+  carry `X-Payload-Status: expired` and `X-Payload-Expires-At`.
 - Garage lifecycle (`payload-expiry`, 7-day expiration + 1-day multipart
   abort, owned by PR41 bootstrap with the dedicated lifecycle key) is
   asynchronous and may lag or be restored from snapshots. Access denial at 7
-  days does not depend on physical deletion; the integration test proves 410
-  while the bytes still exist.
+  days does not depend on physical deletion; the regression tests prove 410
+  for restored/backdated documents while the bytes still exist.
 - Per the storage review: Garage stores small objects inline in its metadata
   database, so **both** Garage PVCs can contain payload bytes and both are
   excluded from automatic NAS snapshots/replication/backups (PR41). A
@@ -178,6 +228,38 @@ Security properties (all covered by tests):
   Postgres database) is **unchanged** by this component and is not governed by
   this bucket's seven-day expiry.
 
+## Hermes tool writer (VFO-74, off-cluster)
+
+The off-cluster Hermes tool writer uploads the same schema through
+`https://llm-payload-writer.prod.fondevilla.io` using the shared
+`CaptureCore` (`LLM_PAYLOAD_S3_ENDPOINT` set to that origin, path-style).
+
+- **Identity:** a distinct native Garage key `hermes-tool-payloads` with
+  **write permission on `llm-payloads` only** (managed in the Garage
+  bootstrap plan; no read, no owner, no other bucket). It is never the
+  reader, owner or shared LiteLLM writer identity. The VM receives it
+  through the VFO-74 protected handoff from the namespace-local
+  `garage-key-hermes-tool-payloads` Secret (ESO-provisioned from the
+  1Password item of the same name). The writer proxy is a signing-blind
+  passthrough and deliberately does **not** mount that Secret.
+- **Proxy contract (`writer/nginx.conf`):** SigV4 signs Host, path, the
+  selected headers and the body, so all are forwarded verbatim — the client
+  `Host` is preserved, no header/path/body byte is added, removed or
+  rewritten, and the body streams to Garage with `proxy_request_buffering
+  off` (no disk buffering). Only `PUT /llm-payloads/<32 lowercase
+  hex>.json` without a query string is forwarded; every other method, query
+  (multipart, list markers) and path is rejected with safe fixed-field logs
+  (no URI, query, headers or body; `error_log /dev/null`). The body cap
+  (8 MiB) matches the writer admission limit.
+- **Client signing requirement:** sign the standard SigV4 headers (`host`,
+  `x-amz-content-sha256`, `x-amz-date`) against the writer hostname; a
+  dropped or rewritten signed header fails the signature closed at Garage.
+- **Network role:** the proxy pod is reachable only from the Cilium ingress
+  entity and may egress only to cluster DNS and Garage TCP 3900. Source
+  restriction beyond the ingress entity is scoped where safely achievable;
+  the narrow write-only S3 identity remains the authoritative authorization.
+  Live reachability verification is performed by the operator.
+
 ## Writer behavior and failure model
 
 Tool runners loading the shared core with `importlib` must set
@@ -187,6 +269,14 @@ LiteLLM imports and creation of `proxy_handler_instance` from process-wide
 environment settings. It is the supported VFO-74 profile-isolation contract;
 normal LiteLLM proxy loading keeps the existing callback entry point.
 
+- **Active writer capture is disabled by default.** The registered
+  `litellm-payload-capture-config` ConfigMap ships
+  `LLM_PAYLOAD_CAPTURE_ENABLED: "false"`; enabling it requires the
+  coordinated synthetic + real admission verification with VFO-15 (gate G5).
+  Override behavior is preserved: flipping the ConfigMap value (the LiteLLM
+  reloader annotation restarts the proxy) or setting the variable directly on
+  the deployment (container env takes precedence over `envFrom`) enables
+  capture; the code default is also `false`.
 - LiteLLM's async callback admits work to one bounded preparation thread and
   returns without redacting or serializing on the event loop. Preparation is
   limited to 100,000 nodes, depth 32, and 8 MiB of text. Captured JSON is
@@ -245,12 +335,25 @@ deliberate trade-off: aggressive prose redaction would destroy the ordinary
 content this bucket exists to preserve. Provider `api_key` kwargs are never
 part of the captured schema at all.
 
+## Integration contract: staged vs active
+
+| Artifact | Where | State |
+| --- | --- | --- |
+| Reader workload, ESOs, Service, NetworkPolicy | `base/` | active via the registered overlay |
+| Writer proxy, ESO, Ingress, Cilium policy | `writer/` | active via the registered overlay |
+| Reader LAN Ingress + `fromEntities` Cilium policy | `overlays/management/` | active via the registered overlay |
+| Writer ExternalSecret `garage-key-payloads`, ConfigMaps `litellm-payload-callback` (code) and `litellm-payload-capture-config` (env, capture **disabled**) | `staged/litellm-integration/` | applied as namespace-local **artifacts** in `litellm`; they create no behavior on their own |
+| LiteLLM deployment patch + `litellm_settings.callbacks` snippet | `staged/litellm-integration/` | **manual only** (gate G5); never part of the registered render; VFO-15 owns the active LiteLLM |
+| Tailscale Ingress | `staged/ingress/` | **staged** pending the verified ACL/DNS gate; no new tailnet grants |
+| Grafana span links (VFO-75), Hermes VM adoption (VFO-74) | other components | untouched by this component |
+
 ## Secrets (1Password, via External Secrets)
 
 | Item | Fields | Consumed by |
 | --- | --- | --- |
 | `garage-key-payloads` (from PR41) | username/password | writer, via namespace-local Secret in `litellm` |
 | `garage-key-payloads-reader` (from PR41) | username/password | reader, via namespace-local Secret in `llm-payloads` |
+| `garage-key-hermes-tool-payloads` (**new**) | username/password | Hermes tool writer: bootstrap verification in `garage` + namespace-local handoff provisioning in `llm-payloads` (write-only key) |
 | `llm-payload-reader-auth` (**new**) | password → reader bearer token | reader; operator-generated long random value |
 
 No secret values in Git. The reader token is the only human-facing credential;
@@ -262,6 +365,7 @@ Offline, from the repository root:
 
 ```sh
 python3 -m unittest discover -s k8s/apps/workloads/llm-payloads/tests -v
+python3 k8s/apps/platform/garage/tests/check-garage.py
 ```
 
 Offline tests cover redaction (including JSON-encoded tool values and nested
@@ -269,10 +373,15 @@ credential variants), explicit depth/size rejection, schema and correlation,
 queue bytes and retry age, actual body-free capture-event correlation,
 real loopback HTTP malformed/slow-client behavior,
 trickling S3 responses, shared counter export and native preparation shutdown,
-secure cookies, redirect rejection, expiry/skew/integrity, and the staged
-LiteLLM activation render. The optional runtime proof below runs LiteLLM's
-actual callback hooks against a local provider; it does not start a Kubernetes
-proxy or contact a live cluster.
+secure cookies, redirect rejection, expiry/skew/integrity — including the
+restored/backdated earlier-cutoff regression (410 before serving with status
+headers) — the browser login/return path (302/303 round trip, no token in
+URLs, no open redirect, API 401 preserved), the staged LiteLLM activation
+render, the registered management render (per-resource namespaces, capture
+disabled, no LiteLLM workload changes), the LAN ingress/policy contracts and
+the Hermes writer allowlist proxy contract. The optional runtime proof below
+runs LiteLLM's actual callback hooks against a local provider; it does not
+start a Kubernetes proxy or contact a live cluster.
 
 Pinned LiteLLM 1.96.2 runtime proof (local disposable packages, mock provider,
 in-memory OTel span exporter):
@@ -289,8 +398,7 @@ retains LiteLLM's Prometheus logger beside the payload logger, checks one
 payload per request, checks exported ref/status and W3C IDs, and proves
 no-context fallback traces remain searchable by LiteLLM trace ID. Large
 callback admission under a stalled uploader is tested without blocking the
-asyncio event loop. GitHub-hosted and external checks run when the replacement
-draft is opened.
+asyncio event loop.
 
 Disposable Garage v2.6.0 integration (loopback only, fake credentials,
 synthetic content; `GARAGE_BINARY` = pinned v2.6.0 binary):
@@ -306,43 +414,55 @@ exist, forged capture-time and integrity-mismatch rejection, reader key write
 and cross-bucket denial.
 
 Manifests render with kustomize v5 (`kustomize build` on
-`overlays/management` and `staged/litellm-integration`).
+`overlays/management`, `staged/litellm-integration` and the garage overlay).
 
 **Not proven here** (no live Kubernetes/Argo/Garage/TrueNAS access): mounted
 proxy startup, live ESO sync, live network policies/ingress, production
-throughput and elapsed seven-day physical lifecycle deletion (distinguished
-from lifecycle-config acceptance, which PR41 tested). GitGuardian passed on
-the replacement draft; hosted checks must also pass on any subsequent push.
+throughput, elapsed seven-day physical lifecycle deletion (distinguished
+from lifecycle-config acceptance, which PR41 tested), live DNS/certificate
+issuance for the two registered hostnames, and live end-to-end writer
+reachability through the proxy (operator-verified). GitGuardian passed on the
+original draft; hosted checks must also pass on any subsequent push.
 
-## Activation gates (all must pass; nothing is applied by this PR)
+## Activation gates (registered; live verification still gated)
 
 - G1: PR41 Garage is deployed and its gates G1–G6 passed; `llm-payloads`
-  bucket and the three key identities exist.
-- G2: 1Password items above exist; namespace-local ExternalSecrets report
+  bucket and the key identities (including `hermes-tool-payloads`,
+  write-only) exist.
+- G2: 1Password items above exist (the Hermes item and native key are
+  provisioned by the operator); namespace-local ExternalSecrets report
   `Ready` in `litellm` and `llm-payloads`.
-- G3 (**access decision resolved 2026-12-04; live checks open**): authenticated
-  HTTPS on **both LAN and Tailscale**, matching Grafana. `staged/ingress/`
-  selects both paths. Verify DNS, certificates, Cilium source identity,
-  tailnet ACLs and WAN denial before composition. The canonical Grafana
-  payload link must work from both networks; no public reader on any path.
-- G4: apply `overlays/management` (register in the ApplicationSet in a
-  reviewed change), verify reader `/healthz`, `/metrics`, a real 200/401/410
-  probe with a disposable object, Prometheus scraping, and NetworkPolicy
-  denials. Add the selected ingress only after verifying and composing the
-  LAN Cilium source allowance; that source identity is not guessed here.
-- G5: merge the staged LiteLLM integration (callback ConfigMap + deployment
-  patch + `litellm_settings.callbacks` snippet), restart LiteLLM via reloader,
-  then repeat the already-proven local sync/async/stream/failure contract in
-  the mounted proxy, and verify Garage-stall tolerance with a controlled
-  request. The local pinned-runtime proof does not replace this live gate.
+- G3 (access decision resolved 2026-12-04; live checks open): the LAN paths
+  are composed and registered. Verify DNS resolution (private), certificate
+  issuance, Cilium ingress source identity, forced-HTTPS behavior and WAN
+  denial for `llm-payloads.prod.fondevilla.io` and
+  `llm-payload-writer.prod.fondevilla.io`. The Tailscale path stays staged
+  until its ACL/DNS/certificate evidence passes; no public reader or writer
+  on any path.
+- G4: after apply, verify reader `/healthz`, `/metrics`, a real 200/401/410
+  probe with a disposable object, Prometheus scraping, NetworkPolicy and
+  Cilium policy denials (including `/metrics` unreachable via the ingress),
+  and the writer proxy allowlist (PUT accepted, GET/DELETE/query/multipart
+  rejected, SigV4 preserved end to end against Garage).
+- G5: enable writer capture only after the coordinated synthetic + real
+  admission verification with VFO-15: merge the staged LiteLLM activation
+  (deployment patch + `litellm_settings.callbacks` snippet) manually, flip
+  `LLM_PAYLOAD_CAPTURE_ENABLED` (or set it on the deployment), restart
+  LiteLLM via reloader, then repeat the already-proven local
+  sync/async/stream/failure contract in the mounted proxy and verify
+  Garage-stall tolerance with a controlled request. The local pinned-runtime
+  proof does not replace this live gate.
 - G6: monitor that Garage lifecycle physically deletes objects within a
   bounded lag of 7 days; confirm no snapshot/backup path retains expired
   payloads (PR41 G5 evidence).
-- G7: VFO-75 wires the Grafana span link and VFO-74 adopts the tool-capture
-  contract.
+- G7: VFO-75 wires the Grafana span link (canonical hostname above) and
+  VFO-74 adopts the tool-capture contract with the protected key handoff.
 
 ## Rollback
 
 Remove the callback entry and mounted file from LiteLLM (capture stops;
-inference unaffected), and delete the `llm-payloads` namespace resources.
-Existing objects age out via the PR41 lifecycle rule; the reader is stateless.
+inference unaffected), and delete the `llm-payloads` namespace resources
+(the registered overlay prunes them on unregistration). Existing objects age
+out via the PR41 lifecycle rule; the reader is stateless. The writer proxy is
+stateless; removing it stops off-cluster writes without affecting in-cluster
+capture.

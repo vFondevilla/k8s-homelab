@@ -1,0 +1,28 @@
+# Established Cilium ingress-controller allowance for the LAN path
+# (fromEntities: [ingress], as used by the observability-ingress and
+# Prometheus LAN policies), restricted at L7 to the two routed reader
+# routes: sign-in and payload retrieval. Metrics, health and every other
+# route are never reachable through the ingress entity; in-cluster
+# Prometheus scraping and probes keep using the namespace NetworkPolicy.
+# Bearer/session application authentication is unchanged.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: llm-payload-reader-lan
+  namespace: llm-payloads
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: llm-payload-reader
+      app.kubernetes.io/component: payload-reader
+  ingress:
+    - fromEntities: [ingress]
+      toPorts:
+        - ports:
+            - {port: "8080", protocol: TCP}
+          rules:
+            http:
+              - {method: GET, path: '/login([?].*)?'}
+              - {method: POST, path: '/login([?].*)?'}
+              - {method: GET, path: '/payloads/[0-9a-f]{32}([?].*)?'}
+              - {method: HEAD, path: '/payloads/[0-9a-f]{32}([?].*)?'}
