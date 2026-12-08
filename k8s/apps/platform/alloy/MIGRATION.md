@@ -189,14 +189,26 @@ Grafana query (including `liz0yRCZz`) still returns data.
 
 Remove **only** the explicit `k8s/apps/platform/promtail/overlays/management`
 directory entry from the management ApplicationSet, and only after the
-Promtail application is verified empty or parked. The ApplicationSet runs
-`applicationsSync: create-update` with `preserveResourcesOnDeletion: true`:
-generator removal deletes the generated Application but does not cascade to
-preserved resources. Verify the self-managed ApplicationSet has actually
-reconciled before and after, and verify the delete of any named stale
-Application is non-cascading and the Application carries no finalization
-that would sweep resources. No blanket cascade and no namespace deletion is
-part of this stage.
+Promtail application is verified empty or parked (stage C has pruned its
+tracked resources; the Namespace checkpoint is all that remains). The
+previously staged `cutover/applicationset-remove-promtail.patch` is
+superseded by this direct removal and kept only as history.
+
+Documented semantics of the management ApplicationSet:
+
+- `applicationsSync: create-update` makes the ApplicationSet own the
+  lifecycle of generated Applications: removing a generator entry deletes
+  the corresponding Application object. That delete is the cleanup.
+- `preserveResourcesOnDeletion: true` guarantees the delete never cascades:
+  remaining resources (the `promtail` Namespace checkpoint) become
+  unmanaged, not deleted.
+- Verify the self-managed ApplicationSet has actually reconciled (its status
+  reflects the current generator list) before trusting the generator delete.
+  If a stale Application survives, delete that **named** Application
+  individually, only after verifying it is non-finalized (no
+  `resources-finalizer.argocd.argoproj.io`) and the delete is
+  non-cascading.
+- No blanket cascade and no namespace deletion is part of this stage.
 
 ## Rollback (any stage)
 
