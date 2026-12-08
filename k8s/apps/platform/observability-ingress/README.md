@@ -7,9 +7,12 @@ and the secret wiring. Backends themselves (Prometheus, Loki, Tempo,
 Garage) are owned by their own components and tasks.
 
 The management ApplicationSet selects `overlays/codex-agent-lan` for the
-first host writer. Its Cilium HTTPS ingress routes only `POST /v1/metrics` to
-the proxy. See [codex-agent LAN metrics](RUNBOOK.md#codex-agent-lan-metrics)
-for credential setup, T3 configuration, acceptance and rollback.
+first host writer. Its Cilium HTTPS ingress routes only `POST /v1/metrics`
+and `POST /v1/traces` (VFO-15, Hermes agent) to the proxy, each with its
+own dedicated Basic credential. See [codex-agent LAN
+metrics](RUNBOOK.md#codex-agent-lan-metrics) and [Hermes agent LAN
+traces](RUNBOOK.md#hermes-agent-lan-traces-vfo-15) for credential setup,
+agent configuration, acceptance and rollback.
 
 ## Layout
 
@@ -31,6 +34,7 @@ their own telemetry collectors and egress contract.
 | Surface | LAN | Tailscale | Auth |
 | --- | --- | --- | --- |
 | codex-agent metrics | `otel-metrics.prod.fondevilla.io` | — | dedicated Basic credential; LAN proxy maps it to the Alloy host receiver |
+| Hermes agent traces (VFO-15) | `otel-metrics.prod.fondevilla.io` | — | dedicated Basic credential (explicit username `hermes`, item `hermes-otlp-writer`); LAN proxy maps it to the Alloy traces receiver `:4358` |
 | Fleet telemetry writes (OTLP/HTTP, remote-write, Loki push) | not required | `telemetry-write` Ingress (`tag:telemetry-ingress`) | per-source credentials (htpasswd) + tailnet ACL |
 | Grafana | existing cilium ingress `grafana.prod.fondevilla.io` is retained | `grafana-tailscale` Ingress (`tag:grafana`) | normal Grafana login; no anonymous access |
 | Prometheus admin | existing cilium ingress retained until private admin cutover | `prometheus-tailscale` Ingress (`tag:prometheus-admin`) | tailnet ACL (operators only) |
@@ -86,6 +90,8 @@ and authentication changes take effect.
 | --- | --- | --- | --- |
 | `Alertmanager Slack Webhook` | `webhook_url` | `prom/alertmanager-slack-config` (`alertmanager.yaml`) | Alertmanager `spec.configSecret` (`useExistingSecret: true`) |
 | `Telemetry Ingress Credentials` | `credential` (full htpasswd file, bcrypt) | `observability-ingress/telemetry-proxy-auth` (`htpasswd`) | write proxy basic auth |
+| `Codex Agent OTLP Metrics` | `htpasswd` (bcrypt hash, username `codex-agent`) | `observability-ingress/telemetry-proxy-auth` (`htpasswd`) | codex-agent LAN metrics route auth |
+| `hermes-otlp-writer` (VFO-15) | `htpasswd` (bcrypt hash only, explicit username `hermes`; no plaintext field) | `observability-ingress/hermes-otlp-writer-auth` (`htpasswd`) | Hermes agent LAN traces route auth |
 | `Telemetry Ingress Client` | `username`/`password` | Ansible runtime lookup (VFO-71) | non-K8s host agents |
 
 No secret value may appear in Git, issues, logs or command arguments.

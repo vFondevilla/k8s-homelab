@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: litellm
 resources:
   - ../../base
+  - ../../canary
   - database.yaml
   - oauth-pvc.yaml
   - metrics-external-secret.yaml

@@ -71,6 +71,70 @@ Prometheus stores the authoritative `host_name="codex-agent"` label.
    retire the LAN Ingress and the LAN Argo Application and its owned proxy
    resources deliberately. Retain the shared Alloy gateway.
 
+## Hermes agent LAN traces (VFO-15)
+
+The same `overlays/codex-agent-lan` Application routes the exact path
+`POST /v1/traces` on `otel-metrics.prod.fondevilla.io` to the write proxy.
+The proxy authenticates the dedicated `hermes` user against its own
+htpasswd file and forwards traces to the Alloy gateway's dedicated
+traces-only receiver on port `4358`. The gateway forces
+`host.name=hermes-agent`, `service.name=hermes-agent` and
+`deployment.environment.name=homelab`, and removes all `k8s.*` keys, so the
+VM cannot spoof a cluster identity. The codex-agent metrics route and port
+`4348` are unchanged; no metric or log pipeline is added for Hermes.
+
+1. Before merging, prepare the **Lab / `hermes-otlp-writer`** 1Password
+   item. Store the complete one-line bcrypt output of
+   `htpasswd -nBC 10 hermes` (interactive prompt for the generated
+   password) in property `htpasswd`. The item carries no plaintext password
+   field; keep the plaintext and the Basic header only in the Hermes
+   service's private secret store. External Secrets reads only the hash
+   into `observability-ingress/hermes-otlp-writer-auth`, which the proxy
+   mounts at `/etc/telemetry/hermes-auth/htpasswd`.
+2. After Argo syncs, verify the route and authentication from the Hermes
+   VM (management LAN or KubeVirt masquerade range):
+
+    ```sh
+    ns=observability-ingress
+    kubectl -n "$ns" get externalsecret hermes-otlp-writer-auth
+    kubectl -n "$ns" rollout status deployment/telemetry-proxy
+    kubectl -n "$ns" get ingress otlp-metrics-lan
+    curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://otel-metrics.prod.fondevilla.io/v1/traces
+    ```
+
+    The unauthenticated POST returns 401; a 403 warrants checking the
+    source network and Cilium ingress configuration as for the metrics
+    route. A wrong-credential POST must also return 401 even while the
+    source is rate-limited: authentication finishes on the front listener
+    before rate accounting, and failed passwords never consume the quota.
+3. Configure the **Hermes agent exporter** with signal-specific variables.
+   Inject the header from the service's secret store; its value has the
+   form `Authorization=Basic%20<base64>`, where `<base64>` encodes
+   `hermes:password` as one line.
+
+    ```text
+    OTEL_TRACES_EXPORTER=otlp
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://otel-metrics.prod.fondevilla.io/v1/traces
+    OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS=<secret-backed header>
+    OTEL_SERVICE_NAME=hermes-agent
+    ```
+
+    Do not enable OTLP metrics or logs from this sender: the Hermes
+    receiver connects the traces pipeline only, and the VM's existing
+    native metric/log owners must not be duplicated through OTLP. The
+    sender enforces the contract's five-minute freshness bound and bounded
+    in-memory replay; a successful HTTP response alone cannot establish
+    delivery. In Grafana Explore (Tempo), confirm a fresh trace with
+    `service.name=hermes-agent` and `host.name=hermes-agent` and no
+    `k8s_cluster_name` label.
+4. For rotation update the vault hash, force-sync the ExternalSecret, let
+   the reloader restart the proxy, and refresh the Hermes credential. To
+   roll back, disable the Hermes sender, revert this change (or remove the
+   `/v1/traces` Ingress path, the proxy traces locations and the `4358`
+   receiver/policy rules together) and verify the codex-agent metrics route
+   still works. Retain the shared Alloy gateway.
+
 ## 1. Rotate the Alertmanager Slack webhook
 
 The webhook previously committed in Git is compromised until revoked.

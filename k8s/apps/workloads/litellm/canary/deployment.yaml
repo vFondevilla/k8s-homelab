@@ -1,0 +1,176 @@
+# VFO-15 LiteLLM OTel trace canary.
+#
+# Isolated, opt-in acceptance workload on the pinned production image with
+# the same local model routes and an isolated master key. It shares no
+# selector, Service, ServiceMonitor, database or credential with the
+# production LiteLLM gateway:
+#
+# - the production Service/ServiceMonitor select
+#   app.kubernetes.io/name=litellm + component=gateway; this canary is
+#   app.kubernetes.io/name=litellm-trace-canary (the coordinated identity
+#   the VFO-73 Garage writer policy also selects);
+# - there is no Ingress: the canary API is reachable only through an
+#   authenticated temporary port-forward;
+# - no database: the canary keeps no shared state with production and
+#   production's spend logs and native Prometheus policy are untouched;
+# - the trace path is trace-only OTLP/HTTP to the management gateway
+#   receiver, content-free and fail-open (a missing gateway or payload
+#   store degrades telemetry, never inference).
+#
+# A single isolated replica consumes the pre-provisioned writer credentials.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-trace-canary
+  namespace: litellm
+  annotations:
+    configmap.reloader.stakater.com/auto: "true"
+  labels:
+    app.kubernetes.io/name: litellm-trace-canary
+    app.kubernetes.io/component: gateway-canary
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: litellm-trace-canary
+      app.kubernetes.io/component: gateway-canary
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: litellm-trace-canary
+        app.kubernetes.io/component: gateway-canary
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: litellm
+          image: ghcr.io/berriai/litellm-non_root:v1.96.2
+          imagePullPolicy: IfNotPresent
+          command: [/usr/bin/bash, -c]
+          args:
+            - 'exec litellm "$@" > >(exec python -u /app/canary_log_filter.py) 2>&1'
+            - litellm
+            - --config
+            - /app/config.yaml
+            - --port
+            - "4000"
+          ports:
+            - name: http
+              containerPort: 4000
+              protocol: TCP
+          env:
+            # Isolated canary master key (1Password item vfo15-litellm-canary,
+            # property password). Never the production master key and never
+            # present in the config file or Git.
+            - name: LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: litellm-trace-canary-secrets
+                  key: LITELLM_MASTER_KEY
+            # VFO-73 payload capture: the shared env ConfigMap defaults
+            # capture off; only this opt-in canary enables it explicitly.
+            - name: LLM_PAYLOAD_CAPTURE_ENABLED
+              value: "true"
+            - name: LLM_PAYLOAD_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: garage-key-payloads
+                  key: accessKeyId
+            - name: LLM_PAYLOAD_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-key-payloads
+                  key: secretAccessKey
+            # VFO-15 trace path: trace-only OTLP/HTTP to the management
+            # gateway receiver. No credential belongs on this path; the
+            # gateway NetworkPolicy admits only these pods.
+            - name: OTEL_SERVICE_NAME
+              value: litellm
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.version=1.96.2,k8s.namespace.name=litellm
+            - name: USE_OTEL_LITELLM_REQUEST_SPAN
+              value: "true"
+            - name: LITELLM_LOCAL_MODEL_COST_MAP
+              value: "true"
+            - name: OTEL_ENVIRONMENT_NAME
+              value: homelab
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: http/protobuf
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://alloy-otlp-gateway.alloy.svc:4318
+            - name: OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
+              value: "false"
+            - name: LITELLM_OTEL_INTEGRATION_ENABLE_METRICS
+              value: "false"
+            - name: LITELLM_OTEL_INTEGRATION_ENABLE_EVENTS
+              value: "false"
+          envFrom:
+            - configMapRef:
+                name: litellm-payload-capture-config
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          startupProbe:
+            httpGet:
+              path: /health/liveliness
+              port: http
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/readiness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: otel-callback
+              mountPath: /app/canary_log_filter.py
+              subPath: canary_log_filter.py
+              readOnly: true
+            - name: config
+              mountPath: /app/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: otel-callback
+              mountPath: /app/litellm_canary_otel.py
+              subPath: litellm_canary_otel.py
+              readOnly: true
+            - name: payload-callback
+              mountPath: /app/llm_payload_capture.py
+              subPath: llm_payload_capture.py
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: litellm-trace-canary-config
+        - name: otel-callback
+          configMap:
+            name: litellm-trace-canary-otel-callback
+        # VFO-73 payload capture code; owned by the payload component and
+        # not implemented here. The hard reference keeps activation
+        # fail-fast if the asset disappears; replicas=0 stages it safely.
+        - name: payload-callback
+          configMap:
+            name: litellm-payload-callback

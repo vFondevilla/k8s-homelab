@@ -1,0 +1,48 @@
+# VFO-15 canary proxy config. Same pinned image and local model routes as
+# production, isolated master key from the environment, and no database: the
+# canary shares no state with the production gateway. Production keeps its
+# own spend-log storage and native Prometheus policy unchanged.
+#
+# Callbacks:
+# - prometheus: the native metrics policy, identical to production
+#   (authenticated /metrics; no ServiceMonitor selects the canary, so this
+#   adds no scrape owner and no metric duplication).
+# - litellm_canary_otel.proxy_handler_instance: the VFO-15 trace-only OTel
+#   callback mounted at /app/litellm_canary_otel.py.
+# - llm_payload_capture.proxy_handler_instance: the VFO-73 payload capture
+#   mounted at /app/llm_payload_capture.py (owned by the payload component).
+#
+# The config contains no key material: the master key resolves from
+# LITELLM_MASTER_KEY and the OTLP path carries no credential.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-trace-canary-config
+  namespace: litellm
+data:
+  config.yaml: |
+    model_list:
+      - model_name: local/Qwen3.8-Flash-Next
+        litellm_params:
+          model: openai/halogen-qwen3.8-flash-next
+          api_base: http://llm01.fondevilla.io:8731/v1
+          api_key: local-no-auth
+      - model_name: local/Qwen4-35B-A3B-FP8
+        litellm_params:
+          model: openai/qwen4-35b-a3b-fp8
+          api_base: http://10.1.1.230:8001/v1
+          api_key: local-no-auth
+
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY
+
+    litellm_settings:
+      drop_params: true
+      telemetry: false
+      callbacks:
+        - prometheus
+        - litellm_canary_otel.proxy_handler_instance
+        - llm_payload_capture.proxy_handler_instance
+      service_callback: [prometheus_system]
+      prometheus_initialize_budget_metrics: true
+      require_auth_for_metrics_endpoint: true
