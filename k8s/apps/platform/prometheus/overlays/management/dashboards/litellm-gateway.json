@@ -2970,8 +2970,8 @@
     {
       "id": 63,
       "type": "timeseries",
-      "title": "Hermes client-observed LLM call latency",
-      "description": "P50/P95/P99 LLM call latency observed by the Hermes agent client (operation=\"llm\"), from hermes_agent_operation_duration_seconds. Points carry the agent's real OpenMetrics trace_id exemplars; clicking an exemplar opens the correlated Tempo trace. No series appear until the Hermes telemetry plugin reports.",
+      "title": "Hermes client-observed LLM latency (P95)",
+      "description": "Estimated 95th percentile of LLM call durations recorded since the reporting Hermes processes started. Select an exemplar to open the individual request in Tempo.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -2979,26 +2979,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(hermes_agent_operation_duration_seconds_bucket{operation=\"llm\"}[$__rate_interval])))",
-          "legendFormat": "P50",
-          "instant": false,
-          "range": true,
-          "interval": "30s",
-          "exemplar": true
-        },
-        {
-          "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(hermes_agent_operation_duration_seconds_bucket{operation=\"llm\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (hermes_agent_operation_duration_seconds_bucket{operation=\"llm\"}))",
           "legendFormat": "P95",
-          "instant": false,
-          "range": true,
-          "interval": "30s",
-          "exemplar": true
-        },
-        {
-          "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(hermes_agent_operation_duration_seconds_bucket{operation=\"llm\"}[$__rate_interval])))",
-          "legendFormat": "P99",
           "instant": false,
           "range": true,
           "interval": "30s",
