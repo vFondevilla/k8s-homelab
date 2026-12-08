@@ -85,7 +85,7 @@ configMapGenerator:
 helmCharts:
   - name: kube-prometheus-stack
     repo: https://prometheus-community.github.io/helm-charts
-    version: 68.4.5
+    version: 68.5.0
     releaseName: kube-prometheus-stack
     namespace: prom
     valuesFile: values.yaml
