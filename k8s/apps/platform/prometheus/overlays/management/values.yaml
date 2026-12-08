@@ -10,6 +10,17 @@ prometheus-node-exporter:
       effect: NoSchedule
 grafana:
   enabled: true
+  sidecar:
+    datasources:
+      # Ported from the staged PR61 values fragment: the only change to the
+      # chart-owned Prometheus datasource (uid `prometheus`). Instrumentation
+      # exports OpenMetrics trace_id exemplars and exemplar storage is enabled
+      # in prometheusSpec, so clicking an exemplar point opens the Tempo
+      # trace. The loki/tempo datasources stay owned by core-datasources.yaml;
+      # nothing here redefines a datasource.
+      exemplarTraceIdDestinations:
+        traceIdLabelName: trace_id
+        datasourceUid: tempo
   persistence:
     enabled: true
     type: pvc
