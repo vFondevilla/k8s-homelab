@@ -1,10 +1,17 @@
+# Writer capture environment, applied as an artifact through the registered
+# management overlay (namespace-local to litellm). Capture is DISABLED by
+# default: enabling it requires the coordinated synthetic + real admission
+# verification with VFO-15 (README activation gate G5). Override behavior is
+# preserved: flip this value (the LiteLLM reloader annotation restarts the
+# proxy) or set LLM_PAYLOAD_CAPTURE_ENABLED directly on the deployment, where
+# container env takes precedence over envFrom.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: litellm-payload-capture-config
   namespace: litellm
 data:
-  LLM_PAYLOAD_CAPTURE_ENABLED: "true"
+  LLM_PAYLOAD_CAPTURE_ENABLED: "false"
   LLM_PAYLOAD_S3_ENDPOINT: "http://garage.garage.svc:3900"
   LLM_PAYLOAD_S3_BUCKET: "llm-payloads"
   LLM_PAYLOAD_S3_REGION: "us-east-1"

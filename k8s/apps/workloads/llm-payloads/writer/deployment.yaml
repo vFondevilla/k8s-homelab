@@ -1,0 +1,83 @@
+# Stateless signed-S3 write allowlist proxy for the off-cluster Hermes tool
+# writer (VFO-74). It never sees credentials: the VM signs each PUT with the
+# write-only hermes-tool-payloads key and the proxy forwards Host, path,
+# signed headers and body verbatim to the Garage S3 endpoint (TCP 3900
+# only). The VM receives its dedicated key directly from 1Password.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-payload-writer
+  namespace: llm-payloads
+  labels:
+    app.kubernetes.io/name: llm-payload-writer
+    app.kubernetes.io/component: payload-writer
+  annotations:
+    configmap.reloader.stakater.com/reload: llm-payload-writer-config
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llm-payload-writer
+      app.kubernetes.io/component: payload-writer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llm-payload-writer
+        app.kubernetes.io/component: payload-writer
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.29.4-alpine
+          # Bypass image entrypoint scripts that may edit /etc/nginx on
+          # startup; the pod has a read-only root filesystem and mounts the
+          # complete config explicitly.
+          command: ["/usr/sbin/nginx"]
+          args: ["-g", "daemon off;"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          readinessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: llm-payload-writer-config
+        - name: tmp
+          emptyDir: {}

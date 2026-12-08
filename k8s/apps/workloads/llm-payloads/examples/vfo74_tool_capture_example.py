@@ -7,6 +7,17 @@ workers preserve the VFO-73 schema, redaction, retry-age, queue and metrics
 contract. ``queued`` means memory admission only. A payload is not available
 until Garage accepts the write; outages are observable as ``failed`` and are
 never recorded as a durable failure ledger.
+
+Off-cluster Hermes tool writer (VFO-74 VM): point
+``LLM_PAYLOAD_S3_ENDPOINT`` at the private signed-S3 write endpoint
+``https://llm-payload-writer.prod.fondevilla.io`` (path-style, region
+``us-east-1``) and authenticate with the write-only ``hermes-tool-payloads``
+key delivered through the protected handoff — never the reader, owner or
+shared LiteLLM writer identity. The endpoint proxy forwards the SigV4
+``Host``, path, signed headers and body verbatim and accepts only
+``PUT /llm-payloads/<32 lowercase hex>.json`` without a query string; sign
+the standard SigV4 headers against that hostname. See the component README
+"Hermes tool writer" section for the full contract.
 """
 
 import importlib.util

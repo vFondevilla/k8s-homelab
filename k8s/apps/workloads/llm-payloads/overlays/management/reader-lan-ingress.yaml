@@ -1,0 +1,39 @@
+# Canonical private reader hostname (VFO-73 access decision): authenticated
+# HTTPS on the private LAN, Cilium ingress, forced HTTPS, Cloudflare
+# proxied disabled (unproxied, no public path). Routes are limited to the
+# sign-in route and payload retrieval — /metrics and every other reader
+# route are never exposed externally. The matching Cilium policy restricts
+# the ingress-controller source to these routes at L7.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-payload-reader-lan
+  namespace: llm-payloads
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    ingress.cilium.io/force-https: enabled
+    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
+spec:
+  ingressClassName: cilium
+  tls:
+    - hosts:
+        - llm-payloads.prod.fondevilla.io
+      secretName: llm-payload-reader-lan-tls
+  rules:
+    - host: llm-payloads.prod.fondevilla.io
+      http:
+        paths:
+          - path: /login
+            pathType: Exact
+            backend:
+              service:
+                name: llm-payload-reader
+                port:
+                  name: http
+          - path: /payloads
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-payload-reader
+                port:
+                  name: http

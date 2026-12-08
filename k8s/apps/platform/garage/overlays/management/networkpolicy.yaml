@@ -40,3 +40,48 @@ spec:
               app.kubernetes.io/name: prometheus
       ports:
         - {port: 3903, protocol: TCP}
+    # LLM payload clients (VFO-73): the private reader and the LiteLLM
+    # writer reach the S3 endpoint only, on TCP 3900 with exact
+    # namespace+pod identities. The off-cluster Hermes tool writer reaches
+    # Garage exclusively through the llm-payload-writer allowlist proxy in
+    # the llm-payloads namespace. None of these identities receives the
+    # 3903 admin/RPC port; lifecycle ownership stays with the bootstrap
+    # job's dedicated owner key above.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: llm-payloads
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: llm-payload-reader
+              app.kubernetes.io/component: payload-reader
+      ports:
+        - {port: 3900, protocol: TCP}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: litellm
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: litellm
+              app.kubernetes.io/component: gateway
+        # The isolated VFO-15 canary has a disjoint label so the ordinary
+        # LiteLLM Service cannot select it.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: litellm
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: litellm-trace-canary
+      ports:
+        - {port: 3900, protocol: TCP}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: llm-payloads
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: llm-payload-writer
+              app.kubernetes.io/component: payload-writer
+      ports:
+        - {port: 3900, protocol: TCP}

@@ -1,8 +1,21 @@
-# Management role for the private LLM payload reader (VFO-73).
+# Management role for the private LLM payload reader and the Hermes
+# tool-writer signed-S3 endpoint (VFO-73). Registered exactly once in the
+# apps-control-plane ApplicationSet.
 #
-# STAGED: this overlay is intentionally NOT registered in the management
-# ApplicationSet. Activation is gated; see ../README.md "Activation gates".
+# Deliberately NO top-level namespace: every resource carries its own
+# explicit namespace (reader, writer proxy and ingress policies in
+# llm-payloads; the writer-side LiteLLM artifacts in litellm via the
+# staged/litellm-integration child). A cross-resource namespace override
+# would silently relocate the namespace-local litellm artifacts.
+#
+# The LiteLLM deployment patch and callback config snippet stay manual
+# activation artifacts (README gate G5); the writer capture ConfigMap ships
+# disabled. The Tailscale ingress stays staged pending its ACL/DNS gate.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../base
+  - ../../staged/litellm-integration
+  - ../../writer
+  - reader-lan-ingress.yaml
+  - reader-lan-networkpolicy.yaml

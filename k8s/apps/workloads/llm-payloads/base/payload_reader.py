@@ -8,14 +8,22 @@ signed URL.
 Security and expiry contract:
 
 - Requests require a bearer token or a short-lived HMAC session cookie
-  (constant-time comparison). No anonymous payload access.
+  (constant-time comparison). No anonymous payload access. An unauthenticated
+  *browser navigation* (``Accept: text/html``) on a well-formed payload path
+  receives a 302 to the local ``/login`` page with a validated return path;
+  API clients keep receiving 401. Tokens never travel in URLs.
 - Object keys are constructed server-side as ``<id>.json`` from a strict
   ``^[0-9a-f]{32}$`` id. Traversal, arbitrary bucket/prefix access and
   arbitrary paths are structurally impossible and rejected with 400.
-- The seven-day access cutoff is enforced here from the object's S3
-  ``Last-Modified`` (set by Garage at upload, not by the writer), so forged
-  or client-controlled capture timestamps cannot extend the window. Physical
-  Garage lifecycle deletion is asynchronous and is not relied upon.
+- The seven-day access cutoff is enforced here from the **earlier** of the
+  object's server-set S3 ``Last-Modified`` (set by Garage at upload) and its
+  integrity-verified ``captured_at``. A restored or backdated document is
+  therefore expired from its original capture time even when Garage reports a
+  fresh upload time; a client-controlled ``captured_at`` can only shorten the
+  window, never extend it (values ahead of ``Last-Modified`` beyond the skew
+  tolerance are rejected as forged). Expiry is answered with 410 and explicit
+  status headers before any payload byte is served. Physical Garage lifecycle
+  deletion is asynchronous and is not relied upon.
 - Objects must carry valid ``x-amz-meta-schema-version``/``x-amz-meta-sha256``
   metadata; the body hash is verified before any byte is returned. Malformed
   metadata, integrity failures and forged timestamps are rejected without
@@ -58,6 +66,9 @@ log = logging.getLogger("payload_reader")
 
 PAYLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+# The only accepted post-login return path: an opaque payload route. Never a
+# token, an absolute URL or any other target (no open redirect).
+PAYLOAD_RETURN_RE = re.compile(r"/payloads/[0-9a-f]{32}")
 SCHEMA_VERSION = "1"
 
 
@@ -292,9 +303,19 @@ class Counters:
 LOGIN_PAGE = """<!doctype html><meta charset=utf-8><title>LLM payload reader</title>
 <body style="font-family:sans-serif;max-width:26em;margin:4em auto">
 <h1>LLM payload reader</h1>
-<form method=post action=/login><label>Reader token
+<form method=post action=/login>{next_field}<label>Reader token
 <input type=password name=token size=48 autocomplete=current-password></label>
 <button type=submit>Sign in</button></form></body>"""
+
+
+def login_page(next_value: str = "") -> bytes:
+    """Render the sign-in page. Only a strictly validated payload return path
+    is echoed, HTML-escaped; anything else is dropped, never reflected."""
+    next_field = ""
+    if PAYLOAD_RETURN_RE.fullmatch(next_value):
+        next_field = ('<input type="hidden" name="next" value="'
+                      + html.escape(next_value, quote=True) + '">')
+    return LOGIN_PAGE.format(next_field=next_field).encode()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -390,6 +411,19 @@ class Handler(BaseHTTPRequestHandler):
         morsel = cookie.get("llm_payload_session")
         return bool(morsel and self.app.sessions.valid(morsel.value))
 
+    def _wants_html(self) -> bool:
+        # Browser navigation heuristic. API clients (bearer tools, probes)
+        # never claim text/html and keep the plain 401 JSON behavior.
+        accept = self.headers.get("Accept", "")
+        return len(accept) <= 8192 and "text/html" in accept.lower()
+
+    def _redirect(self, location: str, status: int = 302) -> None:
+        self.send_response(status)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def _safe_log(self, event: str, outcome: str, status: int,
                   payload_id: str = "-", size: int = 0) -> None:
         log.info("event=%s outcome=%s status=%d id=%s bytes=%d",
@@ -444,7 +478,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
             return
         if path == "/login" and method == "GET":
-            body = LOGIN_PAGE.encode()
+            query = urllib.parse.parse_qs(
+                urllib.parse.urlsplit(self.path).query, max_num_fields=4)
+            body = login_page((query.get("next") or [""])[0])
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -491,6 +527,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.app.counters.inc("login_ok")
         cookie = f"llm_payload_session={self.app.sessions.mint()}; HttpOnly; Secure; SameSite=Lax; Path=/"
+        # A validated return path turns sign-in into a browser round trip:
+        # 303 + session cookie, then the browser re-requests the payload.
+        # Invalid or absent values keep the original JSON API behavior. The
+        # token is only ever posted in the form body, never placed in a URL.
+        next_value = (form.get("next") or [""])[0]
+        if PAYLOAD_RETURN_RE.fullmatch(next_value):
+            self.app.counters.inc("login_redirect")
+            self._safe_log("login", "ok-redirect", 303)
+            self._json(303, {"status": "ok"},
+                       {"Set-Cookie": cookie, "Location": next_value})
+            return
         self._safe_log("login", "ok", 200)
         self._json(200, {"status": "ok"}, {"Set-Cookie": cookie})
 
@@ -499,6 +546,16 @@ class Handler(BaseHTTPRequestHandler):
     def _payload(self, raw_id: str) -> None:
         counters = self.app.counters
         if not self._authorized():
+            # A browser that followed a Grafana link gets a usable sign-in
+            # return path instead of a JSON 401. Only a well-formed opaque id
+            # is redirected (no validity oracle for malformed paths), and the
+            # URL carries just the payload path — never a token.
+            if self._wants_html() and PAYLOAD_ID_RE.fullmatch(raw_id):
+                counters.inc("login_redirect")
+                self._safe_log("payload", "login-redirect", 302)
+                self._redirect("/login?next=" + urllib.parse.quote(
+                    "/payloads/" + raw_id, safe=""))
+                return
             counters.inc("denied")
             self._safe_log("payload", "denied", 401)
             self._json(401, {"status": "unauthorized"})
@@ -544,11 +601,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         expires_at = last_modified + timedelta(seconds=self.app.config.retention_seconds)
         if age >= self.app.config.retention_seconds:
-            # Physical Garage deletion is asynchronous; access is denied here.
+            # Physical Garage deletion is asynchronous; access is denied here,
+            # before any payload byte is fetched or served.
             counters.inc("expired")
             self._safe_log("payload", "expired", 410, payload_id)
-            self._json(410, {"status": "expired",
-                             "expired_at": expires_at.isoformat(timespec="seconds")})
+            stamp = expires_at.isoformat(timespec="seconds")
+            self._json(410, {"status": "expired", "expired_at": stamp},
+                       {"X-Payload-Status": "expired", "X-Payload-Expires-At": stamp})
             return
 
         if meta.get("x-amz-meta-schema-version") != SCHEMA_VERSION:
@@ -619,6 +678,21 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"status": "malformed-metadata"})
             return
 
+        # Restored or backdated documents: the cutoff is the EARLIER of the
+        # integrity-verified capture time and the server-set upload time, so a
+        # restored object can never receive a fresh window from Garage's
+        # upload clock. A client-controlled captured_at can only shorten the
+        # access window, never extend it. Expiry is answered before serving.
+        cutoff = min(captured_dt, last_modified) + timedelta(
+            seconds=self.app.config.retention_seconds)
+        if datetime.now(timezone.utc) >= cutoff:
+            counters.inc("expired")
+            self._safe_log("payload", "expired", 410, payload_id)
+            stamp = cutoff.isoformat(timespec="seconds")
+            self._json(410, {"status": "expired", "expired_at": stamp},
+                       {"X-Payload-Status": "expired", "X-Payload-Expires-At": stamp})
+            return
+
         counters.inc("served")
         counters.inc("served_bytes", len(body))
         self._safe_log("payload", "available", 200, payload_id, len(body))
@@ -627,7 +701,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Payload-Status", "available")
-        self.send_header("X-Payload-Expires-At", expires_at.isoformat(timespec="seconds"))
+        self.send_header("X-Payload-Expires-At", cutoff.isoformat(timespec="seconds"))
         self.send_header("Last-Modified", format_datetime(last_modified))
         self.end_headers()
         if self.command != "HEAD":
