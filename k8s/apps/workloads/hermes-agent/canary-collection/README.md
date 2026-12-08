@@ -23,10 +23,19 @@ journals, installs daemons or widens scrape ownership.
   exemplars for **Sum** and **Histogram** datapoints but not Gauges, and
   Alloy 1.22's `otelcol.receiver.prometheus` bridge emits Gauges. The
   bridge therefore emits OTLP/JSON itself: counters become cumulative
-  monotonic Sums, histograms become Histograms (explicit bounds,
-  cumulative bucket counts, exemplars), gauges stay Gauges. Metric names
-  pass through exactly as scraped; the receiver applies the configured
-  `UnderscoreEscapingWithSuffixes` strategy.
+  monotonic Sums, histograms become Histograms and gauges stay Gauges.
+- Histogram conversion follows the OTLP receiver contract verified
+  against the pinned 3.1.0 translator: scraped **cumulative** OpenMetrics
+  `_bucket` values become **disjoint** `bucketCounts` plus one final
+  overflow element (`count −` last finite cumulative; the array length is
+  `len(bounds)+1` and its sum equals `count`), the scraped `_count`
+  becomes the `count` field the receiver uses for `+Inf`, and every
+  non-`le` label set (for example `operation="llm"` vs `="tool"`) becomes
+  its own datapoint with its own bounds, counts, sum and exemplars. The
+  receiver cumulative-sums the disjoint counts back into
+  `_bucket{le=...}` series. Metric names pass through exactly as scraped;
+  the receiver applies the configured `UnderscoreEscapingWithSuffixes`
+  strategy.
 - Native remote write with the same pinned Alloy **was** verified to
   carry exemplars locally, but it would require enabling the live
   remote-write receiver (VFO-65 gate); it is documented here only as a
@@ -113,13 +122,19 @@ One JSON object per line, PR56 formatter schema:
 `timestamp` (ISO-8601 UTC, millisecond precision, with offset), `level`,
 `logger`, `event` ∈ {`llm_completed`, `tool_completed`,
 `turn_completed`, `telemetry_registered`, `telemetry_event`}, optional
-`trace_id` (32 hex), `span_id` (16 hex), `exception_type`. An opaque
-`llm_payload_ref` on tool events (if the harness allowlists it) is
-preserved in the line text for Grafana derived fields. Use a **separate
-file/directory for rehearsal and for the real run**: each collector run
-tails its file from the start, so one-shot files avoid re-tail
-duplicates. Rehearsal marker (distinguishable from the real run):
-`trace_id=deadbeefdeadbeefdeadbeefdeadbeef`,
+`trace_id` (32 hex), `span_id` (16 hex), `exception_type`. The deployed
+plugin emits the captured payload reference on tool events under the
+literal dotted key **`llm.payload.ref`** with a 32-lowercase-hex value
+(the exact queued ref from the tool's payload capture; `tool_completed`
+runs after `CaptureCore.submit_async` returns it, on the same tool
+span). The collector preserves every allowlisted line field unchanged
+for Grafana derived fields and never promotes refs or IDs to labels.
+For marker-only schema verification use a 32-hex fake ref that cannot
+stand in for a readback (rehearsal marker: `feedfacefeedfacefeedfacefeedface`).
+Use a **separate file/directory for rehearsal and for the real run**:
+each collector run tails its file from the start, so one-shot files avoid
+re-tail duplicates. Rehearsal trace marker (distinguishable from the
+real run): `trace_id=deadbeefdeadbeefdeadbeefdeadbeef`,
 `span_id=deadbeefdeadbeef`, plus the rehearsal time window.
 
 ## Selectors and evidence (VFO-75)
@@ -173,20 +188,62 @@ LOKI_BINARY=<loki-3.6.7> bash \
   k8s/apps/workloads/hermes-agent/canary-collection/tests/rehearsal-local.sh
 ```
 
-The rehearsal drives the real runner and artifacts end to end and asserts:
-OpenMetrics negotiation, exemplar storage and `query_exemplars`
-trace-ID match (histogram and counter series), promoted identity labels
-without trace/span labels, histogram reconstruction and a working
-`histogram_quantile` panel pattern, bounded Loki indexed labels, source
+Phase 1 drives the real runner and artifacts end to end and asserts:
+OpenMetrics negotiation, per-label-set histogram isolation (separate
+llm/tool counts, sums and exemplars; tool overflow beyond the last
+finite bound; llm without overflow; cumulative buckets monotone in `le`),
+exemplar storage and `query_exemplars` trace-ID match, promoted identity
+labels without trace/span labels, bounded Loki indexed labels, source
 timestamp preservation, structured-metadata trace IDs, unchanged JSON
-lines, sanitized diagnostics and clean shutdown.
+lines (including the dotted `llm.payload.ref` marker), sanitized
+diagnostics and clean shutdown. Phase 2 freezes the fixture to a single
+0.125 s llm observation on a fresh Prometheus interval and asserts exact
+count/sum, monotone cumulative buckets, `+Inf == count`, exemplar value
+and `histogram_quantile(0.95) == 0.2425 s` (textbook interpolation inside
+`(.1, .25]`); the rate-based panel query is verified on growing real data
+in the host rehearsal.
 
-**Recorded rehearsal, 2026-12-08 (UTC):** all 27 checks passed with
-Alloy v1.22.0 (amd64, upstream checksum-verified), Prometheus 3.1.0 and
-Loki 3.6.7 on loopback fixtures. This is local runtime evidence only; it
-is not live acceptance. Live gates: the VFO-74 reachability probe above,
-the rehearsal-then-real-run sequence on hermes, and post-turn
-`query_exemplars`/Loki confirmation of the real turn's trace ID.
+### Recorded evidence
+
+**Local rehearsal, 2026-12-08 (UTC):** all phase 1 and phase 2 checks
+passed with checksum-verified Alloy v1.22.0 (amd64), Prometheus 3.1.0 and
+Loki 3.6.7 on loopback fixtures. Local runtime evidence only; not live
+acceptance.
+
+**Central marker rehearsal, 2026-12-08 20:04:50–20:07:10 UTC (window):**
+the first-cut head (`fbe73ab`) ran on the Hermes VM through the
+parent-held ingestion-only loopback transport; the parent and operator
+independently confirmed on the central backends: matching marker
+exemplar observations on the `operation="llm"` histogram, both requested
+instant series with `host_name`/`service_name`/`job=hermes-agent` and no
+trace/span labels, exactly three Loki events with structured `trace_id`
+and `span_id` matching each JSON source, the dotted `llm.payload.ref`
+marker on the tool event only, and no IDs/refs as stream labels. The VM
+collector exited cleanly: 13 cycles, HTTP 200 exports, zero parse errors.
+Timestamp fidelity: llm and tool entries matched their source
+milliseconds exactly (0 ns); the turn entry shares the tool source
+millisecond and was stored +1 ns later (sub-millisecond ordering
+tie-break) — full original milliseconds preserved; rehearsal assertions
+compare with a 2 ms tolerance and document this nuance.
+
+**Histogram fidelity failure and correction (same head):** the central
+rehearsal exposed two conversion defects, found by VFO-75's panel
+verification: cumulative `_bucket` values were passed through as OTLP
+`bucketCounts` (the receiver cumulative-sums disjoint counts, inflating
+P95), and histogram groups keyed only by metric name pooled llm/tool
+counts, sums and exemplars. Both are fixed: disjoint `bucketCounts` plus
+the overflow element (`sum == count`), and grouping by metric name plus
+the full non-`le` label set with per-datapoint exemplars. Regression
+tests cover simultaneous llm/tool label sets with distinct values,
+counts, bounds and exemplar IDs including overflow, overflow-only
+conversion, receiver-style cumulative reconstruction and `sum == count`.
+The corrected head requires one coordinated host rehearsal with a fresh
+distinguishing marker before the real turn; the earlier central proof
+remains valid for navigation and log correlation only.
+
+**Remaining live gates:** the corrected-head host rehearsal (fresh
+marker/window), then the real turn with post-turn `query_exemplars` and
+Loki confirmation of the real trace ID before teardown.
 
 ## Rollback
 

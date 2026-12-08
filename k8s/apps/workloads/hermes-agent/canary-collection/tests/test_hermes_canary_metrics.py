@@ -125,7 +125,9 @@ class GroupFamiliesTest(unittest.TestCase):
         self.assertEqual(len(self.counters["hermes_agent_operations_total"]), 2)
 
     def test_histogram_grouping(self):
-        group = self.histograms["hermes_agent_operation_duration_seconds"]
+        key = ("hermes_agent_operation_duration_seconds", (("operation", "llm"),))
+        self.assertIn(key, self.histograms)
+        group = self.histograms[key]
         self.assertEqual(group["labels"], {"operation": "llm"})
         self.assertEqual(group["sum"], 1.26)
         self.assertEqual(group["count"], 3.0)
@@ -191,12 +193,16 @@ class OtlpPayloadTest(unittest.TestCase):
     def test_histogram_round_trip_shape(self):
         histogram = self.metrics["hermes_agent_operation_duration_seconds"]["histogram"]
         self.assertEqual(histogram["aggregationTemporality"], 2)
+        self.assertEqual(len(histogram["dataPoints"]), 1)
         point = histogram["dataPoints"][0]
         self.assertEqual(point["attributes"], [{"key": "operation", "value": {"stringValue": "llm"}}])
         self.assertEqual(point["count"], "3")
         self.assertEqual(point["sum"], 1.26)
         self.assertEqual(point["explicitBounds"], [0.05, 0.1, 0.25, 0.5, 1.0])
-        self.assertEqual(point["bucketCounts"], ["0", "0", "0", "3", "3"])
+        # Disjoint per-bucket counts plus the overflow element: the scraped
+        # cumulative values 0,0,0,3,3 with +Inf/count 3 become 0,0,0,3,0 + 0.
+        self.assertEqual(point["bucketCounts"], ["0", "0", "0", "3", "0", "0"])
+        self.assertEqual(sum(int(c) for c in point["bucketCounts"]), int(point["count"]))
         exemplar = point["exemplars"][0]
         self.assertEqual(exemplar["traceId"], MARKER_TRACE)
         self.assertEqual(exemplar["asDouble"], 0.42)
@@ -218,6 +224,105 @@ class OtlpPayloadTest(unittest.TestCase):
 
     def test_payload_is_json_serializable(self):
         json.dumps(self.payload)
+
+
+MULTI_LABEL_EXPOSITION = """# TYPE multi_seconds histogram
+multi_seconds_bucket{le="0.1",operation="llm"} 0.0
+multi_seconds_bucket{le="0.25",operation="llm"} 1.0 # {trace_id="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} 0.125 1796754362.100000
+multi_seconds_bucket{le="+Inf",operation="llm"} 1.0
+multi_seconds_count{operation="llm"} 1.0
+multi_seconds_sum{operation="llm"} 0.125
+multi_seconds_bucket{le="0.1",operation="tool"} 2.0
+multi_seconds_bucket{le="0.25",operation="tool"} 3.0 # {trace_id="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"} 0.2 1796754362.200000
+multi_seconds_bucket{le="1.0",operation="tool"} 4.0 # {trace_id="cccccccccccccccccccccccccccccccc"} 0.9 1796754362.300000
+multi_seconds_bucket{le="+Inf",operation="tool"} 6.0
+multi_seconds_count{operation="tool"} 6.0
+multi_seconds_sum{operation="tool"} 9.9
+# TYPE overflow_seconds histogram
+overflow_seconds_bucket{le="0.1",operation="llm"} 0.0
+overflow_seconds_bucket{le="0.25",operation="llm"} 0.0
+overflow_seconds_bucket{le="+Inf",operation="llm"} 2.0
+overflow_seconds_count{operation="llm"} 2.0
+overflow_seconds_sum{operation="llm"} 5.5
+# EOF
+"""
+
+
+class HistogramLabelSetIsolationTest(unittest.TestCase):
+    """Regression: series label sets and exemplars must never pool."""
+
+    def setUp(self):
+        types, samples, errors = bridge.parse_exposition(MULTI_LABEL_EXPOSITION)
+        self.assertEqual(errors, [])
+        counters, gauges, histograms, skipped = bridge.group_families(types, samples)
+        self.assertEqual(skipped, [])
+        resource = [bridge._key_value("host.name", "hermes-agent")]
+        self.payload = bridge.build_otlp_payload(counters, gauges, histograms, resource, 1796754362969684000)
+        self.metrics = {
+            m["name"]: m for m in self.payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+        }
+
+    def _points(self, name):
+        return self.metrics[name]["histogram"]["dataPoints"]
+
+    def _by_operation(self, name):
+        return {
+            tuple(a["value"]["stringValue"] for a in p["attributes"] if a["key"] == "operation")[0]: p
+            for p in self._points(name)
+        }
+
+    def test_separate_datapoints_per_label_set(self):
+        points = self._by_operation("multi_seconds")
+        self.assertEqual(sorted(points), ["llm", "tool"])
+
+    def test_llm_point_conversion(self):
+        point = self._by_operation("multi_seconds")["llm"]
+        self.assertEqual(point["explicitBounds"], [0.1, 0.25])
+        self.assertEqual(point["bucketCounts"], ["0", "1", "0"])
+        self.assertEqual(point["count"], "1")
+        self.assertEqual(point["sum"], 0.125)
+        self.assertEqual(sum(int(c) for c in point["bucketCounts"]), int(point["count"]))
+
+    def test_tool_point_conversion_with_overflow(self):
+        point = self._by_operation("multi_seconds")["tool"]
+        self.assertEqual(point["explicitBounds"], [0.1, 0.25, 1.0])
+        # Cumulative 2,3,4 with +Inf/count 6 -> disjoint 2,1,1 plus overflow 2.
+        self.assertEqual(point["bucketCounts"], ["2", "1", "1", "2"])
+        self.assertEqual(point["count"], "6")
+        self.assertEqual(point["sum"], 9.9)
+        self.assertEqual(sum(int(c) for c in point["bucketCounts"]), int(point["count"]))
+
+    def test_exemplars_stay_on_their_own_datapoint(self):
+        llm = self._by_operation("multi_seconds")["llm"]
+        tool = self._by_operation("multi_seconds")["tool"]
+        llm_traces = [e.get("traceId") for e in llm.get("exemplars", [])]
+        tool_traces = sorted(e.get("traceId") for e in tool.get("exemplars", []))
+        self.assertEqual(llm_traces, ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])
+        self.assertEqual(tool_traces, ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"])
+
+    def test_receiver_style_cumulative_reconstruction(self):
+        # The Prometheus OTLP receiver cumulative-sums disjoint bucketCounts
+        # and takes +Inf from count; reconstruction must equal the scrape.
+        for operation, expected in (
+            ("llm", [0.0, 1.0, 1.0]),
+            ("tool", [2.0, 3.0, 4.0, 6.0]),
+        ):
+            point = self._by_operation("multi_seconds")[operation]
+            running = 0
+            cumulative = []
+            for count in point["bucketCounts"][: len(point["explicitBounds"])]:
+                running += int(count)
+                cumulative.append(float(running))
+            cumulative.append(float(point["count"]))
+            self.assertEqual(cumulative, expected, operation)
+
+    def test_overflow_only_histogram(self):
+        point = self._by_operation("overflow_seconds")["llm"]
+        self.assertEqual(point["explicitBounds"], [0.1, 0.25])
+        self.assertEqual(point["bucketCounts"], ["0", "0", "2"])
+        self.assertEqual(point["count"], "2")
+        self.assertEqual(point["sum"], 5.5)
+        self.assertEqual(sum(int(c) for c in point["bucketCounts"]), int(point["count"]))
 
 
 class ExemplarAttributeTest(unittest.TestCase):

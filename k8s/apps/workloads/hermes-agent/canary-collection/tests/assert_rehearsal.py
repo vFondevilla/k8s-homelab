@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Assertions for the VFO-71 canary collector local rehearsal.
 
-Reads the rehearsal state (Prometheus/Loki URLs, JSONL path, negotiation
-log, diagnostics file, marker trace ID) from the environment and verifies
-the collected evidence. Exits 0 when every check passes and prints one
-PASS/FAIL line per check; exits 1 when any check fails.
+Phase 1 (default) reads the rehearsal state (Prometheus/Loki URLs, JSONL
+path, negotiation log, diagnostics file, marker trace IDs) from the
+environment and verifies the collected evidence. Phase 2
+(``REHEARSAL_PHASE=2``) verifies the frozen single-observation histogram
+precision on a fresh Prometheus interval. Exits 0 when every check passes
+and prints one PASS/FAIL line per check; exits 1 when any check fails.
 
-Checks:
+Phase 1 checks:
 - Prometheus: bounded series with promoted identity labels, no trace/span
-  labels, histogram reconstruction, counter/gauge series, exemplars with
-  the marker trace ID via query_exemplars, and a working
-  histogram_quantile panel pattern.
+  labels, per-label-set histogram isolation (llm vs tool sums, exemplars
+  and overflow), exemplars with the marker trace IDs via
+  query_exemplars, and a working histogram_quantile panel pattern.
 - Loki: indexed label set stays bounded (no trace_id/span_id/event/
   filename), three source events with preserved source timestamps,
   unchanged JSON lines and structured metadata trace IDs.
@@ -29,11 +31,15 @@ import urllib.request
 from datetime import datetime
 
 PROM = os.environ["REHEARSAL_PROM_URL"]
-LOKI = os.environ["REHEARSAL_LOKI_URL"]
-JSONL = os.environ["REHEARSAL_JSONL"]
-NEG_LOG = os.environ["REHEARSAL_NEG_LOG"]
-DIAGNOSTICS = os.environ["REHEARSAL_DIAGNOSTICS"]
+LOKI = os.environ.get("REHEARSAL_LOKI_URL", "")
+JSONL = os.environ.get("REHEARSAL_JSONL", "")
+NEG_LOG = os.environ.get("REHEARSAL_NEG_LOG", "")
+DIAGNOSTICS = os.environ.get("REHEARSAL_DIAGNOSTICS", "")
 MARKER = os.environ["REHEARSAL_MARKER_TRACE"]
+MARKER_TOOL = os.environ.get(
+    "REHEARSAL_TOOL_MARKER_TRACE", "cafebabecafebabecafebabecafebabe"
+)
+PHASE = os.environ.get("REHEARSAL_PHASE", "1")
 
 failures = []
 
@@ -163,6 +169,57 @@ def main():
     check("prometheus: counter exemplar carries marker trace_id",
           counter_trace_ids == [MARKER], str(counter_trace_ids))
 
+    # --- per-label-set histogram isolation and overflow ------------------
+    tool_count = wait_for(
+        'hermes_agent_operation_duration_seconds_count{operation="tool"}', lambda r: len(r) > 0
+    )
+    check("prometheus: tool histogram series present (separate from llm)",
+          isinstance(tool_count, list) and len(tool_count) > 0, str(tool_count)[:200])
+    tool_sum = query('hermes_agent_operation_duration_seconds_sum{operation="tool"}')
+    llm_sum = query('hermes_agent_operation_duration_seconds_sum{operation="llm"}')
+    if isinstance(tool_sum, list) and tool_sum and isinstance(llm_sum, list) and llm_sum:
+        check("prometheus: tool and llm sums are not pooled (distinct cycles)",
+              float(tool_sum[0]["value"][1]) > float(llm_sum[0]["value"][1]) * 10,
+              f"tool={tool_sum[0]['value'][1]} llm={llm_sum[0]['value'][1]}")
+    tool_trace_ids = exemplar_trace_ids(
+        'hermes_agent_operation_duration_seconds_bucket{operation="tool"}'
+    )
+    check("prometheus: tool exemplars carry only the tool marker (no pooling)",
+          tool_trace_ids and all(t == MARKER_TOOL for t in tool_trace_ids),
+          str(tool_trace_ids))
+    tool_inf = query('hermes_agent_operation_duration_seconds_bucket{operation="tool",le="+Inf"}')
+    tool_300 = query('hermes_agent_operation_duration_seconds_bucket{operation="tool",le="300"}')
+    if (isinstance(tool_inf, list) and tool_inf and isinstance(tool_300, list) and tool_300):
+        check("prometheus: tool overflow observation lands beyond the last finite bound",
+              float(tool_inf[0]["value"][1]) > float(tool_300[0]["value"][1]),
+              f"+Inf={tool_inf[0]['value'][1]} le300={tool_300[0]['value'][1]}")
+    llm_inf = query('hermes_agent_operation_duration_seconds_bucket{operation="llm",le="+Inf"}')
+    llm_300 = query('hermes_agent_operation_duration_seconds_bucket{operation="llm",le="300"}')
+    if (isinstance(llm_inf, list) and llm_inf and isinstance(llm_300, list) and llm_300):
+        check("prometheus: llm histogram has no overflow (+Inf equals le=300 cumulative)",
+              float(llm_inf[0]["value"][1]) == float(llm_300[0]["value"][1]),
+              f"+Inf={llm_inf[0]['value'][1]} le300={llm_300[0]['value'][1]}")
+
+    # Cumulative _bucket semantics: values must be monotone in le and never
+    # exceed the +Inf bucket (catches disjoint-as-cumulative corruption).
+    def _le_sort_key(result):
+        le = result["metric"].get("le", "+Inf")
+        return float("inf") if le == "+Inf" else float(le)
+
+    for operation in ("llm", "tool"):
+        rows = query(
+            '{__name__="hermes_agent_operation_duration_seconds_bucket",'
+            f'operation="{operation}"}}'
+        )
+        if not (isinstance(rows, list) and rows):
+            check(f"prometheus: {operation} bucket series monotone in le", False, str(rows)[:120])
+            continue
+        ordered = sorted(rows, key=_le_sort_key)
+        values = [float(r["value"][1]) for r in ordered]
+        monotone = all(values[i] <= values[i + 1] for i in range(len(values) - 1))
+        check(f"prometheus: {operation} finite buckets monotone in le and <= +Inf",
+              monotone, str(values))
+
     # --- histogram_quantile panel pattern (VFO-75) -----------------------
     quant = wait_for(
         'histogram_quantile(0.9, sum by (le) (rate(hermes_agent_operation_duration_seconds_bucket[1m])))',
@@ -229,12 +286,17 @@ def main():
     by_ts = sorted(entries, key=lambda e: int(e[0]))
     ts_ok = len(by_ts) == len(source_lines) > 0
     if ts_ok:
+        # Source timestamps are millisecond-precision. Loki may store
+        # entries sharing the same source millisecond with a sub-millisecond
+        # (+1 ns class) ordering tie-break, so compare with a 2 ms tolerance;
+        # the full original milliseconds must be preserved (central rehearsal
+        # 2026-12-08: llm 0 ns, tool 0 ns, turn +1 ns stored offset).
         for (ts_ns, _line), source in zip(by_ts, source_lines):
             moment = datetime.fromisoformat(source["timestamp"])
             expected_ns = int(moment.timestamp() * 1e9)
             if abs(int(ts_ns) - expected_ns) > 2_000_000:
                 ts_ok = False
-    check("loki: entry timestamps equal source event timestamps", ts_ok)
+    check("loki: entry timestamps equal source event timestamps (millisecond precision)", ts_ok)
 
     # --- negotiation evidence -------------------------------------------
     neg_entries = []
@@ -280,5 +342,80 @@ def main():
     return 0
 
 
+def phase2_quantile_precision():
+    """Deterministic single-observation histogram precision checks.
+
+    The fixture is frozen to exactly one llm observation of
+    REHEARSAL_FROZEN_SECONDS seconds, so cumulative buckets are exact and
+    the raw-cumulative histogram_quantile must reproduce the textbook
+    bucket interpolation (0.95 rank inside the containing bucket). The
+    rate-based panel query needs growing real data and is verified on the
+    host rehearsal.
+    """
+    frozen = float(os.environ["REHEARSAL_FROZEN_SECONDS"])
+    expected_p95 = float(os.environ.get("REHEARSAL_EXPECTED_P95", "0.2425"))
+
+    count = wait_for(
+        'hermes_agent_operation_duration_seconds_count{operation="llm"}', lambda r: len(r) > 0
+    )
+    check("phase2: frozen histogram count == 1",
+          isinstance(count, list) and len(count) == 1 and float(count[0]["value"][1]) == 1.0,
+          str(count)[:200])
+
+    total = query('hermes_agent_operation_duration_seconds_sum{operation="llm"}')
+    check("phase2: frozen histogram sum equals the single observation",
+          isinstance(total, list) and total
+          and abs(float(total[0]["value"][1]) - frozen) < 1e-9,
+          str(total)[:200])
+
+    buckets = query(
+        'hermes_agent_operation_duration_seconds_bucket{operation="llm"}'
+    )
+    if not (isinstance(buckets, list) and buckets):
+        check("phase2: bucket series present", False, str(buckets)[:200])
+        return
+    check("phase2: bucket series present", True)
+    by_le = {r["metric"].get("le"): float(r["value"][1]) for r in buckets}
+    finite = sorted((le, v) for le, v in by_le.items() if le != "+Inf")
+    monotone = all(finite[i][1] <= finite[i + 1][1] for i in range(len(finite) - 1))
+    bounded = all(v <= 1.0 for _le, v in finite)
+    check("phase2: finite cumulative buckets are monotone and <= count", monotone and bounded,
+          str(by_le))
+    check("phase2: +Inf bucket equals count",
+          by_le.get("+Inf") == 1.0, str(by_le.get("+Inf")))
+
+    quant = query(
+        "histogram_quantile(0.95, sum by (le) "
+        '(hermes_agent_operation_duration_seconds_bucket{operation="llm"}))'
+    )
+    got = float(quant[0]["value"][1]) if isinstance(quant, list) and quant else float("nan")
+    check("phase2: histogram_quantile(0.95) reproduces bucket interpolation",
+          abs(got - expected_p95) < 1e-4, f"got {got}, expected {expected_p95}")
+
+    end = int(time.time()) + 300
+    start = end - 900
+    try:
+        data = get_json(
+            PROM + "/api/v1/query_exemplars",
+            {"query": 'hermes_agent_operation_duration_seconds_bucket{operation="llm"}',
+             "start": start, "end": end},
+        )
+        rows = data.get("data", [])
+    except Exception as exc:  # noqa: BLE001
+        rows = []
+        check("phase2: exemplar query succeeds", False, str(exc))
+    traces = {e["labels"].get("trace_id") for row in rows for e in row.get("exemplars", [])}
+    values = {float(e["value"]) for row in rows for e in row.get("exemplars", [])}
+    check("phase2: exemplar carries the marker trace and the frozen observation value",
+          traces == {MARKER} and values == {frozen}, f"traces={traces} values={values}")
+
+    counter = query('hermes_agent_operations_total{operation="llm",outcome="ok"}')
+    check("phase2: frozen counter == 1",
+          isinstance(counter, list) and counter and float(counter[0]["value"][1]) == 1.0,
+          str(counter)[:200])
+
+
 if __name__ == "__main__":
+    if PHASE == "2":
+        sys.exit(phase2_quantile_precision())
     sys.exit(main())

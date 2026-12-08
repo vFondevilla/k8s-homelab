@@ -15,8 +15,13 @@ receiver is not enabled in the live management values, while the native
 OTLP receiver is live (the gateway transport). That receiver stores
 exemplars for OTLP Sum and Histogram datapoints but not Gauges, so
 counters become Sums, histograms become Histograms and gauges stay
-Gauges. Metric names are sent exactly as scraped; the receiver applies
-the configured suffix strategy.
+Gauges. Histogram conversion follows the OTLP receiver contract: scraped
+cumulative ``_bucket`` values become disjoint ``bucketCounts`` plus one
+final overflow element (sum == count), the scraped ``_count`` becomes the
+``count`` field the receiver uses for ``+Inf``, and every non-``le``
+label set becomes its own datapoint with its own exemplars. Metric names
+are sent exactly as scraped; the receiver applies the configured suffix
+strategy.
 
 Privacy and boundedness contract:
 
@@ -345,17 +350,28 @@ def group_families(types, samples):
 
     Metric names are preserved exactly as scraped. Returns
     ``(counters, gauges, histograms, skipped)`` where counters/gauges map
-    wire name -> list of samples and histograms map base name -> group
-    dict with buckets/sum/count/exemplars.
+    wire name -> list of samples and histograms map
+    ``(base name, non-le label tuple)`` -> group dict with buckets/sum/
+    count/exemplars, so every series label set keeps its own counts,
+    sum, bounds and exemplars.
     """
     counters = {}
     gauges = {}
     histograms = {}
     skipped = []
 
-    def histogram_group(base):
+    def histogram_group(base, labels):
+        label_key = tuple(sorted((k, v) for k, v in labels.items() if k != "le"))
         return histograms.setdefault(
-            base, {"labels": None, "buckets": {}, "sum": None, "count": None, "exemplars": []}
+            (base, label_key),
+            {
+                "base": base,
+                "labels": {k: v for k, v in labels.items() if k != "le"},
+                "buckets": {},
+                "sum": None,
+                "count": None,
+                "exemplars": [],
+            },
         )
 
     for sample in samples:
@@ -376,9 +392,7 @@ def group_families(types, samples):
             except ValueError:
                 skipped.append([name, f"unparseable le {le!r}"])
                 continue
-            group = histogram_group(base)
-            if group["labels"] is None:
-                group["labels"] = {k: v for k, v in sample["labels"].items() if k != "le"}
+            group = histogram_group(base, sample["labels"])
             group["buckets"][bound] = sample["value"]
             if sample.get("exemplar") is not None:
                 group["exemplars"].append(sample["exemplar"])
@@ -386,7 +400,7 @@ def group_families(types, samples):
         if name.endswith("_sum") or name.endswith("_count"):
             base = name.rsplit("_", 1)[0]
             if types.get(base) == "histogram":
-                group = histogram_group(base)
+                group = histogram_group(base, sample["labels"])
                 if name.endswith("_sum"):
                     group["sum"] = sample["value"]
                 else:
@@ -441,35 +455,55 @@ def build_otlp_payload(counters, gauges, histograms, resource, ts_ns):
         datapoints += len(points)
         metrics.append({"name": name, "gauge": {"dataPoints": points}})
 
-    for base in sorted(histograms):
-        group = histograms[base]
-        bounds = sorted(b for b in group["buckets"] if not math.isinf(b))
-        bucket_counts = [str(int(group["buckets"].get(bound, 0))) for bound in bounds]
-        inf_bucket = group["buckets"].get(math.inf)
-        count = group["count"]
-        if count is None:
-            if inf_bucket is not None:
-                count = inf_bucket
-            elif bucket_counts:
-                count = float(bucket_counts[-1])
-            else:
-                count = 0.0
-        point = {
-            "timeUnixNano": str(ts_ns),
-            "attributes": _attributes(group["labels"] or {}),
-            "count": str(int(count)),
-            "sum": float(group["sum"]) if group["sum"] is not None else 0.0,
-            "explicitBounds": bounds,
-            "bucketCounts": bucket_counts,
-        }
-        if group["exemplars"]:
-            point["exemplars"] = [_otlp_exemplar(e, ts_ns) for e in group["exemplars"]]
-        datapoints += 1
+    groups_by_base = {}
+    for key in sorted(histograms):
+        groups_by_base.setdefault(histograms[key]["base"], []).append(histograms[key])
+
+    for base in sorted(groups_by_base):
+        points = []
+        for group in groups_by_base[base]:
+            # OpenMetrics _bucket samples are cumulative. OTLP
+            # bucket_counts are disjoint per-bucket counts with one final
+            # overflow element (len(bounds)+1, sum == count), which is what
+            # the Prometheus OTLP receiver cumulative-sums back into
+            # _bucket{le=...} series and takes +Inf from the count field.
+            bounds = sorted(b for b in group["buckets"] if not math.isinf(b))
+            disjoint = []
+            previous = 0.0
+            for bound in bounds:
+                cumulative = group["buckets"][bound]
+                disjoint.append(int(max(0.0, cumulative - previous)))
+                previous = cumulative
+            inf_bucket = group["buckets"].get(math.inf)
+            count = group["count"]
+            if count is None:
+                if inf_bucket is not None:
+                    count = inf_bucket
+                elif bounds:
+                    count = group["buckets"][bounds[-1]]
+                else:
+                    count = 0.0
+            last_cumulative = group["buckets"][bounds[-1]] if bounds else 0.0
+            overflow = int(max(0.0, count - last_cumulative))
+            bucket_counts = [str(value) for value in disjoint] + [str(overflow)]
+            point = {
+                "timeUnixNano": str(ts_ns),
+                "attributes": _attributes(group["labels"]),
+                "count": str(int(count)),
+                "explicitBounds": bounds,
+                "bucketCounts": bucket_counts,
+            }
+            if group["sum"] is not None:
+                point["sum"] = float(group["sum"])
+            if group["exemplars"]:
+                point["exemplars"] = [_otlp_exemplar(e, ts_ns) for e in group["exemplars"]]
+            points.append(point)
+        datapoints += len(points)
         metrics.append(
             {
                 "name": base,
                 "histogram": {
-                    "dataPoints": [point],
+                    "dataPoints": points,
                     "aggregationTemporality": AGGREGATION_TEMPORALITY_CUMULATIVE,
                 },
             }

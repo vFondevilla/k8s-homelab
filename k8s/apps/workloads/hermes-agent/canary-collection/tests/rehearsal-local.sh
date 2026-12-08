@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Local runtime rehearsal for the VFO-71 scoped Hermes canary collector.
 #
-# Exercises the real artifacts (run-canary-collector.sh, hermes_canary_metrics.py,
-# collector-logs.alloy) against disposable loopback backends pinned to the
-# lab versions: Alloy v1.22.0, Prometheus 3.1.0 and Loki 3.6.7. The
-# fake exporter is a stdlib fixture that mimics the plugin's OpenMetrics
-# negotiation and exemplar exposure. Everything binds loopback inside a
-# temporary directory and is removed on exit.
+# Phase 1 exercises the real runner and artifacts end to end (multi-cycle
+# scrape with separate llm/tool histogram label sets, JSONL tail, Loki and
+# Prometheus assertions). Phase 2 freezes the fixture to a single 0.125 s
+# llm observation on a fresh Prometheus interval and asserts exact bucket
+# cumulative counts, +Inf == count and histogram_quantile(0.95) == 0.2425 s
+# (textbook interpolation inside (.1, .25]).
 #
 # Prerequisites (absolute paths; missing binaries skip with exit 2):
 #   ALLOY_BINARY       Grafana Alloy v1.22.0 (amd64/arm64)
@@ -39,6 +39,8 @@ loki_version="$("$LOKI_BINARY" --version 2>/dev/null | head -1 | awk '{print $3}
 [[ "$loki_version" == "3.6.7," || "$loki_version" == "3.6.7" ]] || { echo "SKIP: need Loki 3.6.7, got: $loki_version" >&2; exit 2; }
 
 MARKER_TRACE="deadbeefdeadbeefdeadbeefdeadbeef"
+MARKER_REF="feedfacefeedfacefeedfacefeedface"
+MARKER_TOOL_TRACE="cafebabecafebabecafebabecafebabe"
 RUN_DIR="$(mktemp -d /tmp/vfo71-rehearsal.XXXXXXXX)"
 chmod 700 "$RUN_DIR"
 PROM_PID=""
@@ -104,16 +106,16 @@ wait_ready "http://127.0.0.1:${PROM_PORT}/-/ready" prom
 wait_ready "http://127.0.0.1:${LOKI_PORT}/ready" loki
 wait_ready "http://127.0.0.1:${EXP_PORT}/metrics" exporter
 
-echo "== rehearsal JSONL (marker trace_id ${MARKER_TRACE}) =="
+echo "== rehearsal JSONL (marker trace_id ${MARKER_TRACE}, dotted ref ${MARKER_REF}) =="
 JSONL="$RUN_DIR/canary-events.jsonl"
-python3 - "$JSONL" "$MARKER_TRACE" <<'EOF'
+python3 - "$JSONL" "$MARKER_TRACE" "$MARKER_REF" <<'EOF'
 import json, sys
 from datetime import datetime, timezone, timedelta
-path, marker = sys.argv[1], sys.argv[2]
+path, marker, marker_ref = sys.argv[1], sys.argv[2], sys.argv[3]
 now = datetime.now(timezone.utc)
 events = [
     ("llm_completed", None),
-    ("tool_completed", "rehearsal-opaque-ref-0001"),
+    ("tool_completed", marker_ref),
     ("turn_completed", None),
 ]
 with open(path, "w", encoding="utf-8") as fh:
@@ -127,7 +129,8 @@ with open(path, "w", encoding="utf-8") as fh:
             "span_id": "deadbeefdeadbeef",
         }
         if ref:
-            entry["llm_payload_ref"] = ref
+            # Deployed contract: literal dotted key, lowercase 32-hex value.
+            entry["llm.payload.ref"] = ref
         fh.write(json.dumps(entry) + "\n")
 EOF
 
@@ -152,19 +155,71 @@ if [[ "$RUNNER_STATUS" != "0" ]]; then
   exit 1
 fi
 
-echo "== assertions =="
+echo "== assertions (phase 1) =="
 REHEARSAL_PROM_URL="http://127.0.0.1:${PROM_PORT}" \
 REHEARSAL_LOKI_URL="http://127.0.0.1:${LOKI_PORT}" \
 REHEARSAL_JSONL="$JSONL" \
 REHEARSAL_NEG_LOG="$FIXTURE_NEG_LOG" \
 REHEARSAL_DIAGNOSTICS="$RUN_DIR/diagnostics.jsonl" \
 REHEARSAL_MARKER_TRACE="$MARKER_TRACE" \
+REHEARSAL_TOOL_MARKER_TRACE="$MARKER_TOOL_TRACE" \
   python3 "$HERE/assert_rehearsal.py"
 ASSERT_STATUS=$?
 
 if [[ "$ASSERT_STATUS" != "0" ]]; then
   echo "--- diagnostics tail ---" >&2
   tail -5 "$RUN_DIR/diagnostics.jsonl" >&2 || true
+  exit 1
+fi
+
+echo "== phase 2: frozen single-observation quantile precision =="
+FROZEN_SECONDS="0.125"
+kill "$PROM_PID" 2>/dev/null || true; wait "$PROM_PID" 2>/dev/null || true
+rm -rf "$RUN_DIR/prom-data"; mkdir -p "$RUN_DIR/prom-data"
+"$PROMETHEUS_BINARY" \
+  --config.file="$HERE/fixtures/prometheus.yml" \
+  --web.listen-address="127.0.0.1:${PROM_PORT}" \
+  --storage.tsdb.path="$RUN_DIR/prom-data" \
+  --web.enable-otlp-receiver \
+  --enable-feature=exemplar-storage \
+  >>"$RUN_DIR/prom.log" 2>&1 &
+PROM_PID=$!
+wait_ready "http://127.0.0.1:${PROM_PORT}/-/ready" prom
+
+kill "$EXP_PID" 2>/dev/null || true; wait "$EXP_PID" 2>/dev/null || true
+FIXTURE_NEG_LOG="$RUN_DIR/negotiation.log" \
+FIXTURE_TRACE_ID="$MARKER_TRACE" \
+FIXTURE_TOOL_TRACE_ID="$MARKER_TOOL_TRACE" \
+FIXTURE_FROZEN_SECONDS="$FROZEN_SECONDS" \
+python3 "$HERE/fixture_exporter.py" "$EXP_PORT" >>"$RUN_DIR/exporter.log" 2>&1 &
+EXP_PID=$!
+wait_ready "http://127.0.0.1:${EXP_PORT}/metrics" exporter
+
+python3 "$COMP/hermes_canary_metrics.py" \
+  --metrics-target "http://127.0.0.1:${EXP_PORT}/metrics" \
+  --otlp-url "http://127.0.0.1:${PROM_PORT}/api/v1/otlp/v1/metrics" \
+  --duration 6 --interval 2 \
+  --host-name hermes-agent --service-name hermes-agent \
+  --deployment-environment homelab \
+  --diagnostics-file "$RUN_DIR/diagnostics-phase2.jsonl" \
+  >>"$RUN_DIR/metrics-phase2.log" 2>&1
+PHASE2_BRIDGE_STATUS=$?
+echo "phase 2 bridge exit status: $PHASE2_BRIDGE_STATUS"
+if [[ "$PHASE2_BRIDGE_STATUS" != "0" ]]; then
+  tail -5 "$RUN_DIR/metrics-phase2.log" >&2 || true
+  exit 1
+fi
+
+REHEARSAL_PHASE=2 \
+REHEARSAL_PROM_URL="http://127.0.0.1:${PROM_PORT}" \
+REHEARSAL_MARKER_TRACE="$MARKER_TRACE" \
+REHEARSAL_FROZEN_SECONDS="$FROZEN_SECONDS" \
+REHEARSAL_EXPECTED_P95="0.2425" \
+  python3 "$HERE/assert_rehearsal.py"
+PHASE2_ASSERT_STATUS=$?
+
+if [[ "$PHASE2_ASSERT_STATUS" != "0" ]]; then
+  tail -5 "$RUN_DIR/diagnostics-phase2.jsonl" >&2 || true
   exit 1
 fi
 
