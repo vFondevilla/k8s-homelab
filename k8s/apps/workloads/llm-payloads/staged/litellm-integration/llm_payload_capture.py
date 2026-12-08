@@ -13,6 +13,9 @@ Design contract (see ../../README.md):
 - Capture is asynchronous with a bounded in-memory queue. Capture failures,
   queue saturation and oversize admission rejections are explicit and
   observable in safe log lines; they never fail or block inference.
+- One capture per failure event: LiteLLM 1.96.2 delivers a single proxy or
+  router failure to both failure hooks of one Logging object; the paired
+  delivery collapses to a single reference before any ref is allocated.
 - No silent truncation: content is stored whole or explicitly rejected.
 - Credential headers/fields are redacted before upload. Ordinary content is
   preserved verbatim.
@@ -765,7 +768,6 @@ def make_boto3_uploader(config: CaptureConfig):
 
 # --- LiteLLM callback wiring -------------------------------------------------
 
-
 def _build_core(config: CaptureConfig) -> CaptureCore:
     core = CaptureCore(config)
     if config.enabled:
@@ -800,6 +802,27 @@ try:  # pragma: no cover - exercised inside the LiteLLM image
             super().__init__()
             self.core = _build_core(config or CaptureConfig())
             self._prepare_slot = threading.Lock()
+            self._failure_claim_lock = threading.Lock()
+            self._failure_claim_key = "_llm_payload_failure_" + uuid.uuid4().hex
+
+        def _schedule_failure(self, kwargs, response_obj):
+            if self.core._uploader is None or self.core._closing:
+                return
+            error = kwargs.get("exception")
+            if isinstance(error, BaseException):
+                # LiteLLM passes both callbacks the same request dict and error.
+                # Store only an opaque request token on each. A new error can
+                # be captured even if an earlier attempt's second hook is late.
+                # Separate callback instances cannot claim each other's events.
+                key = self._failure_claim_key
+                with self._failure_claim_lock:
+                    request_token = kwargs.get(key)
+                    if request_token is None:
+                        request_token = kwargs[key] = uuid.uuid4().hex
+                    if vars(error).get(key) == request_token:
+                        return
+                    vars(error)[key] = request_token
+            self._schedule(kwargs, response_obj, error or RuntimeError("llm_failure"))
 
         def _capture(self, kwargs, response_obj, error, payload_id, trace_id, span_id, span):
             try:
@@ -864,13 +887,13 @@ try:  # pragma: no cover - exercised inside the LiteLLM image
             self._schedule(kwargs, response_obj, None)
 
         async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
-            self._schedule(kwargs, response_obj, kwargs.get("exception") or RuntimeError("llm_failure"))
+            self._schedule_failure(kwargs, response_obj)
 
         def log_success_event(self, kwargs, response_obj, start_time, end_time):
             self._schedule(kwargs, response_obj, None)
 
         def log_failure_event(self, kwargs, response_obj, start_time, end_time):
-            self._schedule(kwargs, response_obj, kwargs.get("exception") or RuntimeError("llm_failure"))
+            self._schedule_failure(kwargs, response_obj)
 
     proxy_handler_instance = None if globals().get("CORE_ONLY", False) else LiteLLMPayloadCapture()
 except ImportError:  # core-only import (tests, tool-runner contract)
