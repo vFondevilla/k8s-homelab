@@ -12,6 +12,7 @@ remains open until the live gates below pass. PR53 is superseded by PR56.
 | `app_telemetry.py` | Private SDK provider, W3C propagation, HTTP wrappers, bounded Prometheus metrics, body-free correlated logs and shared payload-core composition |
 | `trace_delivery.py` | Bounded completion-age queue and deadline-aware HTTP transport around the pinned upstream OTLP encoder/exporter |
 | `staged/hermes-lab-telemetry/` | Supported external Hermes plugin, turn/LLM/tool observers, profile settings, loopback metrics and unload cleanup |
+| `hermes_canary.py` | One-shot VFO-74 canary: one real `AIAgent.run_conversation` turn in an isolated home against an explicit endpoint |
 | `canary_harness.py` | Reference LiteLLM contract fixture; not a deployed lab application |
 | `staged/real-estate-monitor/` | Request-only example for an inactive scraper/dashboard; no LLM or tool runner exists in that application |
 
@@ -22,7 +23,9 @@ there are no Hermes core patches. Recheck the deployed pin before activation.
 
 Runtime pins are in `requirements.txt`: OTel API/SDK 1.45.3, HTTP exporter
 1.45.0, prometheus-client 0.26.0 and boto3 1.40.76. The reference LiteLLM
-runtime test uses 1.96.2. The payload adapter is composed from PR49, including
+runtime test uses 1.96.2; the one-shot Hermes canary does not require the
+LiteLLM Python package at all — the agent drives its own OpenAI-compatible
+client. The payload adapter is composed from PR49, including
 its `CORE_ONLY` loader capability at `f2718f93fbd1e34cb41879cb057e96cb978ff747`,
 without a second redactor or uploader.
 `module.CORE_ONLY = True` before `exec_module()` prevents proxy callback
@@ -36,11 +39,13 @@ own core with an explicit profile-settings snapshot.
   library owns its provider and registry; it does not replace a global SDK or
   consume environment resource detectors. W3C tracecontext is explicit;
   baggage is not propagated by this integration.
-- Remote Hermes requires an authenticated HTTPS OTLP/HTTP protobuf endpoint
-  ending exactly in `/v1/traces`. Generic applications may use the internal
-  HTTP gateway. No remote gRPC, URL credentials, query strings, fragments,
-  redirects or proxy-environment forwarding. TLS trust uses the system CA or
-  the explicit CA file; certificate verification cannot be disabled.
+- Remote Hermes requires an authenticated OTLP/HTTP protobuf endpoint ending
+  exactly in `/v1/traces`; plaintext HTTP credential endpoints are refused
+  everywhere except loopback hosts (local collector fixtures). Generic
+  applications may use the internal HTTP gateway. No remote gRPC, URL
+  credentials, query strings, fragments, redirects or proxy-environment
+  forwarding. TLS trust uses the system CA or the explicit CA file;
+  certificate verification cannot be disabled.
 - Export uses one daemon worker, queue capacity 2,048 completed spans, batches
   of 128 and a 4 MiB serialized request cap. Completion age starts at SDK
   `on_end`, so a long-running span is fresh when it finishes. Queue entries
@@ -173,15 +178,100 @@ Turn duration begins at the first LLM request, not at initial user input.
 Turn `completed` means finalization occurred: the hook does not expose overall
 turn success. LLM/tool operations are not fabricated HTTP requests. Model,
 request, session and tool-call IDs are never metric dimensions. Correlated JSON
-events `llm_completed`, `tool_completed`, `turn_completed` carry trace/span IDs.
+events `llm_completed`, `tool_completed`, `turn_completed` carry trace/span
+IDs; a `tool_completed` record additionally carries the opaque
+`llm.payload.ref` dotted key when payload capture is enabled. The SDK
+resource never stores `host.name`: the gateway stamps the authoritative
+hostname.
+
+## One-shot canary entry point
+
+`hermes_canary.py` is the VFO-74 acceptance entry point. It instantiates the
+real `run_agent.AIAgent` from the pinned source and calls
+`run_conversation` exactly once in an isolated `HOME`/`HERMES_HOME`; Hermes
+handles every provider request, tool dispatch and finalization itself. The
+runner never calls telemetry middleware, observer hooks, the tool runner, a
+turn finalizer or any SDK completion directly, and never fabricates a final
+marker. Supported `AIAgent` parameters bound the run: `max_iterations`,
+`run_budget_seconds`, `enabled_toolsets` (one registered read-only canary
+tool), `skip_context_files`, `skip_memory`, `skip_background_review`,
+`quiet_mode`, an explicit provider/base_url/api_key and no fallback model.
+Before the conversation the runner verifies the loaded tool surface is
+exactly that one tool with the expected schema; a supported `pre_tool_call`
+plugin guard blocks any extra tool execution with a fixed message.
+
+Collector contract (host scrape ownership, VFO71):
+
+- The events file is a private JSONL stream (0600, never through a symlink,
+  parent directories never chmod'ed) of allowlisted records only: the
+  plugin's fixed events plus `canary_started`/`canary_finished`. Every other
+  stdout/stderr byte is discarded at the file-descriptor level; nothing is
+  captured and no leak scan runs.
+- After plugin load the runner probes the loopback metrics listener, then
+  holds a bounded pre-turn startup window (`--pre-turn-wait-file` for an
+  explicit operator file, or `--pre-turn-seconds`, default 10) so the host
+  collector can make its first scrape before the turn; a controlled
+  foreground start passes `--pre-turn-seconds 0`.
+- The turn is followed by bounded trace flush (sender admission: HTTP 2xx
+  acceptance with no drops only — backend retention is verified
+  independently), span-topology validation and a bounded post-turn listener
+  hold (`--hold-seconds`, default 120, maximum 900) that keeps
+  `127.0.0.1:9465/metrics` serving after the flush succeeded, long enough
+  for the collector to scrape the completed turn.
+- Credentials come from explicitly named environment variables only, are
+  removed from the process environment before any Hermes import, and the
+  ephemeral home is always deleted. `HERMES_DISABLE_LAZY_INSTALLS=1` is set
+  before any Hermes import. Source pin verification checks the git HEAD
+  commit and tolerates the operator's dirty package-lock edit on the real
+  host; an archive without `.git` is reported unverified.
+
+### Running one foreground turn
+
+Use the Python interpreter from the pinned Hermes checkout and provision the
+telemetry requirements in a private dependency directory. The pinned tool
+dispatcher also imports `snowballstemmer==3.1.1`; include it in that directory
+if the checkout interpreter lacks it. Keep the existing gateway running.
+
+Set `LAB_CANARY_LLM_BASE_URL` to the isolated OpenAI-compatible endpoint,
+`LAB_CANARY_LLM_MODEL` to its exact model alias, and inject
+`LAB_CANARY_LLM_API_KEY` and `LAB_OTEL_TRACES_HEADERS` into the one-shot
+process. For tool capture, also inject `LLM_PAYLOAD_S3_ACCESS_KEY_ID` and
+`LLM_PAYLOAD_S3_SECRET_ACCESS_KEY` from the dedicated VM writer and set
+`LAB_CANARY_PAYLOAD_ENDPOINT=https://llm-payload-writer.prod.fondevilla.io`.
+The reader token stays on the operator machine.
+
+```sh
+"$HERMES_SOURCE/venv/bin/python" hermes_canary.py \
+  --hermes-source "$HERMES_SOURCE" --deps-dir "$CANARY_DEPS" \
+  --payload-adapter "$CAPTURE_ADAPTER" --events-file "$RUN_DIR/events.jsonl" \
+  --pre-turn-wait-file "$RUN_DIR/begin" --hold-seconds 900
+```
+
+Use a new private run directory. Once port 9465 is serving, start the scoped
+collector on the new event file. After the first successful scrape and
+ingestion, create `begin` to release one turn. Check the two provider spans,
+the requesting span's tool child, its log and exemplar, and authenticated
+retrieval of the same captured object. The runner unloads the plugin and
+removes its temporary profile at exit. Stop the scoped transports after
+verification. The default profile and service require no reconfiguration.
 
 ## Verification and activation gates
 
 `tests/run.sh` requires a pinned Hermes source archive and the reviewed PR49
 adapter path; it fails if tests skip. Use a disposable venv with
 `requirements.txt`, LiteLLM 1.96.2 and the dependencies required to import the
-pinned Hermes source. Tests exercise:
+pinned Hermes source; set `LAB_HERMES_DEPS` to a disposable dependency overlay
+for source imports the venv lacks (the canary e2e uses it). Tests exercise:
 
+- The one-shot canary end to end through the real `AIAgent` dispatch against
+  a loopback mock OpenAI-compatible provider (SSE: one tool call, then one
+  final completion) and a loopback OTLP collector: completion, a single tool
+  result, W3C IDs on both client requests, span parentage (both `llm.call`
+  client spans under the turn root, the tool span under its requesting
+  span), the allowlisted JSONL stream, the bounded pre-turn window and
+  post-turn hold, and the refusal gates (missing secret, plaintext remote
+  endpoint, dotenv source, no-tool-call model, foreign tool, wait-file
+  timeout). Fixtures are not live acceptance.
 - Actual external plugin discovery in temporary profiles, supported dispatch,
   the real `model_tools.handle_function_call` with a safe registered echo
   tool, and the real turn-finalizer hook path; unload, force reload, disabled
