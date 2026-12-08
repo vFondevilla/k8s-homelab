@@ -27,6 +27,15 @@ python3 "$COMP/canary/podlog-parity/compose.py" "$WORK/canary" >/dev/null
 python3 "$COMP/cutover/compose.py" "$WORK/cutover" >/dev/null
 "$KUSTOMIZE" build --enable-helm --helm-command "$HELM" "$WORK/cutover" >"$WORK/render-cutover.yaml"
 "$KUSTOMIZE" build "$COMP/networkpolicies" >"$WORK/render-netpol.yaml"
+# Stage-C retirement overlays: Namespace-only ownership of the shared
+# `alloy` and `promtail` Namespaces (no Helm needed for this render).
+"$KUSTOMIZE" build "$COMP/overlays/management" >"$WORK/render-retirement-alloy.yaml"
+"$KUSTOMIZE" build "$COMP/../promtail/overlays/management" >"$WORK/render-retirement-promtail.yaml"
+{ printf -- '---\n'
+  cat "$WORK/render-retirement-alloy.yaml"
+  printf -- '---\n'
+  cat "$WORK/render-retirement-promtail.yaml"
+} | python3 "$COMP/tests/check-retirement-render.py"
 
 python3 "$COMP/tests/check-render.py" \
   "$WORK/render-node.yaml" "$WORK/render-events.yaml" "$ALLOY_BINARY" "$WORK"

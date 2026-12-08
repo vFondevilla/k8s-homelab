@@ -9,7 +9,7 @@ labels:
     includeSelectors: true
 
 resources:
-  - namespace.yaml
+  - namespace
   - serviceaccount.yaml
   - rbac.yaml
   - configmap.yaml

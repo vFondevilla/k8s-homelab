@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# VFO-69 stage C: the Namespace-only composition kept separately so the
+# retirement overlay owns exactly the shared `alloy` Namespace while the
+# legacy 0.12.0 chart resources stay pruned by Argo. The rendered Namespace
+# must stay byte-identical to the deployed one.
+namespace: alloy
+
+resources:
+  - namespace.yaml

@@ -1,29 +1,14 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+
 namespace: alloy
+
+# VFO-69 stage C (retirement): this overlay now owns only the existing
+# shared `alloy` Namespace. The ApplicationSet path, the Argo application
+# and the Namespace are kept at all times; the tracked legacy 0.12.0 chart
+# resources are pruned by Argo only after an exact preview of the live
+# inventory, and never the gateway or events applications. The replacement
+# node-scoped collector ships separately as the staged `alloy-logs` and the
+# promoted `alloy-logs-canary` releases.
 resources:
-  - ../../base
-patches:
-  - target:
-      kind: ConfigMap
-      name: alloy
-    patch: |-
-      - op: add
-        path: /metadata/namespace
-        value: alloy
-  - target:
-      kind: Service
-      name: alloy
-    patch: |-
-      - op: add
-        path: /metadata/namespace
-        value: alloy
-  - target:
-      group: apps
-      version: v1
-      kind: DaemonSet
-      name: alloy
-    patch: |-
-      - op: add
-        path: /metadata/namespace
-        value: alloy
+  - ../../base/namespace
