@@ -222,13 +222,14 @@ procs = []
 atexit.register(lambda: [p.stop() for p in reversed(procs)])
 
 
-def gateway_config(tempo_grpc, loki_http, prom_http, intake_grpc, intake_http, tenant_http, linux_http, codex_http=0):
+def gateway_config(tempo_grpc, loki_http, prom_http, intake_grpc, intake_http, tenant_http, linux_http, codex_http=0, hermes_http=0):
     cfg = CONFIG
     # Fixture-only: loopback intake ports so multiple instances can coexist.
     cfg = cfg.replace('"0.0.0.0:4317"', f'"127.0.0.1:{intake_grpc}"')
     cfg = cfg.replace('"0.0.0.0:4318"', f'"127.0.0.1:{intake_http}"')
     cfg = cfg.replace('"0.0.0.0:4328"', f'"127.0.0.1:{tenant_http}"')
     cfg = cfg.replace('"0.0.0.0:4348"', f'"127.0.0.1:{codex_http}"')
+    cfg = cfg.replace('"0.0.0.0:4358"', f'"127.0.0.1:{hermes_http}"')
     cfg = cfg.replace('"0.0.0.0:4338"', f'"127.0.0.1:{linux_http}"')
     cfg = cfg.replace('"tempo.tempo.svc:4317"', f'"127.0.0.1:{tempo_grpc}"')
     cfg = cfg.replace('"http://loki.loki.svc.cluster.local:3100"', f'"{loki_http}"')
@@ -408,7 +409,8 @@ gw_intake_http = free_port()
 gw_tenant_http = free_port()
 gw_linux_http = free_port()
 gw_codex_http = free_port()
-gw_config = gateway_config(tempo_grpc, loki_base, prom_base, gw_intake_grpc, gw_intake_http, gw_tenant_http, gw_linux_http, gw_codex_http)
+gw_hermes_http = free_port()
+gw_config = gateway_config(tempo_grpc, loki_base, prom_base, gw_intake_grpc, gw_intake_http, gw_tenant_http, gw_linux_http, gw_codex_http, gw_hermes_http)
 alloy_proc = start_alloy("alloy-main", gw_config, gw_http)
 gw = f"http://127.0.0.1:{gw_intake_http}"
 procs = [alloy_proc, prom_proc, loki_proc, tempo_proc]
@@ -427,11 +429,17 @@ def check_codex_lan(prom_series):
     conf = (ROOT.parent / "observability-ingress/overlays/codex-agent-lan/nginx.conf").read_text()
     conf = conf.replace("/tmp/", f"{root}/").replace("listen 8080;", f"listen 127.0.0.1:{port};")
     conf = conf.replace("alloy-otlp-gateway.alloy.svc.cluster.local:4348", f"127.0.0.1:{gw_codex_http}")
+    conf = conf.replace("alloy-otlp-gateway.alloy.svc.cluster.local:4358", f"127.0.0.1:{gw_hermes_http}")
     conf = conf.replace("/etc/telemetry/auth/htpasswd", str(root / "htpasswd"))
+    conf = conf.replace("/etc/telemetry/hermes-auth/htpasswd", str(root / "hermes-htpasswd"))
     (root / "nginx.conf").write_text(conf)
     password = secrets.token_urlsafe(24)
     digest = base64.b64encode(hashlib.sha1(password.encode()).digest()).decode()
     (root / "htpasswd").write_text(f"codex-agent:{{SHA}}{digest}\nother:{{SHA}}{digest}\n")
+    # VFO-15: the Hermes traces route uses its own dedicated htpasswd file.
+    hermes_password = secrets.token_urlsafe(24)
+    hermes_digest = base64.b64encode(hashlib.sha1(hermes_password.encode()).digest()).decode()
+    (root / "hermes-htpasswd").write_text(f"hermes:{{SHA}}{hermes_digest}\n")
     proxy = Process("lan-proxy", [os.environ["NGINX_BINARY"], "-p", TMPDIR, "-c", str(root / "nginx.conf"),
                                  "-g", "daemon off;"])
     url = f"http://127.0.0.1:{port}"
@@ -439,22 +447,23 @@ def check_codex_lan(prom_series):
         assert wait_for(lambda: http(url + "/-/healthy")[0] == 200), proxy.tail()
 
         def post(service="t3code-server", age_ns=0, user="codex-agent", peer="10.244.2.198",
-                 path="/v1/metrics", method="POST"):
-            credentials = base64.b64encode(f"{user}:{password}".encode()).decode()
+                 path="/v1/metrics", method="POST", secret=None, payload=None):
+            credentials = base64.b64encode(f"{user}:{secret or password}".encode()).decode()
             headers = {"Content-Type": "application/json", "Content-Encoding": "gzip",
                        "Authorization": "Basic " + credentials, "X-Forwarded-For": peer,
                        "X-Verified-Source": "codex-agent"}
-            attrs = [attr("service.name", service), attr("host.name", "untrusted"),
-                     attr("k8s.cluster.name", "untrusted")]
-            payload = metrics_payload(7, attrs, age_ns=age_ns)
-            metric = payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]
-            metric["name"] = "t3_provider_turns_total"
-            point = metric["sum"]["dataPoints"][0]
-            metric["sum"]["dataPoints"] = [
-                {**point, "attributes": [attr("outcome", outcome), attr("provider", "codex"),
+            if payload is None:
+                attrs = [attr("service.name", service), attr("host.name", "untrusted"),
+                         attr("k8s.cluster.name", "untrusted")]
+                payload = metrics_payload(7, attrs, age_ns=age_ns)
+                metric = payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]
+                metric["name"] = "t3_provider_turns_total"
+                point = metric["sum"]["dataPoints"][0]
+                metric["sum"]["dataPoints"] = [
+                    {**point, "attributes": [attr("outcome", outcome), attr("provider", "codex"),
                                          attr("thread_id", "fixture")]}
-                for outcome in ("success", "failure")
-            ]
+                    for outcome in ("success", "failure")
+                ]
             body = gzip.compress(json.dumps(payload).encode())
             return http(url + path, method, headers, body)[0]
 
@@ -463,8 +472,15 @@ def check_codex_lan(prom_series):
         assert post(peer="") == 403
         assert post(peer="10.244.2.198, 192.0.2.1") == 403
         assert post(method="GET") == 405
-        for path in ("/v1/logs", "/v1/traces", "/api/v1/write", "/v1/metrics?query=unused"):
+        for path in ("/v1/logs", "/api/v1/write", "/v1/metrics?query=unused"):
             assert post(path=path) == 404, path
+        # VFO-15: the two LAN routes are credential-exclusive. The codex
+        # user is absent from the Hermes htpasswd and vice versa; a failed
+        # password answers 401 on the front listener and never consumes the
+        # source rate quota.
+        assert post(user="codex-agent", path="/v1/traces") == 401
+        assert post(user="hermes", secret=hermes_password, path="/v1/metrics") == 401
+        assert post(path="/v1/traces", secret="wrong-hermes-value") == 401
         assert post(service="expired-codex", age_ns=360 * 10**9) == 200
         assert post() == 200
         query = 't3_provider_turns_total{service_name="t3code-server",host_name="codex-agent",provider="codex"}'
@@ -477,6 +493,24 @@ def check_codex_lan(prom_series):
         assert not prom_series('count_over_time(t3_provider_turns_total{service_name="expired-codex"}[15m])')
         assert 429 in [post() for _ in range(8)]
         log("LAN write: auth, private peer, exact route, rate, age and Prometheus host identity verified")
+
+        # VFO-15 Hermes traces route: dedicated credential, exact path,
+        # dedicated 4358 receiver. The gateway forces the inventoried
+        # identity and strips cluster spoofing; the traces-only receiver
+        # cannot duplicate the metrics route.
+        hermes_trace_id = "dd153344556677889900aabbccddeeff"
+        hermes_attrs = [attr("service.name", "spoofed-hermes"), attr("host.name", "spoofed-host"),
+                        attr("k8s.cluster.name", "spoofed")]
+        status, body = post(user="hermes", secret=hermes_password, path="/v1/traces",
+                            payload=traces_payload(hermes_attrs, hermes_trace_id))
+        assert status in (200, 203), (status, body[:300])
+        assert wait_for(lambda: http(f"{tempo_base}/api/traces/{hermes_trace_id}")[0] == 200, 30), \
+            "hermes trace not retrievable"
+        hermes_trace = http(f"{tempo_base}/api/traces/{hermes_trace_id}")[1].decode(errors="replace")
+        assert "hermes-agent" in hermes_trace, hermes_trace[:500]
+        assert "spoofed" not in hermes_trace, hermes_trace[:500]
+        assert not prom_series('fixture_requests_total{service_name="spoofed-hermes"}')
+        log("LAN traces: Hermes credential exclusivity, 4358 receiver and forced identity verified")
     finally:
         proxy.stop()
 

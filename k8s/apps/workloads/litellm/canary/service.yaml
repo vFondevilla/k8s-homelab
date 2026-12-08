@@ -1,0 +1,21 @@
+# ClusterIP-only canary API. No Ingress routes to it; acceptance uses an
+# authenticated temporary port-forward. The selector is disjoint from the
+# production litellm Service, and no ServiceMonitor selects this Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm-trace-canary
+  namespace: litellm
+  labels:
+    app.kubernetes.io/name: litellm-trace-canary
+    app.kubernetes.io/component: gateway-canary
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: litellm-trace-canary
+    app.kubernetes.io/component: gateway-canary
+  ports:
+    - name: http
+      port: 4000
+      targetPort: http
+      protocol: TCP

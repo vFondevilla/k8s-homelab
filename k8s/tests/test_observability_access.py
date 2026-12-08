@@ -131,7 +131,7 @@ class RenderableLayout(unittest.TestCase):
         self.assertNotIn("observability-ingress/overlays/management", appset)
         self.assertTrue((COMPONENT / "staged/backend-networkpolicies/kustomization.yaml").is_file())
 
-    def test_codex_agent_lan_metrics_route(self):
+    def test_codex_agent_lan_metrics_and_hermes_traces_routes(self):
         lan = COMPONENT / "overlays/codex-agent-lan"
         appset = (ROOT / "k8s/argocd/applicationsets/management/apps-control-plane.yaml").read_text()
         self.assertIn("observability-ingress/overlays/codex-agent-lan", appset)
@@ -140,17 +140,48 @@ class RenderableLayout(unittest.TestCase):
         self.assertEqual(ingress["ingressClassName"], "cilium")
         rule, = ingress["rules"]
         self.assertEqual(ingress["tls"][0]["hosts"], [rule["host"]])
-        route, = rule["http"]["paths"]
-        self.assertEqual((route["pathType"], route["path"]), ("Exact", "/v1/metrics"))
-        self.assertEqual(route["backend"]["service"], {"name": "telemetry-proxy", "port": {"name": "http"}})
+        # VFO-15: the codex-agent metrics route and the Hermes traces route
+        # are both exact paths on the same host, routed to the proxy. No
+        # prefix route and no other path may appear here.
+        routes = rule["http"]["paths"]
+        self.assertEqual({(route["pathType"], route["path"]) for route in routes},
+                         {("Exact", "/v1/metrics"), ("Exact", "/v1/traces")})
+        for route in routes:
+            self.assertEqual(route["backend"]["service"],
+                             {"name": "telemetry-proxy", "port": {"name": "http"}})
         policy = resource(docs, "CiliumNetworkPolicy", "telemetry-proxy-lan")["spec"]
         self.assertEqual(policy["ingress"], [{"fromEntities": ["ingress"], "toPorts": [
             {"ports": [{"port": "8080", "protocol": "TCP"}]}]}])
+        # 4348 stays the codex-agent metrics receiver; 4358 is the dedicated
+        # Hermes traces receiver. No other gateway port is reachable.
         self.assertEqual({port["port"] for rule in policy["egress"] for group in rule["toPorts"]
-                          for port in group["ports"]}, {"53", "4348"})
-        item, = resource(docs, "ExternalSecret", "telemetry-proxy-auth")["spec"]["data"]
-        self.assertEqual((item["secretKey"], item["remoteRef"]["key"], item["remoteRef"]["property"]),
+                          for port in group["ports"]}, {"53", "4348", "4358"})
+        codex_item, = resource(docs, "ExternalSecret", "telemetry-proxy-auth")["spec"]["data"]
+        self.assertEqual((codex_item["secretKey"], codex_item["remoteRef"]["key"],
+                          codex_item["remoteRef"]["property"]),
                          ("htpasswd", "Codex Agent OTLP Metrics", "htpasswd"))
+        # VFO-15: the Hermes writer uses its own Lab item and its own target
+        # Secret; only the bcrypt hash file is read, never a plaintext field.
+        hermes = resource(docs, "ExternalSecret", "hermes-otlp-writer-auth")
+        self.assertEqual(hermes["spec"]["target"]["name"], "hermes-otlp-writer-auth")
+        self.assertEqual(hermes["spec"]["target"]["creationPolicy"], "Owner")
+        hermes_item, = hermes["spec"]["data"]
+        self.assertEqual((hermes_item["secretKey"], hermes_item["remoteRef"]["key"],
+                          hermes_item["remoteRef"]["property"]),
+                         ("htpasswd", "hermes-otlp-writer", "htpasswd"))
+        self.assertNotIn("password", hermes_item["remoteRef"]["property"])
+        # The proxy mounts both auth files and reloads on either Secret.
+        patch = resource(docs, "Deployment", "telemetry-proxy")
+        self.assertEqual(
+            patch["metadata"]["annotations"]["secret.reloader.stakater.com/reload"],
+            "telemetry-proxy-auth,hermes-otlp-writer-auth")
+        container = patch["spec"]["template"]["spec"]["containers"][0]
+        mount = next(m for m in container["volumeMounts"] if m["name"] == "hermes-auth")
+        self.assertEqual(mount["mountPath"], "/etc/telemetry/hermes-auth")
+        self.assertTrue(mount["readOnly"])
+        volume = next(v for v in patch["spec"]["template"]["spec"]["volumes"]
+                      if v["name"] == "hermes-auth")
+        self.assertEqual(volume["secret"]["secretName"], "hermes-otlp-writer-auth")
 
     def test_all_component_and_staged_yaml_parses(self):
         files = list(COMPONENT.rglob("*.yaml")) + list((PROM / "staged").rglob("*.yaml"))

@@ -5,6 +5,8 @@ resources:
   - ingress.yaml
   - external-secret.yaml
   - network-policy.yaml
+patches:
+  - path: deployment-patch.yaml
 configMapGenerator:
   - name: telemetry-proxy-config
     namespace: observability-ingress

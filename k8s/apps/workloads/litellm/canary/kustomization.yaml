@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: litellm
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: litellm
+resources:
+  - deployment.yaml
+  - service.yaml
+  - configmap.yaml
+  - external-secret.yaml
+configMapGenerator:
+  - name: litellm-trace-canary-otel-callback
+    files:
+      - litellm_canary_otel.py
+generatorOptions:
+  disableNameSuffixHash: true

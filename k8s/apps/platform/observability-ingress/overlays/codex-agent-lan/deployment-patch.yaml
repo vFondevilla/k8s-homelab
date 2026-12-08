@@ -1,0 +1,25 @@
+# VFO-15: mount the dedicated Hermes htpasswd Secret (key `htpasswd`, file
+# /etc/telemetry/hermes-auth/htpasswd) into the proxy and extend the
+# reloader annotation so rotating either auth Secret restarts the proxy.
+# Strategic merge by container/volume name; the codex-agent metrics route,
+# its auth mount and its Alloy 4348 upstream are unchanged.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: telemetry-proxy
+  namespace: observability-ingress
+  annotations:
+    secret.reloader.stakater.com/reload: telemetry-proxy-auth,hermes-otlp-writer-auth
+spec:
+  template:
+    spec:
+      containers:
+        - name: nginx
+          volumeMounts:
+            - name: hermes-auth
+              mountPath: /etc/telemetry/hermes-auth
+              readOnly: true
+      volumes:
+        - name: hermes-auth
+          secret:
+            secretName: hermes-otlp-writer-auth

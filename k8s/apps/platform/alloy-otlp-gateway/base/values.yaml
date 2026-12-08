@@ -23,7 +23,8 @@ alloy:
       // Intake
       // ---------------------------------------------------------------------------
       // Management canary: 4317 (gRPC) or 4318 (HTTP).
-      // LAN proxy: authenticated codex-agent metrics only on 4348.
+      // LAN proxy: authenticated codex-agent metrics only on 4348 and
+      // authenticated hermes-agent traces only on 4358 (VFO-15).
       // Fleet fixture ports are omitted from the management Service and policy.
       otelcol.receiver.otlp "management" {
         grpc {
@@ -55,6 +56,20 @@ alloy:
         }
       }
 
+      // Dedicated LAN write-proxy route for the Hermes agent (VFO-15). Only
+      // the authenticated hermes principal is sent here, and only the traces
+      // pipeline is connected: this receiver can never duplicate the
+      // codex-agent metrics route or add a log owner.
+      otelcol.receiver.otlp "hermes_agent" {
+        http {
+          endpoint = "0.0.0.0:4358"
+          max_request_body_size = "16MiB"
+        }
+        output {
+          traces = [otelcol.processor.transform.identity_hermes_agent.input]
+        }
+      }
+
       otelcol.processor.transform "identity_codex_agent" {
         metric_statements {
           context = "resource"
@@ -76,6 +91,27 @@ alloy:
         }
         output {
           metrics = [otelcol.processor.memory_limiter.main.input]
+        }
+      }
+
+      // Hermes agent identity (VFO-15): the authenticated LAN receiver is the
+      // only source for this identity. Cluster keys are removed (no cluster
+      // spoofing) and host/service names are forced to the inventoried VM
+      // identity before any shared limiter, redaction or batching. The
+      // sender still owns the five-minute freshness bound from
+      // TELEMETRY_CONTRACT.md; traces carry no datapoint age filter here.
+      otelcol.processor.transform "identity_hermes_agent" {
+        trace_statements {
+          context = "resource"
+          statements = [
+            "delete_matching_keys(attributes, \"^k8s[.].*\")",
+            "set(attributes[\"host.name\"], \"hermes-agent\")",
+            "set(attributes[\"service.name\"], \"hermes-agent\")",
+            "set(attributes[\"deployment.environment.name\"], \"homelab\")",
+          ]
+        }
+        output {
+          traces = [otelcol.processor.memory_limiter.main.input]
         }
       }
 
@@ -486,6 +522,11 @@ alloy:
     - name: codex-metrics
       port: 4348
       targetPort: 4348
+      protocol: TCP
+      appProtocol: http
+    - name: otlp-hermes
+      port: 4358
+      targetPort: 4358
       protocol: TCP
       appProtocol: http
 

@@ -26,4 +26,8 @@ spec:
             k8s:app.kubernetes.io/name: alloy
             k8s:app.kubernetes.io/instance: alloy-otlp-gateway
       toPorts:
-        - ports: [{port: "4348", protocol: TCP}]
+        # 4348: codex-agent metrics receiver. 4358: Hermes agent traces
+        # receiver (VFO-15). No other gateway port is reachable from here.
+        - ports:
+            - {port: "4348", protocol: TCP}
+            - {port: "4358", protocol: TCP}

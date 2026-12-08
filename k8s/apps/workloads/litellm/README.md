@@ -369,6 +369,161 @@ ExternalSecret is deleted; `deletionPolicy: Retain` only retains it when the
 upstream value disappears and is not key revocation. For a credential-only
 failure, rotate the restricted key instead of opening the endpoint.
 
+## OTel trace canary (VFO-15)
+
+`canary/` stages the isolated, opt-in LiteLLM OTel trace canary. It is
+included by the management overlay and synced with the rest of this
+component, but it runs **zero replicas** until a separate activation commit
+sets `replicas: 1`.
+
+### Isolation from production
+
+- The canary Deployment/Service are `litellm-trace-canary` with pod label
+  `app.kubernetes.io/name=litellm-trace-canary` (the coordinated identity
+  the VFO-73 Garage writer policy also uses). The production Service and
+  ServiceMonitor select `app.kubernetes.io/name=litellm` with
+  `component=gateway`; the two selector sets are disjoint in both
+  directions, and no ServiceMonitor selects the canary Service.
+- There is no Ingress for the canary. Its ClusterIP API is reachable only
+  through an authenticated temporary port-forward used for acceptance.
+- The canary has no database, no `STORE_MODEL_IN_DB` and no salt key: it
+  shares no state with production. Production keeps its spend-log storage
+  (`store_prompts_in_spend_logs`) and native Prometheus policy unchanged;
+  the canary repeats the same native Prometheus settings
+  (`require_auth_for_metrics_endpoint`, `prometheus` callback,
+  `prometheus_system` service callback) but is not scraped, so it adds no
+  metric owner or duplication.
+- The canary master key is isolated: ExternalSecret `litellm-trace-canary-
+  secrets` reads 1Password item `vfo15-litellm-canary`, property `password`,
+  into `LITELLM_MASTER_KEY`. The production `litellm` item and master key
+  are never mounted into the canary, and no key material appears in the
+  config file or Git.
+
+### Mounts and environment
+
+Exact container mounts (all read-only):
+
+| Mount path | Source |
+| --- | --- |
+| `/app/config.yaml` | ConfigMap `litellm-trace-canary-config` (`config.yaml` subPath) |
+| `/app/litellm_canary_otel.py` | generated ConfigMap `litellm-trace-canary-otel-callback` |
+| `/app/llm_payload_capture.py` | ConfigMap `litellm-payload-callback` (VFO-73, owned elsewhere) |
+
+Environment:
+
+- `LITELLM_MASTER_KEY` from Secret `litellm-trace-canary-secrets`.
+- VFO-73 reuse: `envFrom` ConfigMap `litellm-payload-capture-config` plus
+  container env `LLM_PAYLOAD_CAPTURE_ENABLED=true` (the shared env
+  ConfigMap defaults capture off; only this opt-in canary enables it), and
+  `LLM_PAYLOAD_S3_ACCESS_KEY_ID`/`LLM_PAYLOAD_S3_SECRET_ACCESS_KEY` from
+  Secret `garage-key-payloads` (the namespaced VFO-73 writer ESO output,
+  owned elsewhere and not implemented here).
+- Trace path (trace-only, no credential on the path):
+  `OTEL_SERVICE_NAME=litellm-trace-canary`, `OTEL_ENVIRONMENT_NAME=homelab`,
+  `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`,
+  `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy-otlp-gateway.alloy.svc:4318`,
+  `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false`,
+  `LITELLM_OTEL_INTEGRATION_ENABLE_METRICS=false`,
+  `LITELLM_OTEL_INTEGRATION_ENABLE_EVENTS=false`.
+
+The canary config registers `prometheus`,
+`litellm_canary_otel.proxy_handler_instance` and
+`llm_payload_capture.proxy_handler_instance` (dotted paths resolved against
+`/app`, the config directory). The OTel callback subclasses the native
+legacy LiteLLM 1.96.2 OpenTelemetry logger (the image's
+`proxy-runtime` pins: opentelemetry SDK/exporter 1.28.0, semantic
+conventions 0.49b0) and pins the VFO-15 contract:
+
+- the traced parent follows the real incoming `traceparent` **and**
+  `tracestate` (the native path extracts `traceparent` only; both native
+  extraction points are overridden);
+- no body, event or exception leakage: `NO_CONTENT` capture is pinned, OTel
+  log events and OTel metrics are off, exception events, exception
+  messages, stack traces, service error strings and content-shaped
+  attributes are dropped, and the native per-request dynamic
+  destination/credential override hooks stay inert (unimplemented);
+- console/gRPC/missing-endpoint export configurations are rejected at
+  construction, and an unavailable gateway or payload store degrades
+  telemetry only — inference keeps serving (bounded batch queue, finite
+  retries, then observable drops);
+- status-only logging at normal level; raw request/response data is never
+  logged or debug-logged, including on failure paths. Never set
+  `DEBUG_OTEL` or LiteLLM debug logging on this workload.
+
+### Trace destination and network policy
+
+Traces go only over in-cluster OTLP/HTTP to the management gateway
+receiver (`alloy-otlp-gateway.alloy.svc:4318`, exported at `/v1/traces`).
+The staged gateway NetworkPolicy admits only namespace `litellm` pods with
+label `app.kubernetes.io/name=litellm-trace-canary` on port 4318 — exact
+namespace plus label, no wildcard. The gateway stamps
+`k8s.cluster.name=management` on this route.
+
+### Prerequisites and activation
+
+1. 1Password item `vfo15-litellm-canary` with the isolated canary master
+   key in property `password` (long random value beginning with `sk-`).
+2. The VFO-73 assets referenced above (ConfigMaps `litellm-payload-callback`
+   and `litellm-payload-capture-config`, Secret `garage-key-payloads`) must
+   exist; the hard references keep activation fail-fast if they disappear.
+3. The gateway and canary NetworkPolicies applied (staged with the gateway
+   component; the management overlay patches them by index, so keep new
+   rules appended).
+4. A separate GitOps commit sets `canary/deployment.yaml` to `replicas: 1`.
+
+The VFO-73 payload adapter and the namespaced writer ESO are owned by the
+payload component and are deliberately not implemented here; the canary
+only mounts and reuses them.
+
+### Acceptance
+
+With the canary running, forward its API temporarily and authenticated:
+
+```sh
+kubectl -n litellm port-forward --address 127.0.0.1 service/litellm-trace-canary 4000:4000
+```
+
+Use the canary master key from a hidden prompt only. Exercise the normal
+path (a local model completion), an error path (an invalid model or a
+provider failure) and a negative content path (a prompt containing a fake
+secret marker), each once with an inbound `traceparent`/`tracestate` and
+once without. In Tempo, confirm: the traced parent continues the inbound
+context when headers were sent; spans carry
+`service.name=litellm-trace-canary` and no prompt/response content,
+exception events or error messages; the negative-path marker appears
+nowhere. Exporter 2xx is not delivery proof; watch the gateway/Tempo
+discard diagnostics as per the telemetry contract.
+
+### Rollback
+
+Set `canary/deployment.yaml` back to `replicas: 0` (or remove `../../canary`
+from the management overlay) and sync. Production is unaffected at every
+step: no production selector, config, Secret, ServiceMonitor or policy was
+changed by this component. Then revoke the canary master key in its own
+LiteLLM instance context (the canary database has none — the key lives only
+in the canary process memory and the 1Password item) and remove the
+`vfo15-litellm-canary` item after the canary is gone. `creationPolicy:
+Owner` garbage-collects the generated Secret when the ExternalSecret is
+deleted; `deletionPolicy: Retain` only retains it when the upstream value
+disappears and is not key revocation. Removing the gateway NetworkPolicy
+rules is a separate, reviewed change.
+
+### Supported fields and unknown inference internals
+
+The canary exposes the standard LiteLLM proxy surfaces on port 4000
+(chat/completions with the two configured local routes, health endpoints,
+authenticated `/metrics`). It does not enable databases, teams, virtual
+keys, guardrails, caching, queues, MCP or passthrough endpoints; those
+surfaces are untested here and their tracing behavior is unknown. The
+callback pins the documented native logging-callback contract of
+LiteLLM 1.96.2 (standard logging payload, service hooks, proxy request
+span); any future LiteLLM upgrade must re-verify the override anchors —
+the module fails fast at import if the native base moves them. Client
+supplied operational metadata (`metadata.requester_metadata`,
+`metadata.spend_logs_metadata`) remains a trusted-client surface; do not
+put secrets or payloads in request metadata. The gateway redaction pipeline
+remains the second privacy boundary.
+
 ## Render
 
 Operate this command from the repository root:
@@ -379,4 +534,21 @@ kustomize build k8s/apps/workloads/litellm/overlays/management
 
 The management overlay is already included explicitly in the control-plane
 ApplicationSet. Review the rendered resources before the normal LiteLLM
-Application sync; this metrics change needs no ApplicationSet discovery edit.
+Application sync; this metrics change needs no ApplicationSet discovery
+edit. The rendered output includes the zero-replica canary
+(`litellm-trace-canary`); a successful local render implies no live change.
+
+Focused contract tests (no cluster needed):
+
+```sh
+python3 -m unittest discover -s k8s/apps/workloads/litellm/tests -v
+```
+
+The manifest suite proves production/canary selector disjointness, the
+missing canary Ingress, ServiceMonitor exclusion, the ESO shape, the exact
+mounts/environment and the gateway policy label coordination; with
+`KUSTOMIZE` (and `HELM` for the gateway chart) set it re-proves the same
+exclusivity on the rendered overlays. The callback suite requires the
+pinned runtime documented in its module docstring and exercises the
+traceparent/tracestate parent contract and the normal, error and negative
+content paths against loopback fixtures only.
