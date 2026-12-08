@@ -14,11 +14,10 @@ and sent them to Loki. It is retired by the VFO-69 staged plan; see
   positions where they exist, were untouched.
 - **Stage D**: the explicit `k8s/apps/platform/promtail/overlays/management`
   directory entry was removed from the management ApplicationSet. With
-  `applicationsSync: create-update` the ApplicationSet deletes the generated
-  Application; `preserveResourcesOnDeletion: true` guarantees the delete
-  never cascades, so the Namespace checkpoint survives as an unmanaged
-  object. No blanket cascade and no namespace deletion is part of the
-  cleanup.
+  `applicationsSync: create-update` the generated Application remains.
+  After verifying the live generator, Namespace-only inventory, and absence
+  of finalizers, delete the named Application with orphan propagation.
+  Confirm the Namespace retains its UID.
 
 The container-log owner is the Alloy node collector
 (`../alloy-node-logs/`, promoted `alloy-logs-canary`; see
