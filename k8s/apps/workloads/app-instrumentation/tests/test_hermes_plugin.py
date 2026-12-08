@@ -9,6 +9,7 @@ import logging
 import os
 import pathlib
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -130,6 +131,11 @@ def register(ctx):
         self.assertEqual(len(self.hub.turns),0); self.assertEqual(len(self.hub.llm_spans),0)
         self.assertTrue(self.captured.wait(3))
         payload_id, payload = self.captures[0]
+        self.assertEqual(payload['source'], {
+            'service.name': 'hermes-agent', 'service.version': '17c691f',
+            'deployment.environment.name': 'homelab', 'service.namespace': 'hermes-agent',
+            'host.name': socket.gethostname(),
+        })
         self.assertEqual(payload['request']['arguments']['api_key'],'[REDACTED]')
         # Hermes returns its tool result as JSON text; shared redaction handles it.
         self.assertNotIn('payload-fixture', json.dumps(payload))
