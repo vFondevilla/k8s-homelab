@@ -102,8 +102,8 @@ class CanaryManifestContract(unittest.TestCase):
         ingresses = [d for d in self.base_docs if d["kind"] == "Ingress"]
         self.assertEqual([d["metadata"]["name"] for d in ingresses], ["litellm"])
 
-    def test_canary_is_staged_at_zero_replicas_on_the_pinned_image(self):
-        self.assertEqual(self.canary_deploy["spec"]["replicas"], 0)
+    def test_canary_runs_one_replica_on_the_pinned_image(self):
+        self.assertEqual(self.canary_deploy["spec"]["replicas"], 1)
         canary_image = self.canary_deploy["spec"]["template"]["spec"]["containers"][0]["image"]
         prod_image = self.prod_deploy["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertEqual(canary_image, prod_image)
@@ -205,7 +205,7 @@ class CanaryManifestContract(unittest.TestCase):
     def test_canary_trace_environment_is_trace_only_http_to_the_gateway(self):
         container = self.canary_deploy["spec"]["template"]["spec"]["containers"][0]
         env = {e["name"]: e.get("value") for e in container["env"]}
-        self.assertEqual(env["OTEL_SERVICE_NAME"], CANARY_LABEL_VALUE)
+        self.assertEqual(env["OTEL_SERVICE_NAME"], "litellm")
         self.assertEqual(env["OTEL_ENVIRONMENT_NAME"], "homelab")
         self.assertEqual(env["OTEL_EXPORTER_OTLP_PROTOCOL"], "http/protobuf")
         self.assertEqual(env["OTEL_EXPORTER_OTLP_ENDPOINT"],
@@ -320,7 +320,7 @@ class RenderedExclusivity(unittest.TestCase):
         canary_labels = canary_deploy["spec"]["template"]["metadata"]["labels"]
         self.assertFalse(all(canary_labels.get(k) == v
                              for k, v in prod_svc["spec"]["selector"].items()))
-        self.assertEqual(canary_deploy["spec"]["replicas"], 0)
+        self.assertEqual(canary_deploy["spec"]["replicas"], 1)
         self.assertEqual(canary_deploy["spec"]["selector"]["matchLabels"],
                          canary_svc["spec"]["selector"])
         monitor = resource(docs, "ServiceMonitor", "litellm")

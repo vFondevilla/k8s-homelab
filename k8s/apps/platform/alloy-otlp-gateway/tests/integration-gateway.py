@@ -501,9 +501,9 @@ def check_codex_lan(prom_series):
         hermes_trace_id = "dd153344556677889900aabbccddeeff"
         hermes_attrs = [attr("service.name", "spoofed-hermes"), attr("host.name", "spoofed-host"),
                         attr("k8s.cluster.name", "spoofed")]
-        status, body = post(user="hermes", secret=hermes_password, path="/v1/traces",
+        status = post(user="hermes", secret=hermes_password, path="/v1/traces",
                             payload=traces_payload(hermes_attrs, hermes_trace_id))
-        assert status in (200, 203), (status, body[:300])
+        assert status == 200, status
         assert wait_for(lambda: http(f"{tempo_base}/api/traces/{hermes_trace_id}")[0] == 200, 30), \
             "hermes trace not retrievable"
         hermes_trace = http(f"{tempo_base}/api/traces/{hermes_trace_id}")[1].decode(errors="replace")

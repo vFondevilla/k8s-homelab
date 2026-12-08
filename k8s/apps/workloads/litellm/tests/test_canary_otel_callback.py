@@ -341,6 +341,20 @@ class CanaryOtelCallbackContract(unittest.TestCase):
         self.assertNotIn(prompt_marker.encode(), wire)
         self.assertNotIn(b"answer", wire)
 
+    def test_exporter_strips_arbitrary_span_names_attributes_and_status_text(self):
+        from opentelemetry.trace import Status, StatusCode
+
+        marker = "unexpected-" + secrets.token_hex(8)
+        with self.callback.tracer.start_as_current_span(marker) as span:
+            span.set_attribute("metadata.requester_metadata", marker)
+            span.set_attribute("hidden_params", marker)
+            span.add_event(marker, {"tool.arguments": marker})
+            span.set_status(Status(StatusCode.ERROR, marker))
+        self._flush()
+        wire = b"".join(self._bodies())
+        self.assertIn(b"litellm.operation", wire)
+        self.assertNotIn(marker.encode(), wire)
+
     def test_error_path_exports_bounded_error_identity_only(self):
         from opentelemetry.trace import StatusCode
         with self.assertRaises(Exception):

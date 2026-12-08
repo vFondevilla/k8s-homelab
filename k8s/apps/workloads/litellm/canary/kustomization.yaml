@@ -7,11 +7,13 @@ labels:
 resources:
   - deployment.yaml
   - service.yaml
+  - networkpolicy.yaml
   - configmap.yaml
   - external-secret.yaml
 configMapGenerator:
   - name: litellm-trace-canary-otel-callback
     files:
       - litellm_canary_otel.py
+      - canary_log_filter.py
 generatorOptions:
   disableNameSuffixHash: true

@@ -111,6 +111,69 @@ def _lookup_header(headers, name: str):
     return None
 
 
+# Take a new SDK snapshot at the exporter boundary. Native code sometimes
+# sets attributes directly, bypassing CustomLogger.safe_set_attribute.
+class CanarySpanExporter:
+    def __init__(self, delegate):
+        self.delegate = delegate
+
+    @staticmethod
+    def snapshot(span):
+        from opentelemetry.sdk.trace import ReadableSpan
+        from opentelemetry.trace import Status
+
+        attributes = {}
+        for key, value in (span.attributes or {}).items():
+            if key == "llm.payload.ref" and re.fullmatch(r"[a-f0-9]{32}", str(value)):
+                attributes[key] = value
+            elif key == "llm.payload.status" and value in ("pending", "available", "failed"):
+                attributes[key] = value
+            elif key in ("gen_ai.request.model", "gen_ai.response.model") and value in (
+                "halogen-qwen3.8-flash-next", "qwen4-35b-a3b-fp8",
+                "openai/halogen-qwen3.8-flash-next", "openai/qwen4-35b-a3b-fp8",
+                "local/Qwen3.8-Flash-Next", "local/Qwen4-35B-A3B-FP8",
+            ):
+                attributes[key] = value
+            elif key in ("gen_ai.system", "gen_ai.provider.name", "error.llm_provider") and value == "openai":
+                attributes[key] = value
+            elif key in ("gen_ai.operation.name", "llm.request.type") and value in ("chat", "completion", "acompletion"):
+                attributes[key] = value
+            elif key == "error.type" and re.fullmatch(r"[A-Za-z]{1,60}(Error|Exception)", str(value)):
+                attributes[key] = value
+            elif key in ("http.response.status_code", "error.code") and re.fullmatch(r"[1-5][0-9]{2}", str(value)):
+                attributes[key] = int(value)
+            elif isinstance(value, (int, float)) and key in (
+                "llm.is_streaming", "llm.usage.total_tokens", "gen_ai.usage.prompt_tokens",
+                "gen_ai.usage.completion_tokens", "gen_ai.usage.total_tokens",
+                "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
+                "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_creation.input_tokens",
+                "gen_ai.request.max_tokens", "gen_ai.request.temperature", "gen_ai.request.top_p",
+            ):
+                attributes[key] = value
+        names = ("litellm_request", "Received Proxy Server Request", "llm.payload.capture", "raw_gen_ai_request")
+        return ReadableSpan(
+            name=span.name if span.name in names else "litellm.operation",
+            context=span.context, parent=span.parent, resource=span.resource,
+            kind=span.kind, start_time=span.start_time, end_time=span.end_time,
+            status=Status(span.status.status_code), attributes=attributes,
+            instrumentation_scope=span.instrumentation_scope,
+        )
+
+    def export(self, spans):
+        import time
+        from opentelemetry.sdk.trace.export import SpanExportResult
+
+        oldest = time.time_ns() - 300 * 10**9
+        fresh = [self.snapshot(span) for span in spans if span.end_time and span.end_time >= oldest]
+        return self.delegate.export(fresh) if fresh else SpanExportResult.SUCCESS
+
+    def shutdown(self):
+        return self.delegate.shutdown()
+
+    def force_flush(self, timeout_millis=30000):
+        return self.delegate.force_flush(timeout_millis)
+
+
 class CanaryOpenTelemetry(OpenTelemetry):
     """Native legacy OTel logger pinned to the VFO-15 canary contract."""
 
@@ -126,21 +189,20 @@ class CanaryOpenTelemetry(OpenTelemetry):
         config.enable_events = False
         config.enable_metrics = False
         config.ignore_context_propagation = False
-        super().__init__(config=config, **kwargs)
-
-        exporter = self.config.exporter
+        exporter = config.exporter
         if not hasattr(exporter, "export"):
             # Reject console export (not private), gRPC (contract is HTTP)
             # and a missing endpoint (the SDK would silently default to
             # localhost). An injected exporter instance is a test hook.
-            if exporter not in _ACCEPTED_EXPORTERS or not self.config.endpoint:
+            if exporter not in _ACCEPTED_EXPORTERS or not config.endpoint:
                 raise RuntimeError(
                     "the canary requires OTEL_EXPORTER_OTLP_PROTOCOL="
                     "http/protobuf with an explicit OTEL_EXPORTER_OTLP_ENDPOINT"
                 )
-            if not str(self.config.endpoint).startswith(("http://", "https://")):
+            if not str(config.endpoint).startswith(("http://", "https://")):
                 raise RuntimeError("the canary OTLP endpoint must be an http(s) URL")
 
+        super().__init__(config=config, **kwargs)
         _LOGGER.info(
             "event=canary_otel_init status=active exporter=%s endpoint=%s "
             "capture=NO_CONTENT events=disabled otel_metrics=disabled "
@@ -148,6 +210,12 @@ class CanaryOpenTelemetry(OpenTelemetry):
             exporter if isinstance(exporter, str) else type(exporter).__name__,
             self.config.endpoint,
         )
+
+    def _get_span_processor(self, dynamic_headers=None, config_override=None):
+        processor = super()._get_span_processor()
+        # The pinned 1.28 SDK exposes the delegate on both batch and simple processors.
+        processor.span_exporter = CanarySpanExporter(processor.span_exporter)
+        return processor
 
     def get_traceparent_from_header(self, headers):
         """Parent context for the proxy SERVER span.

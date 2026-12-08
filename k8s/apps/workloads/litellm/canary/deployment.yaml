@@ -17,11 +17,7 @@
 #   receiver, content-free and fail-open (a missing gateway or payload
 #   store degrades telemetry, never inference).
 #
-# Staged at replicas=0. Activation is a separate GitOps commit that sets
-# replicas=1, and requires: the 1Password item vfo15-litellm-canary
-# (property password), the VFO-73 assets mounted here (ConfigMaps
-# litellm-payload-callback and litellm-payload-capture-config, Secret
-# garage-key-payloads), and the gateway/canary NetworkPolicies applied.
+# A single isolated replica consumes the pre-provisioned writer credentials.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,7 +29,7 @@ metadata:
     app.kubernetes.io/name: litellm-trace-canary
     app.kubernetes.io/component: gateway-canary
 spec:
-  replicas: 0
+  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: litellm-trace-canary
@@ -55,7 +51,10 @@ spec:
         - name: litellm
           image: ghcr.io/berriai/litellm-non_root:v1.96.2
           imagePullPolicy: IfNotPresent
+          command: [/usr/bin/bash, -c]
           args:
+            - 'exec litellm "$@" > >(exec python -u /app/canary_log_filter.py) 2>&1'
+            - litellm
             - --config
             - /app/config.yaml
             - --port
@@ -91,7 +90,13 @@ spec:
             # gateway receiver. No credential belongs on this path; the
             # gateway NetworkPolicy admits only these pods.
             - name: OTEL_SERVICE_NAME
-              value: litellm-trace-canary
+              value: litellm
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.version=1.96.2,k8s.namespace.name=litellm
+            - name: USE_OTEL_LITELLM_REQUEST_SPAN
+              value: "true"
+            - name: LITELLM_LOCAL_MODEL_COST_MAP
+              value: "true"
             - name: OTEL_ENVIRONMENT_NAME
               value: homelab
             - name: OTEL_EXPORTER_OTLP_PROTOCOL
@@ -140,6 +145,10 @@ spec:
             timeoutSeconds: 5
             failureThreshold: 3
           volumeMounts:
+            - name: otel-callback
+              mountPath: /app/canary_log_filter.py
+              subPath: canary_log_filter.py
+              readOnly: true
             - name: config
               mountPath: /app/config.yaml
               subPath: config.yaml
