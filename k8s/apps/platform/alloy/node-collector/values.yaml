@@ -64,10 +64,36 @@ alloy:
           action        = "keep"
         }
 
-        // CRI file path: /var/log/pods/<namespace>_<pod>_<uid>/<container>/*.log
-        // The glob covers container restarts (0.log, 1.log, ...).
+        // Control-plane static (mirror) pods: kubelet generates the pod UID
+        // it uses for the CRI log directory and publishes that same value in
+        // the kubernetes.io/config.hash and kubernetes.io/config.mirror
+        // annotations. Resolve the directory UID from those annotations first
+        // so a mirror object whose API UID does not match the kubelet-local
+        // UID still resolves to its real directory (cp2 runs three mirror
+        // pods). Only lowercase hexadecimal values are accepted (kubelet
+        // generates MD5-hex UIDs); a legacy JSON mirror blob or any other
+        // value is rejected and falls back to the plain API UID. Non-static
+        // pods carry neither annotation and always keep the API-UID path.
         rule {
-          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_name", "__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+          source_labels = ["__meta_kubernetes_pod_uid"]
+          target_label  = "__tmp_pod_dir_uid"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_annotation_kubernetes_io_config_hash"]
+          regex         = "^([0-9a-f]+)$"
+          target_label  = "__tmp_pod_dir_uid"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_annotation_kubernetes_io_config_mirror"]
+          regex         = "^([0-9a-f]+)$"
+          target_label  = "__tmp_pod_dir_uid"
+        }
+
+        // CRI file path: /var/log/pods/<namespace>_<pod>_<uid>/<container>/*.log
+        // The glob covers container restarts (0.log, 1.log, ...). The UID
+        // component is the kubelet-local directory UID resolved above.
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_name", "__tmp_pod_dir_uid", "__meta_kubernetes_pod_container_name"]
           separator     = "/"
           regex         = "([^/]+)/([^/]+)/([^/]+)/([^/]+)"
           target_label  = "__path__"
@@ -220,6 +246,29 @@ alloy:
         stage.replace {
           expression = "(sk-[A-Za-z0-9_-]+)"
           replace    = "[REDACTED]"
+        }
+
+        // Trace/span correlation for JSON log lines. Canonical top-level
+        // trace_id/span_id values are copied into Loki structured metadata:
+        // attached per stream, queryable with line filters, and never index
+        // (stream) labels, so stream cardinality is unchanged. The original
+        // line body is preserved untouched. stage.json never drops: non-JSON
+        // lines and malformed JSON pass through as-is, and JSON without the
+        // canonical keys gains no metadata. OTLP traces and spans remain the
+        // alloy-otlp-gateway path (VFO-68); this only correlates stdout JSON
+        // that already carries the IDs.
+        stage.json {
+          expressions = {
+            trace_id = "trace_id",
+            span_id  = "span_id",
+          }
+        }
+
+        stage.structured_metadata {
+          values = {
+            trace_id = "trace_id",
+            span_id  = "span_id",
+          }
         }
 
         // The per-file path label is high cardinality (restart counters) and

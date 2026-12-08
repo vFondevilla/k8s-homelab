@@ -3,6 +3,15 @@ kind: DaemonSet
 metadata:
   name: alloy-logs
 spec:
+  # Promotion rollout shape: one node at a time with no overlap. maxSurge 0
+  # never starts a second collector on a node whose previous pod still holds
+  # the positions directory; maxUnavailable 1 gives each node (including the
+  # full node09 replacement) a clean stop-then-start.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     spec:
       affinity:
@@ -12,12 +21,19 @@ spec:
               - matchExpressions:
                   - key: kubernetes.io/hostname
                     operator: In
-                    values: [worker01, node09]
+                    # Explicit promotion allowlist. node08 is unreachable and
+                    # deliberately absent until its separate recovery gate.
+                    # Cordons do not exclude a node: the DaemonSet controller
+                    # tolerates the unschedulable taint, and the chart's
+                    # tolerate-everything tolerations are preserved.
+                    values: [worker01, node09, node07, cp2]
       containers:
         - name: alloy
           env:
+            # Promotion: every namespace on the allowlisted nodes. The legacy
+            # writers stay active, so this is a bounded dual-write window.
             - name: ALLOY_LOGS_NAMESPACE_KEEP
-              value: ^observability-canary$
+              value: ".*"
             - name: ALLOY_COLLECTOR_ID
               value: alloy-logs-canary
       volumes:
