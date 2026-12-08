@@ -12,6 +12,7 @@ import ipaddress
 import logging
 import math
 import re
+import socket
 import threading
 import time
 from collections import OrderedDict
@@ -149,10 +150,10 @@ class _Hub:
                 span.set_attribute("lab.telemetry.completion", reason)
             span.end()
 
-    def _event(self, event, span):
+    def _event(self, event, span, payload_ref=None):
         from opentelemetry.trace import use_span
         with use_span(span, record_exception=False, set_status_on_exception=False):
-            self.logger.info("", extra={"telemetry_event": event})
+            self.logger.info("", extra={"telemetry_event": event, "payload_ref": payload_ref})
 
     def _turn(self, key):
         with self.lock:
@@ -273,9 +274,9 @@ class _Hub:
                     span.set_status(Status(StatusCode.ERROR))
                     span.set_attribute("error.type", _token(error_type, "tool_error"))
                 self._observe("tool", outcome, duration, span)
-                self._event("tool_completed", span)
-                self._tool_payload(name, args, result, _token(error_type, "tool_error") if failed else None,
-                                   tool_call_id, span)
+                ref = self._tool_payload(name, args, result, _token(error_type, "tool_error") if failed else None,
+                                         tool_call_id, span)
+                self._event("tool_completed", span, ref)
             finally:
                 span.end(end_time=end)
 
@@ -293,7 +294,9 @@ class _Hub:
             "error": {"type": error_type} if error_type else None,
             "status": "failure" if error_type else "success", "_span": span}
         try:
-            self.core.submit_async(payload)
+            status, ref = self.core.submit_async(payload)
+            if status == "queued":
+                return ref
         except BaseException:
             self.failures.inc()
             span.set_attribute("llm.payload.status", "failed")
@@ -369,8 +372,7 @@ def register(ctx):
         if ctx.get_config("payload.enabled", False) is True:
             # Explicit profile snapshot: the adapter's workers need no later
             # access to Hermes scope, settings or process environment.
-            penv = {"LLM_PAYLOAD_CAPTURE_ENABLED": "true", "LLM_PAYLOAD_SERVICE_NAMESPACE": "hermes-agent",
-                    "LLM_PAYLOAD_SERVICE_VERSION": handle.identity["service.version"]}
+            penv = {"LLM_PAYLOAD_CAPTURE_ENABLED": "true"}
             for setting, variable, default in (
                 ("endpoint", "S3_ENDPOINT", ""), ("bucket", "S3_BUCKET", "llm-payloads"),
                 ("region", "S3_REGION", "us-east-1"), ("max_bytes", "MAX_BYTES", 8388608),
@@ -379,7 +381,14 @@ def register(ctx):
             for key in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY"):
                 penv["LLM_PAYLOAD_S3_" + key] = get_secret(ctx.get_config("payload." + key.lower() + "_secret", "LLM_PAYLOAD_S3_" + key), "")
             adapter = _load_module("lab_payload_capture", ctx.get_config("payload_adapter_path", ""), core_only=True)
-            core = adapter._build_core(adapter.CaptureConfig(env=penv))
+            payload_config = adapter.CaptureConfig(env=penv)
+            # The shared adapter defaults to an in-cluster LiteLLM writer.
+            payload_config.service_identity = {
+                **handle.identity,
+                "service.namespace": "hermes-agent",
+                "host.name": socket.gethostname(),
+            }
+            core = adapter._build_core(payload_config)
         hub = _Hub(telemetry, adapter, core)
         # Acquire cleanup before workers and hooks so partial load also tears down.
         ctx.on_unload(hub.shutdown)

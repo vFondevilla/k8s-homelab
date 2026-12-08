@@ -9,6 +9,7 @@ import logging
 import os
 import pathlib
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -130,12 +131,19 @@ def register(ctx):
         self.assertEqual(len(self.hub.turns),0); self.assertEqual(len(self.hub.llm_spans),0)
         self.assertTrue(self.captured.wait(3))
         payload_id, payload = self.captures[0]
+        self.assertEqual(payload['source'], {
+            'service.name': 'hermes-agent', 'service.version': '17c691f',
+            'deployment.environment.name': 'homelab', 'service.namespace': 'hermes-agent',
+            'host.name': socket.gethostname(),
+        })
         self.assertEqual(payload['request']['arguments']['api_key'],'[REDACTED]')
         # Hermes returns its tool result as JSON text; shared redaction handles it.
         self.assertNotIn('payload-fixture', json.dumps(payload))
         self.assertEqual(payload['correlation']['tool_call_ids'],['call-1'])
         self.assertEqual(tool.attributes['llm.payload.ref'],payload_id)
         logs = [json.loads(line) for line in self.logs.getvalue().splitlines()]
+        self.assertEqual([(line["event"], line["span_id"], line["llm.payload.ref"]) for line in logs
+                          if "llm.payload.ref" in line], [("tool_completed", format(tool.context.span_id, "016x"), payload_id)])
         self.assertEqual({x['event'] for x in logs}, {'llm_completed','tool_completed','turn_completed'})
         self.assertEqual({x['trace_id'] for x in logs},{format(turn.context.trace_id,'032x')})
         self.assertNotIn('private',self.logs.getvalue())
