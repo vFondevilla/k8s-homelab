@@ -343,10 +343,12 @@ def main() -> int:
         cri(T0 + timedelta(seconds=7), "password='b' token=c Authorization: Bearer d"),
     ])
 
+    release_pod = target("app-a", "partial-1", "uid-a2", "main", "node-a")
+    release_pod["__meta_kubernetes_pod_label_app_kubernetes_io_instance"] = "web-release"
     targets = [
         target("app-a", "web-1", "uid-a1", "main", "node-a", app="web"),
         target("app-b", "web-2", "uid-b1", "main", "node-b", app="web"),
-        target("app-a", "partial-1", "uid-a2", "main", "node-a"),
+        release_pod,
         target("app-a", "jsonlog-1", "uid-a3", "main", "node-a"),
         target("app-a", "java-1", "uid-a4", "main", "node-a"),
         target("app-a", "secrettest-1", "uid-a5", "main", "node-a"),
@@ -372,6 +374,8 @@ def main() -> int:
           and labels.get("collector") == "alloy-logs",
           f"F1: stable label set {labels}")
     check("filename" not in labels, "F1: filename label dropped")
+    historical = loki.query('{job="loki.source.kubernetes.pods", instance="app-a/web-1:main"}')
+    check(len(historical) == 50, "F1: legacy job and generated instance select all 50 lines")
     ts_ok = all(e[1] == ts_ns(T0 + timedelta(milliseconds=i)) for i, e in enumerate(sorted(entries, key=lambda e: e[1])))
     check(ts_ok, "F1: entry timestamps equal CRI timestamps (not collection time)")
     foreign = loki.query('{cluster="management", node="node-b"}')
@@ -379,6 +383,8 @@ def main() -> int:
 
     print("F2 CRI partial-line reassembly")
     part = loki.wait_for('{cluster="management", pod="partial-1"}', 1)
+    check(len(part) == 1 and part[0][0].get("instance") == "web-release",
+          "F2: release instance takes precedence over the generated instance")
     check(len(part) == 1 and part[0][2] == "partial-Apartial-Bpartial-C",
           f"F2: partial reassembly: {part}")
 

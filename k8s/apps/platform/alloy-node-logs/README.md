@@ -7,6 +7,20 @@ source logs and their CRI timestamps with the canary stream, including after a
 collector restart. Positions stay in the release-specific directory on each
 node.
 
+On 2026-12-08, `worker01` rebooted during a numbered log test. Garage
+reattached its iSCSI volumes on `node09`. The replacement file collector
+delivered all eight pre-reboot lines, including four still outstanding at
+shutdown. Across the rebooting source and a fresh pod, 57 of 57 lines older
+than the 60-second batching allowance matched their kubelet timestamps. The
+canary was Ready on both nodes after recovery.
+
+Before retiring the legacy collectors, query a fresh canary line using
+`{collector="alloy-logs-canary",job="loki.source.kubernetes.pods",instance="<namespace>/<pod>:<container>"}`.
+The reboot test found that the old API collector supplied these labels for
+pods without a release label. For a release-labelled pod, use the release
+name as the instance. Check coverage on the reachable management nodes
+before pruning. `node08` was unreachable during the reboot test.
+
 The host log mount requires an exception to the management cluster's baseline
 Pod Security policy. Argo installs and binds the two validating admission
 policies before enabling that exception in `alloy-node-logs`. The pod policy
