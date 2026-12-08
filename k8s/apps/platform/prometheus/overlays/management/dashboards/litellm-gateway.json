@@ -2966,6 +2966,50 @@
         "w": 24,
         "h": 1
       }
+    },
+    {
+      "id": 63,
+      "type": "timeseries",
+      "title": "Hermes client-observed LLM latency (P95)",
+      "description": "Estimated 95th percentile of LLM call durations recorded since the reporting Hermes processes started. Select an exemplar to open the individual request in Tempo.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (hermes_agent_operation_duration_seconds_bucket{operation=\"llm\"}))",
+          "legendFormat": "P95",
+          "instant": false,
+          "range": true,
+          "interval": "30s",
+          "exemplar": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 24,
+        "h": 8
+      }
     }
   ]
 }

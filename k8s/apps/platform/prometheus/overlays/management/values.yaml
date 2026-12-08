@@ -10,6 +10,11 @@ prometheus-node-exporter:
       effect: NoSchedule
 grafana:
   enabled: true
+  sidecar:
+    datasources:
+      exemplarTraceIdDestinations:
+        traceIdLabelName: trace_id
+        datasourceUid: tempo
   persistence:
     enabled: true
     type: pvc
