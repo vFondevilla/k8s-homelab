@@ -1,0 +1,27 @@
+auth_enabled: false
+
+server:
+  http_listen_address: 127.0.0.1
+  http_listen_port: __LOKI_PORT__
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: __LOKI_DATA__
+  storage:
+    filesystem:
+      chunks_directory: __LOKI_DATA__/chunks
+      rules_directory: __LOKI_DATA__/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h

@@ -1,0 +1,77 @@
+// VFO-71 scoped Hermes canary log collector (bounded, single run).
+//
+// Tails ONLY the canary run's sanitized one-shot JSONL file and pushes it
+// to the explicitly provided Loki push URL. The source lines are fixed
+// body-free correlated events (PR56 TraceContextJsonFormatter contract);
+// no prompts, tool bodies or journals are read.
+//
+// Contract behavior, verified against pinned Alloy v1.22.0:
+// - stage.json extracts the fixed allowlist; the original JSON line is
+//   preserved unchanged so log-derived fields keep working from the text.
+// - stage.timestamp keeps the source event timestamp (fudge only when the
+//   field is missing or unparseable).
+// - trace_id/span_id/event become structured metadata, never stream labels.
+// - The source-supplied filename label is dropped so the indexed label set
+//   stays bounded and run-path independent.
+// - Indexed stream labels: collector, service_name,
+//   deployment_environment_name. No cluster identity is invented.
+//
+// Required environment (provided by run-canary-collector.sh):
+//   LOKI_PUSH_URL       full Loki push URL, e.g. http://loki.loki.svc:3100/loki/api/v1/push
+//   CANARY_JSONL_PATH   absolute path of the readable canary JSONL file
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+loki.write "canary" {
+  endpoint {
+    url = sys.env("LOKI_PUSH_URL")
+  }
+}
+
+loki.process "canary" {
+  forward_to = [loki.write.canary.receiver]
+
+  stage.json {
+    expressions = {
+      timestamp = "",
+      event     = "",
+      trace_id  = "",
+      span_id   = "",
+    }
+  }
+
+  stage.timestamp {
+    source            = "timestamp"
+    format            = "RFC3339Nano"
+    action_on_failure = "fudge"
+  }
+
+  stage.structured_metadata {
+    values = {
+      trace_id = "",
+      span_id  = "",
+      event    = "",
+    }
+  }
+
+  stage.label_drop {
+    values = ["filename"]
+  }
+
+  stage.static_labels {
+    values = {
+      collector                   = "hermes-canary",
+      service_name                = "hermes-agent",
+      deployment_environment_name = "homelab",
+    }
+  }
+}
+
+loki.source.file "canary" {
+  targets = [{
+    __path__ = sys.env("CANARY_JSONL_PATH"),
+  }]
+  forward_to = [loki.process.canary.receiver]
+}
