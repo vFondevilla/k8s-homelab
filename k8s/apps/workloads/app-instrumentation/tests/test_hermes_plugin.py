@@ -142,6 +142,8 @@ def register(ctx):
         self.assertEqual(payload['correlation']['tool_call_ids'],['call-1'])
         self.assertEqual(tool.attributes['llm.payload.ref'],payload_id)
         logs = [json.loads(line) for line in self.logs.getvalue().splitlines()]
+        self.assertEqual([(line["event"], line["span_id"], line["llm.payload.ref"]) for line in logs
+                          if "llm.payload.ref" in line], [("tool_completed", format(tool.context.span_id, "016x"), payload_id)])
         self.assertEqual({x['event'] for x in logs}, {'llm_completed','tool_completed','turn_completed'})
         self.assertEqual({x['trace_id'] for x in logs},{format(turn.context.trace_id,'032x')})
         self.assertNotIn('private',self.logs.getvalue())

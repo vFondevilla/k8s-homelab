@@ -150,10 +150,10 @@ class _Hub:
                 span.set_attribute("lab.telemetry.completion", reason)
             span.end()
 
-    def _event(self, event, span):
+    def _event(self, event, span, payload_ref=None):
         from opentelemetry.trace import use_span
         with use_span(span, record_exception=False, set_status_on_exception=False):
-            self.logger.info("", extra={"telemetry_event": event})
+            self.logger.info("", extra={"telemetry_event": event, "payload_ref": payload_ref})
 
     def _turn(self, key):
         with self.lock:
@@ -274,9 +274,9 @@ class _Hub:
                     span.set_status(Status(StatusCode.ERROR))
                     span.set_attribute("error.type", _token(error_type, "tool_error"))
                 self._observe("tool", outcome, duration, span)
-                self._event("tool_completed", span)
-                self._tool_payload(name, args, result, _token(error_type, "tool_error") if failed else None,
-                                   tool_call_id, span)
+                ref = self._tool_payload(name, args, result, _token(error_type, "tool_error") if failed else None,
+                                         tool_call_id, span)
+                self._event("tool_completed", span, ref)
             finally:
                 span.end(end_time=end)
 
@@ -294,7 +294,9 @@ class _Hub:
             "error": {"type": error_type} if error_type else None,
             "status": "failure" if error_type else "success", "_span": span}
         try:
-            self.core.submit_async(payload)
+            status, ref = self.core.submit_async(payload)
+            if status == "queued":
+                return ref
         except BaseException:
             self.failures.inc()
             span.set_attribute("llm.payload.status", "failed")

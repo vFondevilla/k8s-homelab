@@ -41,6 +41,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -206,6 +207,9 @@ class TraceContextJsonFormatter(logging.Formatter):
         if ctx is not None and getattr(ctx, "is_valid", False):
             entry["trace_id"] = format(ctx.trace_id, "032x")
             entry["span_id"] = format(ctx.span_id, "016x")
+        ref = getattr(record, "payload_ref", None)
+        if entry["event"] == "tool_completed" and isinstance(ref, str) and re.fullmatch(r"[0-9a-f]{32}", ref):
+            entry["llm.payload.ref"] = ref
         if record.exc_info:
             # Exception text can embed request bodies or credentials; keep the
             # type name only. Full context belongs in the payload pipeline.
