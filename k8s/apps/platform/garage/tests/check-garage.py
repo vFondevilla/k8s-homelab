@@ -58,6 +58,7 @@ def test_external_secrets():
         "garage-key-tempo",
         "garage-key-payloads",
         "garage-key-payloads-reader",
+        "garage-key-hermes-tool-payloads",
         "garage-key-lifecycle",
     }
     check("all ExternalSecrets present", names == expected, str(names))
@@ -123,17 +124,20 @@ def test_bootstrap_plan():
           config["buckets"] == ["loki-chunks", "loki-ruler", "tempo-blocks", "llm-payloads"])
     keys = {k["name"]: k for k in config["keys"]}
     check("runtime keys plus isolated lifecycle identity", set(keys) == {
-        "loki", "tempo", "llm-payloads", "llm-payloads-reader", "garage-lifecycle"
+        "loki", "tempo", "llm-payloads", "llm-payloads-reader",
+        "hermes-tool-payloads", "garage-lifecycle"
     })
     check("reader is read-only", keys["llm-payloads-reader"]["buckets"]["llm-payloads"] == ["read"])
+    check("hermes tool writer is write-only on the payload bucket",
+          keys["hermes-tool-payloads"]["buckets"] == {"llm-payloads": ["write"]})
     check("loki owns chunks+ruler", set(keys["loki"]["buckets"]) == {"loki-chunks", "loki-ruler"})
     check("only lifecycle identity owns payload bucket", all(
         ("owner" in perms) == (key["name"] == "garage-lifecycle" and bucket == "llm-payloads")
         for key in config["keys"] for bucket, perms in key["buckets"].items()
     ))
-    check("payload runtime writer/reader do not own", all(
+    check("payload runtime writer/reader/tool-writer do not own", all(
         "owner" not in keys[name]["buckets"]["llm-payloads"]
-        for name in ("llm-payloads", "llm-payloads-reader")
+        for name in ("llm-payloads", "llm-payloads-reader", "hermes-tool-payloads")
     ))
     lifecycle = config["lifecycle"]
     check("payload lifecycle is 7 days", lifecycle["expirationDays"] == 7)
@@ -218,6 +222,17 @@ def test_job_hygiene():
     check("Job replaces immutable template on change",
           set(job["metadata"]["annotations"]["argocd.argoproj.io/sync-options"].split(","))
           == {"Force=true", "Replace=true"})
+    # Every planned key must be mounted, or ensure_keys/ensure_permissions
+    # would crash on the missing secretDir at runtime.
+    config = json.loads((OVERLAY / "bootstrap-config.json").read_text())
+    mounted = {m["mountPath"] for m in container["volumeMounts"]}
+    volumes = {v["name"]: v.get("secret", {}).get("secretName") for v in job["spec"]["template"]["spec"]["volumes"]}
+    check("every planned key secretDir is mounted",
+          all(key["secretDir"] in mounted for key in config["keys"]),
+          str(sorted(key["secretDir"] for key in config["keys"] if key["secretDir"] not in mounted)))
+    check("every key mount resolves to a Secret volume", all(
+        volumes.get(m["name"]) for m in container["volumeMounts"]
+        if m["mountPath"].startswith("/secrets/garage-key-")))
 
 
 def test_permission_reconciliation_deny_semantics():

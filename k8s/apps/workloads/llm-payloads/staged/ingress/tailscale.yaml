@@ -1,0 +1,35 @@
+# STAGED Tailscale path only; kept out of the registered management overlay.
+# The canonical LAN path (llm-payloads.prod.fondevilla.io, Cilium, force
+# HTTPS, unproxied) is registered in overlays/management; this Tailscale
+# Ingress stays staged until the tailnet ACL, DNS and certificate checks in
+# README.md pass. No new tailnet grants and no public exposure are introduced
+# by this file. Routes match the LAN policy: sign-in and payload retrieval
+# only — never metrics or any other reader route.
+# The Tailscale Ingress follows the verified 1.102.2 namespace-derived TLS
+# hostname; its tag ownership and ACL still require the tailnet access gate.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-payload-reader-tailscale
+  namespace: llm-payloads
+  annotations:
+    tailscale.com/tags: tag:llm-payload-reader
+spec:
+  ingressClassName: tailscale
+  rules:
+    - http:
+        paths:
+          - path: /login
+            pathType: Exact
+            backend:
+              service:
+                name: llm-payload-reader
+                port:
+                  name: http
+          - path: /payloads
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-payload-reader
+                port:
+                  name: http

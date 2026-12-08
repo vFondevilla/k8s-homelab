@@ -31,6 +31,13 @@
       }
     },
     {
+      "name": "hermes-tool-payloads",
+      "secretDir": "/secrets/garage-key-hermes-tool-payloads",
+      "buckets": {
+        "llm-payloads": ["write"]
+      }
+    },
+    {
       "name": "garage-lifecycle",
       "secretDir": "/secrets/garage-key-lifecycle",
       "buckets": {

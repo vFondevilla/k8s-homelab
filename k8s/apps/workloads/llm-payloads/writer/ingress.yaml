@@ -1,0 +1,31 @@
+# Private signed-S3 write endpoint for the off-cluster Hermes tool writer
+# (VFO-74). Force HTTPS, unproxied, LAN-only like the reader. The proxy is
+# the allowlist: only PUT /llm-payloads/<32 lowercase hex>.json without a
+# query string is forwarded; everything else is rejected with safe logs.
+# No Garage admin/RPC path or port is routed and there is no public path.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-payload-writer-lan
+  namespace: llm-payloads
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    ingress.cilium.io/force-https: enabled
+    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
+spec:
+  ingressClassName: cilium
+  tls:
+    - hosts:
+        - llm-payload-writer.prod.fondevilla.io
+      secretName: llm-payload-writer-lan-tls
+  rules:
+    - host: llm-payload-writer.prod.fondevilla.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-payload-writer
+                port:
+                  name: http

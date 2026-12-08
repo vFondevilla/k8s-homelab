@@ -1,0 +1,39 @@
+# The writer proxy is reachable only from the Cilium ingress controller and
+# may egress only to cluster DNS and the Garage S3 endpoint on TCP 3900.
+# No admin/RPC port, no other backend. Garage independently enforces the
+# write-only key permission; this policy bounds the proxy's network role.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: llm-payload-writer
+  namespace: llm-payloads
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: llm-payload-writer
+      app.kubernetes.io/component: payload-writer
+  ingress:
+    - fromEntities: [ingress]
+      toPorts:
+        - ports:
+            - {port: "8080", protocol: TCP}
+          rules:
+            http:
+              - {method: PUT, path: '/llm-payloads/[0-9a-f]{32}\.json'}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - {port: "53", protocol: UDP}
+            - {port: "53", protocol: TCP}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: garage
+            k8s:app.kubernetes.io/name: garage
+            k8s:app.kubernetes.io/instance: garage
+      toPorts:
+        - ports:
+            - {port: "3900", protocol: TCP}

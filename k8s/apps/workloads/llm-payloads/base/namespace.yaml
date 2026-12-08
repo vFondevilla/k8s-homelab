@@ -2,5 +2,7 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: llm-payloads
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
   labels:
     app.kubernetes.io/part-of: observability
