@@ -17,7 +17,7 @@ operator; this repository only stages the Git side.
 
 | Source | Owner during promotion (stage B) | Owner after retirement (stages C/D) | Mechanism |
 |---|---|---|---|
-| Container stdout/stderr (all namespaces) | Legacy Promtail DaemonSet and legacy API-based Alloy remain the active writers; `alloy-logs-canary` dual-writes the same streams on the four allowlisted nodes with `collector="alloy-logs-canary"` | `alloy-logs` node collector, one pod per node | own-node CRI tailing |
+| Container stdout/stderr (all namespaces) | Legacy Promtail DaemonSet and legacy API-based Alloy remain the active writers; `alloy-logs-canary` dual-writes the same streams on the four allowlisted nodes with `collector="alloy-logs-canary"` | `alloy-logs-canary`, one pod per covered node | own-node CRI tailing |
 | Kubernetes events | `alloy-events` Deployment, single cluster watcher (unchanged) | same | single watcher |
 | Talos node service/kernel logs | gated (`talos-syslog/`) or formally deferred | same | separate tailer, not pod logs |
 | Application SDK/OTLP logs and traces/spans | `alloy-otlp-gateway` (VFO-68), OTLP intake only, never files (unchanged) | same | OTLP path |
@@ -29,7 +29,7 @@ bounded, measured dual-write, not a second ownership claim.
 Trace/span treatment, precisely: OTLP traces and spans belong to the gateway
 path and are not touched here. For stdout JSON log lines that already carry
 canonical top-level `trace_id`/`span_id` keys, the node collector copies them
-into Loki **structured metadata** (line-filterable, attached per stream). The
+into Loki **structured metadata** (line-filterable, attached per entry). The
 original line body is preserved, IDs never become index (stream) labels, and
 non-JSON or key-less lines pass through unchanged. Runtime fixtures F10/F11
 prove this against the pinned Loki.
@@ -41,11 +41,10 @@ prove this against the pinned Loki.
   outstanding at shutdown; 57 of 57 lines older than the 60-second batching
   allowance matched their kubelet timestamps across the rebooting source and
   a fresh pod. The canary was Ready on both nodes after recovery.
-- node09 fixture (Garage iSCSI reattach window): 402/402 fresh
-  timestamp+body pairs matched in the new label set. A further 402 historical
-  copies appeared under the earlier label set during the same window; that
-  historical replay is reported **separately** from the fresh parity counts
-  and is the expected retained-file backfill behavior (see stage B).
+- The retained node09 fixture contained 402 source lines. All 402 matched
+  their kubelet timestamps in the legacy-compatible candidate stream. The
+  same 402 were also present under the earlier label set. This comparison
+  documents historical replay. Stage B requires fresh post-rollout evidence.
 - Baseline: the rendered inventory in Git matches the live Argo inventory for
   all five apps (`promtail`, `alloy`, `alloy-events`, `alloy-node-logs`,
   `alloy-otlp-gateway`). Re-verify this immediately before stage B sync.
@@ -189,20 +188,36 @@ Grafana query (including `liz0yRCZz`) still returns data.
 
 Remove **only** the explicit `k8s/apps/platform/promtail/overlays/management`
 directory entry from the management ApplicationSet, and only after the
-Promtail application is verified empty or parked. The ApplicationSet runs
-`applicationsSync: create-update` with `preserveResourcesOnDeletion: true`:
-generator removal deletes the generated Application but does not cascade to
-preserved resources. Verify the self-managed ApplicationSet has actually
-reconciled before and after, and verify the delete of any named stale
-Application is non-cascading and the Application carries no finalization
-that would sweep resources. No blanket cascade and no namespace deletion is
-part of this stage.
+Promtail application is verified empty or parked (stage C has pruned its
+tracked resources; the Namespace checkpoint is all that remains). The
+previously staged `cutover/applicationset-remove-promtail.patch` is
+superseded by this direct removal and kept only as history.
+
+The management ApplicationSet uses `applicationsSync: create-update`.
+Removing the directory stops generation and leaves the existing Application
+in place. With `preserveResourcesOnDeletion: true`, the generator creates
+Applications without the Argo resource-deletion finalizer. Inspect the live
+object before deleting it.
+
+1. First let the parked Promtail Application reconcile the cleanup revision.
+   Verify the retained Namespace now enforces, audits and warns at the
+   `restricted` Pod Security level. This closes the retired hostPath exception
+   while its Application still manages the Namespace.
+2. Sync the ApplicationSet owner and confirm the live generator list omits
+   Promtail. Confirm the ApplicationSet has reconciled that change.
+3. Check that `in-cluster-promtail` still tracks only the `promtail`
+   Namespace, both legacy DaemonSets are gone, and the Application has no
+   finalizers. Stop if the inventory or finalizers differ.
+4. Delete that named Application with orphan propagation. Check that the
+   Application stays absent and the retained Namespace keeps its UID.
 
 ## Rollback (any stage)
 
 1. Revert the individual Git stages in reverse order (D, then C, then B) and
    sync the affected Applications from the recorded checkpoint SHAs.
-2. Restore the legacy writers first and confirm their evidence (ready pods,
+2. When restoring Promtail, verify that its legacy Namespace manifest has
+   reconciled the hostPath admission labels before checking the DaemonSet.
+   Restore the legacy writers first and confirm their evidence (ready pods,
    flowing streams, provenance counters) before narrowing any candidate for
    removal again.
 3. Re-create a pruned Promtail Application if stage C/D went too far; reuse

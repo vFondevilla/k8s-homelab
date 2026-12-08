@@ -33,10 +33,9 @@ reattached its iSCSI volumes on `node09`. The replacement file collector
 delivered all eight pre-reboot lines, including four still outstanding at
 shutdown. Across the rebooting source and a fresh pod, 57 of 57 lines older
 than the 60-second batching allowance matched their kubelet timestamps. The
-canary was Ready on both nodes after recovery. The node09 fixture matched
-402/402 fresh timestamp+body pairs in the new label set; a further 402
-historical copies under the earlier label set are reported separately as the
-expected retained-file backfill, not as fresh parity.
+canary was Ready on both nodes after recovery. The retained node09 fixture matched all 402
+timestamp/body pairs in the legacy-compatible stream. The earlier label set
+also contains the same 402 lines.
 
 Before retiring the legacy collectors, query a fresh canary line using
 `{collector="alloy-logs-canary",job="loki.source.kubernetes.pods",instance="<namespace>/<pod>:<container>"}`.
@@ -61,7 +60,6 @@ has default-deny networking with explicit API, DNS, Loki and Prometheus flows.
 
 At retirement (stages C/D, separate PRs), narrow the legacy overlays to their
 Namespaces, then remove the Promtail ApplicationSet directory entry only
-after the application is verified empty/parked. Stop the DaemonSet last,
-remove the namespace's Pod Security exception and then remove its bindings and
-policies. Record parity evidence and preserve the node-local positions for
-rollback. See the [migration runbook](../alloy/MIGRATION.md).
+after the application is verified empty/parked. Keep the promoted DaemonSet, its admission policies,
+bindings and namespace exception in service. Preserve the node-local
+positions for rollback. See the [migration runbook](../alloy/MIGRATION.md).

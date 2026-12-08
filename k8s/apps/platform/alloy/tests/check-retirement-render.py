@@ -6,8 +6,8 @@ Reads the rendered `alloy` and `promtail` management overlays on stdin
 overlay owns exactly its existing shared Namespace and nothing else, so
 Argo can prune the tracked legacy resources while the Application, the
 application path and the Namespace checkpoint stay. The Namespace objects
-must keep the labels of the previously deployed ones (byte-identical
-checkpoint), otherwise the sync would mutate live namespace metadata.
+retain their identities. The empty Promtail namespace closes its historic
+hostPath exception before the Application is removed.
 """
 import sys
 
@@ -21,9 +21,9 @@ assert kinds == {("Namespace", "alloy"), ("Namespace", "promtail")}, \
 promtail = next(d for d in docs if d["metadata"]["name"] == "promtail")
 labels = promtail["metadata"].get("labels", {})
 assert labels.get("app.kubernetes.io/part-of") == "promtail", labels
-assert labels.get("pod-security.kubernetes.io/enforce") == "privileged", labels
-assert labels.get("pod-security.kubernetes.io/audit") == "privileged", labels
-assert labels.get("pod-security.kubernetes.io/warn") == "privileged", labels
+assert labels.get("pod-security.kubernetes.io/enforce") == "restricted", labels
+assert labels.get("pod-security.kubernetes.io/audit") == "restricted", labels
+assert labels.get("pod-security.kubernetes.io/warn") == "restricted", labels
 
 alloy = next(d for d in docs if d["kind"] == "Namespace" and d["metadata"]["name"] == "alloy")
 assert "labels" not in alloy["metadata"], \

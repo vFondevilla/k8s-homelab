@@ -27,7 +27,7 @@ writers stay active until their gated retirement (bounded dual-write — see
 | `talos-syslog/` | (snippet) | gated stage inside `alloy-logs` | Talos node service/kernel logs — **not enabled**, see its README |
 | `canary/podlog-parity/` | `alloy-logs-canary` | generated overlay | Parity measurement on an allowlisted namespace set only |
 | `../alloy-node-logs/` | `alloy-logs-canary` (guarded) | Argo-managed overlay | Promotion stage: all namespaces on worker01, node09, node07, cp2 |
-| `cutover/` | `alloy` (swap) | generated overlay | The reviewed replacement of the active release + Promtail removal patch |
+| `cutover/` | `alloy` (swap) | generated overlay | The reviewed replacement of the active release (the Promtail ApplicationSet removal patch is superseded by the direct stage-D removal) |
 | `networkpolicies/` | — | additive policies | Scrape/egress allows for the new collectors (PR39 label conventions) |
 
 Chart pin: Alloy Helm chart `1.16.0` (Alloy `v1.22.0`), the same reviewed pin

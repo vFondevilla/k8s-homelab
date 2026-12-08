@@ -1,20 +1,28 @@
-# Promtail
+# Promtail (retired)
 
-Promtail collects Kubernetes logs from each management-cluster node. It sends these logs to Loki.
+Promtail formerly collected Kubernetes logs from each management-cluster node
+and sent them to Loki. It is retired by the VFO-69 staged plan; see
+[`../alloy/MIGRATION.md`](../alloy/MIGRATION.md).
 
-This component is a platform observability component.
+## Current state after the staged retirement
 
-## Overlay
+- **Stage C**: `overlays/management/` renders only the existing shared
+  `promtail` Namespace (checkpoint retained for rollback). The tracked
+  legacy resources — DaemonSet, ConfigMap, RBAC (including the cluster-wide
+  read permissions), Service — were pruned by Argo after an exact
+  live-inventory preview. Node hostpaths, including `/var/lib/promtail`
+  positions where they exist, were untouched.
+- **Stage D**: the explicit `k8s/apps/platform/promtail/overlays/management`
+  directory entry was removed from the management ApplicationSet. With
+  `applicationsSync: create-update` the generated Application remains.
+  The parked overlay applies restricted Pod Security to the empty Namespace.
+  After verifying all three live PSA labels, the generator, Namespace-only inventory, and absence
+  of finalizers, delete the named Application with orphan propagation.
+  Confirm the Namespace retains its UID.
 
-The management overlay is `overlays/management/`.
-
-The overlay creates resources in the `promtail` namespace. It also creates cluster-wide read permissions.
-
-## Dependencies
-
-Promtail sends logs to the Loki gateway at `loki-gateway.loki.svc.cluster.local`.
-
-The DaemonSet mounts the node log directories. It also stores positions in a node-local directory.
+The container-log owner is the Alloy node collector
+(`../alloy-node-logs/`, promoted `alloy-logs-canary`; see
+`../alloy/MIGRATION.md` for the ownership matrix and gates).
 
 ## Render
 
@@ -24,10 +32,12 @@ Operate this command from the repository root:
 kustomize build k8s/apps/platform/promtail/overlays/management
 ```
 
-## Migration constraint
+It renders exactly one resource: the `promtail` Namespace with its
+restricted Pod Security labels. The legacy base retains its rollout labels for rollback.
 
-Preserve the `in-cluster-promtail` Application name.
+## Migration constraint (historical)
 
-Preserve the DaemonSet and pod UIDs during a source-path migration.
-
-The DaemonSet can stay Progressing while unavailable nodes still have scheduled pods.
+The `in-cluster-promtail` Application name and the DaemonSet/pod UIDs were
+preserved through the earlier source-path migration. Stage D intentionally
+ends the Application's lifecycle; the Namespace is the only retained
+checkpoint.
