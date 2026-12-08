@@ -16,6 +16,11 @@ datasources:
       matcherRegex: '"trace_id"\s*:\s*"([0-9a-f]{32})"'
       url: $${__value.raw}
       datasourceUid: tempo
+    - name: LLMPayload
+      matcherType: regex
+      matcherRegex: '"llm\.payload\.ref"\s*:\s*"([0-9a-f]{32})"'
+      url: https://llm-payloads.prod.fondevilla.io/payloads/$${__value.raw}
+      urlDisplayLabel: Open LLM payload (7-day retention)
 - name: Tempo
   uid: tempo
   type: tempo
