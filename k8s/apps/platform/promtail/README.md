@@ -15,7 +15,8 @@ and sent them to Loki. It is retired by the VFO-69 staged plan; see
 - **Stage D**: the explicit `k8s/apps/platform/promtail/overlays/management`
   directory entry was removed from the management ApplicationSet. With
   `applicationsSync: create-update` the generated Application remains.
-  After verifying the live generator, Namespace-only inventory, and absence
+  The parked overlay applies restricted Pod Security to the empty Namespace.
+  After verifying all three live PSA labels, the generator, Namespace-only inventory, and absence
   of finalizers, delete the named Application with orphan propagation.
   Confirm the Namespace retains its UID.
 
@@ -32,7 +33,7 @@ kustomize build k8s/apps/platform/promtail/overlays/management
 ```
 
 It renders exactly one resource: the `promtail` Namespace with its
-checkpoint labels.
+restricted Pod Security labels. The legacy base retains its rollout labels for rollback.
 
 ## Migration constraint (historical)
 

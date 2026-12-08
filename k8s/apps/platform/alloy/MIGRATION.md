@@ -199,19 +199,25 @@ in place. With `preserveResourcesOnDeletion: true`, the generator creates
 Applications without the Argo resource-deletion finalizer. Inspect the live
 object before deleting it.
 
-1. Sync the ApplicationSet owner and confirm the live generator list omits
+1. First let the parked Promtail Application reconcile the cleanup revision.
+   Verify the retained Namespace now enforces, audits and warns at the
+   `restricted` Pod Security level. This closes the retired hostPath exception
+   while its Application still manages the Namespace.
+2. Sync the ApplicationSet owner and confirm the live generator list omits
    Promtail. Confirm the ApplicationSet has reconciled that change.
-2. Check that `in-cluster-promtail` still tracks only the `promtail`
+3. Check that `in-cluster-promtail` still tracks only the `promtail`
    Namespace, both legacy DaemonSets are gone, and the Application has no
    finalizers. Stop if the inventory or finalizers differ.
-3. Delete that named Application with orphan propagation. Check that the
+4. Delete that named Application with orphan propagation. Check that the
    Application stays absent and the retained Namespace keeps its UID.
 
 ## Rollback (any stage)
 
 1. Revert the individual Git stages in reverse order (D, then C, then B) and
    sync the affected Applications from the recorded checkpoint SHAs.
-2. Restore the legacy writers first and confirm their evidence (ready pods,
+2. When restoring Promtail, verify that its legacy Namespace manifest has
+   reconciled the hostPath admission labels before checking the DaemonSet.
+   Restore the legacy writers first and confirm their evidence (ready pods,
    flowing streams, provenance counters) before narrowing any candidate for
    removal again.
 3. Re-create a pruned Promtail Application if stage C/D went too far; reuse

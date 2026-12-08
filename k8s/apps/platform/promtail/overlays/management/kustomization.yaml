@@ -11,3 +11,18 @@ namespace: promtail
 # untouched, and the Namespace checkpoint is retained for rollback.
 resources:
   - ../../base/namespace
+# Once the retired Application is orphaned the former collector no longer
+# needs a hostPath exception. The legacy base retains its rollback labels.
+patches:
+  - target:
+      kind: Namespace
+      name: promtail
+    patch: |-
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: promtail
+        labels:
+          pod-security.kubernetes.io/enforce: restricted
+          pod-security.kubernetes.io/audit: restricted
+          pod-security.kubernetes.io/warn: restricted
