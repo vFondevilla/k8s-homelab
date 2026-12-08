@@ -10,6 +10,7 @@ No provider credentials, external services, or live cluster are used.
 """
 
 import asyncio
+import datetime
 import importlib.util
 import json
 import pathlib
@@ -17,6 +18,7 @@ import secrets
 import sys
 import threading
 import time
+import traceback
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -153,6 +155,13 @@ class LiteLLMRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.old_callbacks = getattr(litellm, "callbacks", [])
         self.old_success = getattr(litellm, "success_callback", [])
         self.old_failure = getattr(litellm, "failure_callback", [])
+        # function_setup mirrors callbacks into these internal lists and
+        # de-duplicates CustomLogger instances by class key; snapshot them so a
+        # stale, drained instance from another test can never receive (or block)
+        # this test's deliveries.
+        self.old_async_success = list(getattr(litellm, "_async_success_callback", []))
+        self.old_async_failure = list(getattr(litellm, "_async_failure_callback", []))
+        self.old_input = list(getattr(litellm, "input_callback", []))
         # Retain LiteLLM's real Prometheus logger beside the payload logger.
         self.prometheus = self.__class__.prometheus
         litellm.callbacks = [self.prometheus, self.callback]
@@ -166,6 +175,9 @@ class LiteLLMRuntimeTests(unittest.IsolatedAsyncioTestCase):
         litellm.callbacks = self.old_callbacks
         litellm.success_callback = self.old_success
         litellm.failure_callback = self.old_failure
+        litellm._async_success_callback[:] = self.old_async_success
+        litellm._async_failure_callback[:] = self.old_async_failure
+        litellm.input_callback[:] = self.old_input
 
     def _call_args(self, content, context=None):
         args = dict(
@@ -303,6 +315,120 @@ class LiteLLMRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("type", failed["error"])
         self.assertNotIn("message", failed["error"])
         self.assertNotIn("synthetic provider failure", json.dumps(failed))
+
+    def _proxy_failure_logging_obj(self, stream=False, call_id="vfo73-paired-call-id"):
+        """Build the Logging object the proxy creates for a proxy-only error.
+
+        ``function_setup`` leaves litellm_params without any async-call marker,
+        which is the shape ``post_call_failure_hook`` logs: the sync failure
+        hook is eligible (``_is_sync_litellm_request`` is true) beside the
+        async hook, so both deliver to the callback with the same exception.
+        """
+        logging_obj, _ = litellm.utils.function_setup(
+            original_function="acompletion",
+            rules_obj=litellm.utils.Rules(),
+            start_time=datetime.datetime.now(),
+            model="invalid-local-model",
+            messages=[{"role": "user", "content": "vfo-73 paired failure probe"}],
+            stream=stream,
+            litellm_call_id=call_id,
+            metadata={},
+        )
+        return logging_obj
+
+    @staticmethod
+    def _raised_failure(exc_cls=None):
+        from litellm import exceptions as litellm_exceptions
+        exc_cls = exc_cls or litellm_exceptions.BadRequestError
+        exc = exc_cls(message="Invalid model name passed in model=invalid-local-model.",
+                      model="invalid-local-model", llm_provider="mock")
+        try:
+            raise exc
+        except exc_cls:
+            return exc, traceback.format_exc()
+
+    async def test_paired_proxy_failure_hooks_emit_single_capture(self):
+        # litellm/proxy/utils.py post_call_failure_hook: await the async hook,
+        # then thread the sync hook with the same exception on the same Logging
+        # object. Wait for the first capture so the second hook would win the
+        # prepare slot and allocate a second ref if it were not deduplicated.
+        from litellm.constants import LITELLM_LOGGING_NO_UPSTREAM_LLM_CALL
+        litellm._async_failure_callback[:] = [self.callback]
+        with self.tracer.start_as_current_span("paired-async-first") as span:
+            obj = self._proxy_failure_logging_obj()
+            exc, tb = self._raised_failure()
+            obj.model_call_details[LITELLM_LOGGING_NO_UPSTREAM_LLM_CALL] = True
+            obj.pre_call(input=[{"role": "user", "content": "vfo-73 paired failure probe"}], api_key="")
+            await obj.async_failure_handler(exception=exc, traceback_exception=tb)
+            await self._wait_captures(1)
+            thread = threading.Thread(target=obj.failure_handler, args=(exc, tb), daemon=True)
+            thread.start()
+            await asyncio.to_thread(thread.join, 5)
+            await asyncio.sleep(0.5)
+            self.assertEqual(len(self.captures), 1,
+                             "paired failure hooks must not allocate a second ref")
+            self.assertEqual(span.attributes["llm.payload.ref"], self.captures[0][0])
+            self.assertEqual(self.captures[0][1]["status"], "failure")
+            self.assertEqual(self.captures[0][1]["correlation"]["litellm_call_id"],
+                             obj.model_call_details["litellm_call_id"])
+
+        # Reverse hook order on a fresh request-scoped Logging object.
+        litellm._async_failure_callback[:] = [self.callback]
+        with self.tracer.start_as_current_span("paired-sync-first") as span:
+            obj = self._proxy_failure_logging_obj(call_id="vfo73-paired-call-id-2")
+            exc, tb = self._raised_failure()
+            obj.failure_handler(exc, tb)
+            await self._wait_captures(2)
+            await obj.async_failure_handler(exception=exc, traceback_exception=tb)
+            await asyncio.sleep(0.5)
+            self.assertEqual(len(self.captures), 2,
+                             "paired failure hooks must not allocate a second ref")
+            self.assertEqual(span.attributes["llm.payload.ref"], self.captures[1][0])
+
+    async def test_distinct_stream_attempts_reusing_call_id_each_capture(self):
+        # Streaming failure delivery carries no has_logged_* suppression, so
+        # every failed attempt is delivered. Attempts of one request share the
+        # Logging object, model_call_details dict and logical call id, but each
+        # raises a distinct exception; only the paired redelivery collapses.
+        from litellm import exceptions as litellm_exceptions
+        litellm._async_failure_callback[:] = [self.callback]
+        obj = self._proxy_failure_logging_obj(stream=True, call_id="vfo73-attempt-call-id")
+        exc1, tb1 = self._raised_failure()
+        await obj.async_failure_handler(exception=exc1, traceback_exception=tb1)
+        await self._wait_captures(1)
+
+        # Paired redelivery of the same attempt (same exception instance).
+        await obj.async_failure_handler(exception=exc1, traceback_exception=tb1)
+        await asyncio.sleep(0.5)
+        self.assertEqual(len(self.captures), 1)
+
+        # The next attempt reuses the same call id and dict: must capture.
+        exc2, tb2 = self._raised_failure(litellm_exceptions.NotFoundError)
+        await obj.async_failure_handler(exception=exc2, traceback_exception=tb2)
+        await self._wait_captures(2)
+        await asyncio.sleep(0.2)
+        self.assertEqual(len(self.captures), 2)
+        error_types = {(payload.get("error") or {}).get("type") for _, payload in self.captures}
+        self.assertEqual(error_types, {"BadRequestError", "NotFoundError"})
+        call_ids = {payload["correlation"]["litellm_call_id"] for _, payload in self.captures}
+        self.assertEqual(call_ids, {"vfo73-attempt-call-id"})
+
+    async def test_standalone_sync_and_async_failure_hooks_capture_independently(self):
+        # Sync-only SDK failure: only the sync hook runs, and it must capture.
+        obj = self._proxy_failure_logging_obj(call_id="vfo73-standalone-sync")
+        exc, tb = self._raised_failure()
+        obj.failure_handler(exc, tb)
+        await self._wait_captures(1)
+
+        # Async-only failure: only the async hook runs, and it must capture.
+        litellm._async_failure_callback[:] = [self.callback]
+        obj = self._proxy_failure_logging_obj(call_id="vfo73-standalone-async")
+        exc, tb = self._raised_failure()
+        await obj.async_failure_handler(exception=exc, traceback_exception=tb)
+        await self._wait_captures(2)
+        await asyncio.sleep(0.2)
+        self.assertEqual(len(self.captures), 2)
+        self.assertEqual({payload["status"] for _, payload in self.captures}, {"failure"})
 
     async def test_capture_counters_survive_multiple_cores_and_reach_metrics_asgi(self):
         from prometheus_client import REGISTRY, make_asgi_app
