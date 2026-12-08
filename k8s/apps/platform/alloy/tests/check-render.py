@@ -79,6 +79,31 @@ def main() -> int:
           "node collector must not own events")
     check("ALLOY_LOGS_NAMESPACE_KEEP" in node_cfg, "ownership allowlist missing")
 
+    # Static (mirror) pod CRI path: the directory UID must come from the
+    # kubelet-published hex annotations first, with the plain API UID as the
+    # fallback for every other pod.
+    check("__meta_kubernetes_pod_annotation_kubernetes_io_config_hash" in node_cfg,
+          "static-pod config.hash annotation rule missing")
+    check("__meta_kubernetes_pod_annotation_kubernetes_io_config_mirror" in node_cfg,
+          "static-pod config.mirror annotation rule missing")
+    check(node_cfg.count('"^([0-9a-f]+)$"') == 2,
+          "static-pod annotation rules must both be restricted to hexadecimal")
+    check('__meta_kubernetes_pod_name", "__tmp_pod_dir_uid"' in node_cfg,
+          "CRI path rule must consume the resolved __tmp_pod_dir_uid")
+    check('__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"' not in node_cfg,
+          "CRI path rule must not use the raw API UID directly")
+
+    # Trace/span correlation goes to structured metadata, never index labels.
+    check("stage.json" in node_cfg, "JSON extraction stage missing")
+    check("stage.structured_metadata" in node_cfg, "structured metadata stage missing")
+    check("drop_malformed" not in node_cfg,
+          "JSON stage must never drop malformed lines (default false)")
+    check("stage.labels" not in node_cfg,
+          "trace/span IDs must not be promoted to stream (index) labels")
+    sm = node_cfg.split("stage.structured_metadata", 1)[1][:400]
+    check("trace_id" in sm and "span_id" in sm,
+          "structured metadata stage must carry trace_id and span_id")
+
     # Events collector: singleton, events-only.
     check("loki.source.kubernetes_events" in events_cfg, "events source missing")
     check("loki.source.file" not in events_cfg,

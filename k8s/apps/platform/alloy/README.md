@@ -9,7 +9,10 @@ The management overlay still selects the original Alloy 0.12.0 pod-log
 collector; the ApplicationSet also selects Promtail. On December 7, 2026,
 Alloy had three ready pods, Promtail had zero of five ready, and node08 was
 unreachable. Use the current DaemonSet status and numbered source lines when
-establishing the parity baseline.
+establishing the parity baseline. The guarded canary
+(`alloy-node-logs`, `alloy-logs-canary`) is promoted to all namespaces on
+worker01, node09, node07 and cp2 as the current staged window; the legacy
+writers stay active during it (bounded dual-write — see `MIGRATION.md`).
 
 ## Components
 
@@ -19,6 +22,7 @@ establishing the parity baseline.
 | `cluster-collector/` | `alloy-events` | Deployment, 1 replica, `Recreate` | Kubernetes events, cluster-wide, exactly one watcher |
 | `talos-syslog/` | (snippet) | gated stage inside `alloy-logs` | Talos node service/kernel logs — **not enabled**, see its README |
 | `canary/podlog-parity/` | `alloy-logs-canary` | generated overlay | Parity measurement on an allowlisted namespace set only |
+| `../alloy-node-logs/` | `alloy-logs-canary` (guarded) | Argo-managed overlay | Promotion stage: all namespaces on worker01, node09, node07, cp2 |
 | `cutover/` | `alloy` (swap) | generated overlay | The reviewed replacement of the active release + Promtail removal patch |
 | `networkpolicies/` | — | additive policies | Scrape/egress allows for the new collectors (PR39 label conventions) |
 
@@ -37,9 +41,15 @@ collect logs; this composition does not duplicate it.
   and an unset value matches nothing (fails closed).
 - Application SDK/OTLP logs (VFO-68/VFO-74 path) must not also print the same
   lines to stdout; that is an onboarding rule recorded in the migration doc.
-- Promtail stays active until the cutover; during the pod-log canary the
-  allowlisted namespaces are deliberately dual-collected for parity
-  measurement and pruned at cutover.
+- Promtail and the legacy API-based Alloy stay active through the promotion
+  window; the promoted guarded canary deliberately dual-collects all
+  namespaces on its four-node hostname allowlist for measurement, with the
+  quantitative rollback thresholds in `MIGRATION.md`. The legacy writers are
+  retired only in the separately gated stages C/D.
+- Trace/span handling: OTLP traces/spans stay on the gateway path (VFO-68).
+  For stdout JSON lines carrying canonical top-level `trace_id`/`span_id`,
+  the collector copies them into Loki structured metadata (line-filterable,
+  never index labels, body preserved); fixture F11 proves it.
 
 ## Talos specifics (measured vs gated)
 
@@ -124,13 +134,17 @@ kustomize, helm, kubeconform):
 2. `tests/check-render.py` asserts ownership/RBAC/security invariants and
    byte-identical config between node-collector, canary, and cutover.
 3. `tests/run-runtime.py` runs the pinned Alloy against the pinned Loki
-   using the rendered config (only discovery, sink URL, path prefix, and
-   retry/poll timings rewritten) through numbered fixtures F1–F9: own-node
-   filtering with stable labels and source timestamps, CRI partial-line
-   reassembly, JSON integrity, multiline folding, rotation without
-   duplicates, restart resume from persisted positions, observable
-   retry-exhaustion drops during a Loki outage with recovery, synthetic
-   secret redaction, and namespace allowlist filtering (not live writer exclusivity).
+    using the rendered config (only discovery, sink URL, path prefix, and
+    retry/poll timings rewritten) through numbered fixtures F1–F11: own-node
+    filtering with stable labels and source timestamps, CRI partial-line
+    reassembly, JSON integrity, multiline folding, rotation without
+    duplicates, restart resume from persisted positions, observable
+    retry-exhaustion drops during a Loki outage with recovery, synthetic
+    secret redaction, namespace allowlist filtering (not live writer
+    exclusivity), control-plane static-pod CRI path selection through the
+    kubelet hex annotations with API-UID fallback, and trace/span structured
+    metadata (index-label exclusion, body preservation, undropped
+    non-JSON lines).
 
 4. `tests/run-events.py` uses a local TLS/authenticated Kubernetes API fixture
    with the real pinned Events informer (including watch-list initial bookmark),

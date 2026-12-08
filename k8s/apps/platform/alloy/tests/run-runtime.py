@@ -15,6 +15,13 @@ shipped one). Numbered scenarios:
   F7 Loki outage: observable retry exhaustion and drops, recovery after
   F8 synthetic secret redaction (generic + source-aware)
   F9 namespace allowlist ownership exclusivity (canary mechanism)
+  F10 control-plane static (mirror) pod CRI path: kubelet-published hex
+      config.hash/config.mirror annotations select the directory UID;
+      non-hex (legacy JSON) values and normal pods fall back to the API UID
+  F11 trace/span structured metadata: canonical JSON trace_id/span_id are
+      attached as structured metadata (line-filterable), the body is
+      preserved, IDs never become stream labels, and non-JSON or key-less
+      lines pass through undropped
 
 Event singleton behavior is a render-level check (no API server here); see
 check-render.py and MIGRATION.md gates.
@@ -160,6 +167,17 @@ compactor:
                 entries.append((stream["stream"], int(ts), line))
         return entries
 
+    def series(self, selector: str, minutes: int = 30):
+        """Index-label sets via the series API (structured metadata absent)."""
+        end = time.time() + 60
+        start = end - minutes * 60
+        q = urllib.parse.quote(selector)
+        data = http_json(
+            f"http://127.0.0.1:{self.port}/loki/api/v1/series"
+            f"?match%5B%5D={q}&start={int(start)}&end={int(end)}"
+        )
+        return data["data"]
+
     def wait_for(self, selector: str, count: int, timeout: float = 60):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -252,7 +270,7 @@ def make_test_config(root: Path, loki_url: str, fast_retry: bool = False) -> str
 
 def inject_targets(cfg: str, targets: list) -> str:
     def hcl(t: dict) -> str:
-        items = ", ".join(f'"{k}" = "{v}"' for k, v in t.items())
+        items = ", ".join(f'"{k}" = {json.dumps(str(v))}' for k, v in t.items())
         return "{ " + items + " }"
 
     rendered = "[\n" + "".join("    " + hcl(t) + ",\n" for t in targets) + "  ]"
@@ -497,6 +515,96 @@ def main() -> int:
     oth = loki.query('{cluster="management", namespace="other"}')
     check(len(oth) == 0, f"F9: non-allowlisted namespace not collected ({len(oth)} entries) — exclusivity mechanism")
     alloy9.stop()
+
+    # ---------------- run 4: F10 static-pod path, F11 trace metadata -------
+    # Promotion shape: NODE_NAME of a control-plane node and the promoted
+    # allowlist value (all namespaces).
+    print("run 4: F10 static-pod CRI path, F11 trace/span structured metadata")
+    static_hash = "0123456789abcdef0123456789abcdef"
+    mirror_hex = "fedcba9876543210fedcba9876543210"
+    legacy_mirror_json = '{"path":"/etc/kubernetes/manifests/etcd.yaml","kind":"ETCD"}'
+
+    # A mirror pod whose API UID drifted from the kubelet-local UID: the CRI
+    # directory is named with the config.hash value, not the API UID. Only
+    # the annotation-driven path rule finds it.
+    f10a = pod_file(root, "cp2", "kube-system", "kube-apiserver-cp2", static_hash, "kube-apiserver")
+    write_lines(f10a, [cri(T0 + timedelta(seconds=40), f"static-hash-{i:02d}") for i in range(3)])
+    t10a = target("kube-system", "kube-apiserver-cp2", "api-uid-drift", "kube-apiserver", "cp2")
+    t10a["__meta_kubernetes_pod_annotation_kubernetes_io_config_hash"] = static_hash
+
+    # config.mirror carrying a hex kubelet UID selects the directory even
+    # without config.hash.
+    f10b = pod_file(root, "cp2", "kube-system", "etcd-cp2", mirror_hex, "etcd")
+    write_lines(f10b, [cri(T0 + timedelta(seconds=40), f"static-mirror-{i:02d}") for i in range(3)])
+    t10b = target("kube-system", "etcd-cp2", "api-uid-2", "etcd", "cp2")
+    t10b["__meta_kubernetes_pod_annotation_kubernetes_io_config_mirror"] = mirror_hex
+
+    # Legacy JSON mirror blob is not hexadecimal: rejected, falls back to the
+    # plain API UID directory.
+    f10c = pod_file(root, "cp2", "kube-system", "scheduler-cp2", "api-uid-3", "kube-scheduler")
+    write_lines(f10c, [cri(T0 + timedelta(seconds=40), f"static-fallback-{i:02d}") for i in range(3)])
+    t10c = target("kube-system", "scheduler-cp2", "api-uid-3", "kube-scheduler", "cp2")
+    t10c["__meta_kubernetes_pod_annotation_kubernetes_io_config_mirror"] = legacy_mirror_json
+
+    # F11: JSON with canonical IDs, JSON without them, and a non-JSON line.
+    trace_id = "11112222333344445555666677778888"
+    span_id = "9999888877776666"
+    f11a = pod_file(root, "cp2", "app-t", "traced-1", "uid-t1", "main")
+    write_lines(f11a, [
+        cri(T0 + timedelta(seconds=41),
+            json.dumps({"level": "info", "msg": "handled", "trace_id": trace_id, "span_id": span_id})),
+    ])
+    f11b = pod_file(root, "cp2", "app-t", "plain-1", "uid-t2", "main")
+    write_lines(f11b, [
+        cri(T0 + timedelta(seconds=41), json.dumps({"level": "info", "msg": "no-ids-here"})),
+        cri(T0 + timedelta(seconds=41), "not json at all {"),
+    ])
+
+    targets10 = [t10a, t10b, t10c,
+                 target("app-t", "traced-1", "uid-t1", "main", "cp2"),
+                 target("app-t", "plain-1", "uid-t2", "main", "cp2")]
+    cfg10 = inject_targets(make_test_config(root, loki_url), targets10)
+    alloy10 = Alloy(cfg10, WORK / "storage-r4", "r4",
+                    {"NODE_NAME": "cp2", "ALLOY_LOGS_NAMESPACE_KEEP": ".*",
+                     "ALLOY_COLLECTOR_ID": "alloy-logs-canary"})
+    alloy10.start()
+
+    print("F10 static-pod CRI path selection")
+    got10a = loki.wait_for('{cluster="management", pod="kube-apiserver-cp2"}', 3, timeout=60)
+    check(len(got10a) == 3 and all(e[2].startswith("static-hash-") for e in got10a),
+          f"F10: config.hash hex annotation selected the drifted-UID directory ({len(got10a)}/3)")
+    got10b = loki.wait_for('{cluster="management", pod="etcd-cp2"}', 3, timeout=30)
+    check(len(got10b) == 3 and all(e[2].startswith("static-mirror-") for e in got10b),
+          f"F10: hex config.mirror annotation selected the directory ({len(got10b)}/3)")
+    got10c = loki.wait_for('{cluster="management", pod="scheduler-cp2"}', 3, timeout=30)
+    check(len(got10c) == 3 and all(e[2].startswith("static-fallback-") for e in got10c),
+          f"F10: non-hex legacy mirror JSON fell back to the API UID ({len(got10c)}/3)")
+
+    print("F11 trace/span structured metadata")
+    traced = loki.wait_for('{cluster="management", pod="traced-1"}', 1, timeout=30)
+    check(len(traced) == 1, f"F11: traced line delivered ({len(traced)})")
+    if traced:
+        check(json.loads(traced[0][2]).get("trace_id") == trace_id,
+              "F11: original JSON body preserved untouched")
+    # Loki 3.x merges structured metadata into the query response's stream
+    # map, so label exclusion is proven at the index instead: a stream
+    # selector on the IDs must match nothing, the series API must not list
+    # them, and only the line filters may resolve them.
+    sel = loki.query(f'{{cluster="management", pod="traced-1", trace_id="{trace_id}"}}')
+    check(len(sel) == 0, f"F11: trace_id is not an index label (selector matched {len(sel)})")
+    series = loki.series('{cluster="management", pod="traced-1"}')
+    series_keys = {k for s in series for k in s}
+    check("trace_id" not in series_keys and "span_id" not in series_keys,
+          f"F11: IDs absent from index labels {sorted(series_keys)}")
+    by_meta = loki.query(f'{{cluster="management", pod="traced-1"}} | trace_id = "{trace_id}"')
+    check(len(by_meta) == 1, "F11: trace_id is queryable as structured metadata")
+    by_span = loki.query(f'{{cluster="management", pod="traced-1"}} | span_id = "{span_id}"')
+    check(len(by_span) == 1, "F11: span_id is queryable as structured metadata")
+    plain = loki.wait_for('{cluster="management", pod="plain-1"}', 2, timeout=30)
+    check(len(plain) == 2, f"F11: key-less JSON and non-JSON lines pass through undropped ({len(plain)}/2)")
+    no_meta = loki.query(f'{{cluster="management", pod="plain-1"}} | trace_id != ""')
+    check(len(no_meta) == 0, f"F11: no empty/absent trace_id metadata invented ({len(no_meta)})")
+    alloy10.stop()
 
     loki.stop()
 
