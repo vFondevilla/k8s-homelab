@@ -3,6 +3,8 @@ kind: ScrapeConfig
 metadata:
   name: external-hosts
   namespace: prom
+  labels:
+    release: kube-prometheus-stack
 spec:
   staticConfigs:
     - targets:
