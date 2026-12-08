@@ -65,6 +65,14 @@ spec:
             matchLabels:
               app.kubernetes.io/name: litellm
               app.kubernetes.io/component: gateway
+        # The isolated VFO-15 canary has a disjoint label so the ordinary
+        # LiteLLM Service cannot select it.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: litellm
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: litellm-trace-canary
       ports:
         - {port: 3900, protocol: TCP}
     - from:
