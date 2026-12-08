@@ -70,13 +70,10 @@ legacy writers and, on the four allowlisted nodes, by the canary. That
 duplication is the measurement; it is bounded to four nodes and must end at
 stage C. No OTLP/gateway/metrics/Events path is touched.
 
-### node08 gap
+### Management node scope
 
-node08 is unreachable and deliberately absent from the allowlist. Its absence
-is a coverage gap, not a parity failure, and must be reported as such. Adding
-node08 requires a separate recovery gate: sustained reachability, kubelet and
-CRI health evidence, then its own pre/post snapshots and fresh-line parity
-before any allowlist change.
+The cutover covers `cp2`, `node07`, `node09`, and `worker01`. The lab owner
+is retiring `node08` from the cluster and excluded it from VFO-69 acceptance.
 
 ### No reboots
 
@@ -160,10 +157,8 @@ files were rotated away.
 
 ## Stage C — retirement (separate PR, stacked on promotion)
 
-Never start stage C before independent per-writer evidence on **ALL**
-reachable nodes (node08 included once its recovery gate passes): fresh-line
-parity per node, stable counters, and the legacy writers' own provenance
-counters. Then, in separate reviewed steps:
+Before stage C, verify fresh-line parity, stable counters and the legacy
+writers' provenance counters on all four retained management nodes. Then, in separate reviewed steps:
 
 1. Narrow the legacy `alloy` management overlay to its existing shared
    `alloy` Namespace only. The ApplicationSet path, the Argo application, and
