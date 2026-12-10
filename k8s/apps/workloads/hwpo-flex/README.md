@@ -12,9 +12,9 @@ The overlay creates resources in the `hwpo-flex` namespace.
 
 ## Image
 
-The management overlay pins `zot.apps.fondevilla.io/hwpo-flex:f7e142a083b7c2783adc4d221b09b6f4bb9a553c`.
+The management overlay uses `zot.apps.fondevilla.io/hwpo-flex:latest`. Kubernetes checks the registry for the current image each time the container starts.
 
-The application repository builds and publishes Linux/amd64 images to Zot. To roll out a release, update the full application commit SHA in the management overlay after the image has been published.
+The application repository builds and publishes Linux/amd64 images to Zot. After publishing a new image under the `latest` tag, restart the deployment to pick it up.
 
 ## Dependencies
 

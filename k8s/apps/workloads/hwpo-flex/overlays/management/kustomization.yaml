@@ -7,8 +7,7 @@ resources:
   - ../../base
 
 images:
-  # Pin the immutable application commit published by the image workflow.
   - name: hwpo-flex
     newName: zot.apps.fondevilla.io/hwpo-flex
-    newTag: f7e142a083b7c2783adc4d221b09b6f4bb9a553c
+    newTag: latest
 
