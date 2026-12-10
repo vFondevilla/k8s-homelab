@@ -33,7 +33,7 @@ spec:
         - name: hwpo-flex
           # Rewritten by the workload overlay to the configured registry/image.
           image: hwpo-flex
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8765
