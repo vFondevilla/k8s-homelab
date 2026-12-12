@@ -11,6 +11,7 @@ spec:
   # Let CNPG provision the database and privileged extensions, not the app.
   owner: hindsight
   databaseReclaimPolicy: retain
+  ensure: absent
   extensions:
     - name: vector
       schema: public
