@@ -1,0 +1,22 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: hindsight-rehearsal
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  cluster:
+    name: hindsight-db
+  name: hindsight_rehearsal
+  # Let CNPG provision the database and privileged extensions, not the app.
+  owner: hindsight
+  databaseReclaimPolicy: retain
+  extensions:
+    - name: vector
+      schema: public
+    - name: pg_trgm
+      schema: public
+    - name: uuid-ossp
+      schema: public
+    - name: btree_gin
+      schema: public
