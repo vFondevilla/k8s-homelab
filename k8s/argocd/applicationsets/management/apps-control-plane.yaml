@@ -35,6 +35,7 @@ spec:
                 - path: k8s/apps/platform/observability-ingress/overlays/codex-agent-lan
                 - path: k8s/apps/platform/observability-preflight/overlays/management
                 - path: k8s/apps/workloads/hwpo-flex/overlays/management
+                - path: k8s/apps/workloads/opengym/overlays/management
                 - path: k8s/apps/platform/external-dns/overlays/management
                 - path: k8s/apps/workloads/home-assistant/overlays/management
                 - path: k8s/apps/platform/loki/overlays/management

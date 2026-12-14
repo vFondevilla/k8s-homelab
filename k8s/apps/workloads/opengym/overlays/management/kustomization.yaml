@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: opengym
+resources:
+  - ../../base
+  - storage.yaml
+  - network-policy.yaml
+  - ingress.yaml
+patches:
+  - path: install-hold.yaml
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: opengym
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                env:
+                  - name: ORIGIN
+                    value: https://opengym.apps.fondevilla.io
+                  - name: RP_ID
+                    value: opengym.apps.fondevilla.io
