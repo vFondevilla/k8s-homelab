@@ -1,0 +1,27 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: opengym
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    ingress.cilium.io/force-https: enabled
+    external-dns.alpha.kubernetes.io/controller: private-only
+    external-dns.alpha.kubernetes.io/hostname: opengym.apps.fondevilla.io
+    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
+spec:
+  ingressClassName: cilium
+  tls:
+    - hosts: [opengym.apps.fondevilla.io]
+      secretName: opengym-tls
+  rules:
+    - host: opengym.apps.fondevilla.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: opengym
+                port:
+                  name: web
