@@ -62,10 +62,9 @@ class OpenGymDeployment(unittest.TestCase):
         containers = {item['name']: item for item in pod['containers']}
         return resources, containers['api'], containers['web']
 
-    def test_install_hold_only_withdraws_ingress_and_stops_writer(self):
+    def test_install_hold_preserves_ingress_and_only_stops_writer(self):
         active, _, _ = self.workload()
         expected = copy.deepcopy(active)
-        del expected['Ingress']
         expected['Deployment']['spec']['replicas'] = 0
         held = render_phase(held=True)
         self.assertEqual(len(held), len(expected))
@@ -145,7 +144,7 @@ class OpenGymDeployment(unittest.TestCase):
         annotations = resources['Ingress']['metadata']['annotations']
         self.assertGreater(int(annotations['argocd.argoproj.io/sync-wave']), 0)
         self.assertEqual(annotations['ingress.cilium.io/force-https'], 'enabled')
-        self.assertEqual(annotations['external-dns.alpha.kubernetes.io/controller'], 'private-only')
+        self.assertNotIn('external-dns.alpha.kubernetes.io/controller', annotations)
         self.assertEqual(annotations['external-dns.alpha.kubernetes.io/cloudflare-proxied'], 'false')
         self.assertEqual(annotations['external-dns.alpha.kubernetes.io/hostname'], config['RP_ID'])
         self.assertEqual(annotations['cert-manager.io/cluster-issuer'], 'letsencrypt-prod')
