@@ -2,10 +2,10 @@
 
 `https://opengym.apps.fondevilla.io` is the confirmed permanent origin for
 LAN-only access. The passkey RP ID is `opengym.apps.fondevilla.io`.
-The first GitOps revision of `in-cluster-opengym` is on **install hold**: zero replicas,
-no Ingress, no certificate request and no DNS publication. A second reviewed
-revision is required to serve traffic. A healthy held application is not a
-working pilot.
+The **install hold** keeps `in-cluster-opengym` at zero replicas. The Cilium
+Ingress stays in place so ExternalDNS publishes the hostname and cert-manager
+requests TLS before the owner is enrolled. A separate reviewed revision starts
+the application. A healthy held application is not a working pilot.
 
 This is separate from `in-cluster-hwpo-flex`. No Flex claim, bridge, active
 training queue, AI provider or real athlete data. Scoped API tokens and MCP
@@ -16,7 +16,7 @@ pilot profile and synthetic workouts until the recovery and completion gates pas
 
 The management ApplicationSet tracks `main` with automatic sync, pruning and
 self-healing. Obtain approval for each revision. Never apply the manifests
-directly. Verify private DNS and LAN isolation **before** enrollment. Keep
+directly. Verify the DNS target and LAN isolation **before** enrollment. Keep
 `ORIGIN`, `RP_ID`, the Ingress host, DNS annotation and TLS hosts aligned.
 A previously registered passkey is not portable to a new RP ID. Render from
 the repository root:
@@ -28,13 +28,17 @@ python3 -m unittest discover -s k8s/tests -p test_opengym.py  # both phases
 ```
 
 On an authorized operator host, set `MGMT_CONTEXT` to the verified management
-context. Run these **new install only** checks in Bash. Stop on any error,
+context. Define `get` and `host` for all phases. Run the inventory checks
+that follow them **only for a new install**. Stop on any error,
 existing ownership or ambiguity; missing read access is not a clean result.
 
 ```bash
 set -euo pipefail
 get() { kubectl --context "${MGMT_CONTEXT:?select the management context}" get "$@"; }
 host=opengym.apps.fondevilla.io
+```
+
+```bash
 get namespace opengym --ignore-not-found -o name | awk 'NF {exit 1}'
 get -n argocd applications.argoproj.io in-cluster-opengym --ignore-not-found -o name | awk 'NF {exit 1}'
 get pv -o json | jq -e 'all(.items[]; .spec.claimRef.namespace != "opengym")'
@@ -58,29 +62,34 @@ comparison. Inspect catch-all routes, tunnels and DNS overrides separately.
 Verify Cilium policy enforcement and the shared ingress VIP on the approved
 LAN. The pod policy permits the ingress identity on web port 8080 only, not
 port 3000. It **cannot** distinguish a LAN user from a WAN user behind that
-ingress. Require confirmation of no public proxy, port-forward or tunnel.
+ingress. Confirm edge and inter-network restrictions for IPv4 and IPv6,
+including access through the shared VIP from untrusted workloads. Require
+confirmation of no public proxy, port-forward or tunnel.
 
-The management ExternalDNS provider uses public Cloudflare zones. Unproxied
-is **not** private DNS. The Ingress controller annotation `private-only`
-opts out of the default `dns-controller`; it does not create a private record.
-Verify the live controller honors that exclusion. Have the owner arrange a
-private record for the shared VIP on the approved resolvers only. Check both
-A and AAAA, including wildcard answers, from inside and outside. `letsencrypt-prod`
-uses DNS-01: activation requires approval for the public challenge TXT and
-certificate transparency disclosure of the hostname, not a public A/AAAA
-record. Stop if that disclosure is unacceptable.
+Management ExternalDNS watches Ingresses and publishes the assigned Cilium
+VIP in Cloudflare (DNS only, proxy disabled). Do not create a manual DNS
+record or hard-code the VIP. The private address can be publicly resolvable;
+network restrictions, not DNS, enforce LAN access. `letsencrypt-prod` uses
+DNS-01 and the hostname appears in certificate transparency logs.
 
 ## First approved sync: hold
 
 Keep `- path: install-hold.yaml` in `overlays/management/kustomization.yaml`.
-Review the diff for exactly the namespace, Cilium policy, retained RWO claim,
-ClusterIP Service and stopped Deployment. There must be no prune, replacement
-or change to Flex. After the approved sync verify zero pods, no Ingress, and
-an independently provisioned `opengym-data` claim. `Immediate` binding means
-no temporary app writer is needed. Retain the PVC/PV UIDs privately.
+For a new install expect the namespace, Cilium policy, retained RWO claim,
+ClusterIP Service, stopped Deployment and Ingress. For an existing held
+installation without a route, the diff should only add the Ingress. Check
+for competing host ownership first. No resources should be pruned or replaced,
+and Flex must remain unchanged. After sync verify zero pods and the separate
+`opengym-data` claim. `Immediate` binding means no temporary app writer is
+needed. Retain the PVC/PV UIDs privately.
 
 ```bash
-get -n opengym pods,ingress -o json | jq -e '.items | length == 0'
+get -n opengym pods -o json | jq -e '.items | length == 0'
+get -n opengym ingress opengym -o wide
+get -n opengym certificate opengym-tls -o json | jq -e 'any(.status.conditions[]; .type == "Ready" and .status == "True")'
+get -n opengym endpointslices -l kubernetes.io/service-name=opengym -o json | jq -e '[.items[].endpoints[]?] == []'
+dig +short "$host" A
+dig +short "$host" AAAA
 get -n opengym pvc opengym-data -o json | jq -e '
   .status.phase == "Bound" and .spec.accessModes == ["ReadWriteOnce"] and
   .spec.storageClassName == "truenas-iscsi" and (.spec.volumeName | length > 0)'
@@ -89,6 +98,10 @@ get pv "$volume" -o json | jq -e '
   .status.phase == "Bound" and .spec.persistentVolumeReclaimPolicy == "Retain" and
   .spec.claimRef.namespace == "opengym" and .spec.claimRef.name == "opengym-data"'
 ```
+
+After DNS propagation, compare the answers with the assigned private Ingress
+address(es). Require a matching address and no unexpected targets. With no
+backends the Ingress may return HTTP 503; do not expect API health yet.
 
 The one API writer owns `/data` as UID/GID 1000. Back up the entire volume,
 including the generated signing secret, profiles, passkeys, logs and uploads.
@@ -128,11 +141,11 @@ ingress, not even briefly. Skip seeding if an owner already exists.
 ## Second approved sync: activate
 
 Remove **only** the `- path: install-hold.yaml` line, not the file. Re-render
-and review: only `replicas: 0 → 1` and one new Ingress should differ. Recheck
+and review: only `replicas: 0 → 1` should differ. Recheck
 host ownership, DNS, edge isolation and claim identities before approval.
-Argo installs the policy before the pod, then the Ingress after readiness.
-Only web is served; nginx proxies `/api` over loopback. Wait for the expected
-revision, Synced/Healthy, one ready pod and a Ready `opengym-tls` certificate.
+The existing Ingress serves only web; nginx proxies `/api` over loopback.
+Wait for the expected revision, Synced/Healthy, one ready pod and a Ready
+`opengym-tls` certificate.
 
 ## Acceptance and rollback
 
@@ -162,8 +175,9 @@ pairing and both records on both devices. Record only revisions and sanitized
 results. Never put passkeys, invites, profiles or raw API responses in issues.
 
 **Stop/rollback:** restore the hold line through an approved Git revision.
-Review that only the Ingress is pruned and the writer goes to zero; verify
-the pod has exited, the route is gone and the same PV and PVC remain Bound.
+Expect only a scale-down to zero and no pruning. Verify the pod has exited,
+the Service has no endpoints and the same PV and PVC remain Bound. Keep the
+Ingress, DNS and TLS in place.
 Never remove the namespace, PVC, PV or ApplicationSet entry. `create-update`
 does not stop an existing Application when its entry disappears.
 

@@ -6,7 +6,6 @@ metadata:
     argocd.argoproj.io/sync-wave: "1"
     cert-manager.io/cluster-issuer: letsencrypt-prod
     ingress.cilium.io/force-https: enabled
-    external-dns.alpha.kubernetes.io/controller: private-only
     external-dns.alpha.kubernetes.io/hostname: opengym.apps.fondevilla.io
     external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
 spec:
