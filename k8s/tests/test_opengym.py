@@ -22,17 +22,21 @@ def container_env(container):
     return {item['name']: item['value'] for item in container['env']}
 
 
-def render_phase(held):
+def render_phase(phase_patch=None):
     overlay = ROOT / OVERLAY
     config = yaml.safe_load((overlay / 'kustomization.yaml').read_text())
-    if ({'path': 'install-hold.yaml'} in config['patches']) == held:
+    phase_files = {'install-hold.yaml', 'owner-signup.yaml'}
+    selected = [item for item in config['patches'] if item.get('path') in phase_files]
+    if len(selected) > 1:
+        raise ValueError('Select only one OpenGym startup phase')
+    requested = [{'path': phase_patch}] if phase_patch else []
+    if selected == requested:
         return render(overlay)
     with tempfile.TemporaryDirectory() as directory:
         component = shutil.copytree(ROOT / COMPONENT, Path(directory) / 'opengym')
         target = component / 'overlays/management'
-        action = 'add' if held else 'remove'
-        subprocess.run(['kustomize', 'edit', action, 'patch', '--path', 'install-hold.yaml'],
-                       cwd=target, check=True)
+        config['patches'] = requested + [item for item in config['patches'] if item not in selected]
+        (target / 'kustomization.yaml').write_text(yaml.safe_dump(config, sort_keys=False))
         return render(target)
 
 
@@ -46,8 +50,8 @@ class OpenGymDeployment(unittest.TestCase):
         self.assertEqual(paths.count(OVERLAY), 1)
         self.assertIn('k8s/apps/workloads/hwpo-flex/overlays/management', paths)
 
-    def workload(self):
-        documents = render_phase(held=False)
+    def workload(self, phase_patch=None):
+        documents = render_phase(phase_patch)
         for resource in documents:
             metadata = resource['metadata']
             if resource['kind'] == 'Namespace':
@@ -66,9 +70,50 @@ class OpenGymDeployment(unittest.TestCase):
         active, _, _ = self.workload()
         expected = copy.deepcopy(active)
         expected['Deployment']['spec']['replicas'] = 0
-        held = render_phase(held=True)
+        held = render_phase('install-hold.yaml')
         self.assertEqual(len(held), len(expected))
         self.assertEqual({item['kind']: item for item in held}, expected)
+
+    def test_owner_signup_changes_only_registration_flags_and_the_data_check(self):
+        signup, signup_api, _ = self.workload('owner-signup.yaml')
+        expected, api, _ = self.workload()
+        flags = {'INVITE_ONLY': '0', 'FIRST_USER_ADMIN': '1'}
+        for item in api['env']:
+            if item['name'] in flags:
+                item['value'] = flags[item['name']]
+        for container in (signup_api, api):
+            container['env'].sort(key=lambda item: item['name'])
+        signup_check, = signup['Deployment']['spec']['template']['spec']['initContainers']
+        expected_check, = expected['Deployment']['spec']['template']['spec']['initContainers']
+        expected_check['command'] = signup_check['command']
+        self.assertEqual(signup, expected)
+
+    def test_owner_signup_accepts_new_storage_and_retries_before_registration(self):
+        resources, _, _ = self.workload('owner-signup.yaml')
+        guard, = resources['Deployment']['spec']['template']['spec']['initContainers']
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+
+            def accepted():
+                return subprocess.run(guard['command'], cwd=data, capture_output=True).returncode == 0
+
+            self.assertTrue(accepted())
+            (data / 'lost+found').mkdir()
+            self.assertTrue(accepted())
+            # Stock 1.4.7 creates these files before anyone has registered.
+            (data / 'secret').write_text('fixture')
+            self.assertTrue(accepted())
+            (data / 'vapid.json').write_text('{}')
+            self.assertTrue(accepted())
+            for name in ('db.json', 'db.json.bak', 'state-old-user.json', '.restore'):
+                with self.subTest(name=name):
+                    path = data / name
+                    path.write_text('fixture')
+                    self.assertFalse(accepted())
+                    self.assertEqual(path.read_text(), 'fixture')
+                    path.unlink()
+            (data / 'secret').write_text('')
+            self.assertFalse(accepted())
 
     def test_isolated_single_writer(self):
         resources, api, web = self.workload()

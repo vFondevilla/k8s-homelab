@@ -2,10 +2,9 @@
 
 `https://opengym.apps.fondevilla.io` is the confirmed permanent origin for
 LAN-only access. The passkey RP ID is `opengym.apps.fondevilla.io`.
-The **install hold** keeps `in-cluster-opengym` at zero replicas. The Cilium
-Ingress stays in place so ExternalDNS publishes the hostname and cert-manager
-requests TLS before the owner is enrolled. A separate reviewed revision starts
-the application. A healthy held application is not a working pilot.
+The install hold provisions DNS, TLS and storage with zero replicas. The
+owner creates the first profile in a browser on the trusted LAN. After
+registration, the same instance runs invite-only on the same volume.
 
 This is separate from `in-cluster-hwpo-flex`. No Flex claim, bridge, active
 training queue, AI provider or real athlete data. Scoped API tokens and MCP
@@ -24,7 +23,7 @@ the repository root:
 ```sh
 kustomize build k8s/argocd
 kustomize build k8s/apps/workloads/opengym/overlays/management
-python3 -m unittest discover -s k8s/tests -p test_opengym.py  # both phases
+python3 -m unittest discover -s k8s/tests -p test_opengym.py
 ```
 
 On an authorized operator host, set `MGMT_CONTEXT` to the verified management
@@ -108,44 +107,31 @@ including the generated signing secret, profiles, passkeys, logs and uploads.
 Retention is not a backup. Use 1Password / External Secrets for any future
 credentials; never put them or enrollment material in Git or Linear.
 
-## First owner, once only
+## Create the owner profile
 
-Keep the cluster locked on every revision. An empty instance cannot issue
-its own first invite. Never turn on open enrollment behind the shared
-ingress, not even briefly. Skip seeding if an owner already exists.
+When the owner is ready, replace the `install-hold.yaml` patch in the
+management Kustomization with `owner-signup.yaml` and merge that revision.
+Argo starts one pod. Signup is open on the trusted LAN until the invite-only
+revision syncs. The first profile created becomes the owner.
 
-1. For a new installation, prepare the first profile **off-cluster** with
-   the rendered image pins and an empty, encrypted, owner-only data directory.
-   Use an isolated workstation, a loopback-only HTTPS proxy and a local-only
-   hostname override. Use the final `ORIGIN` and `RP_ID` with a trusted
-   certificate for that hostname. Do not export the cluster's TLS key. Make
-   sure neither container port is reachable from another machine and no
-   other user can access this workstation. If this is not possible, stop.
-2. Override only `INVITE_ONLY=0` and `FIRST_USER_ADMIN=1` on this private
-   API. Register one owner passkey, verify admin access and exactly one
-   profile, then stop both containers even on failure. Restart against the
-   same directory with the unmodified locked settings. Verify fresh sign-in
-   and HTTP 403 for an uninvited registration. Stop both containers again.
-3. Keep the hold in place. Have the operator seed the bound claim via the
-   approved encrypted restore procedure. Verify the destination has no app
-   files and no writer is running. Transfer the **whole** stopped `/data`, including `secret`,
-   retaining UID/GID 1000 and restrictive modes. Never overlay an existing
-   instance, put profile data in Git, or use the Flex claim. If secure
-   seeding is unavailable, defer enrollment rather than opening sign-up.
-4. Verify the copy, detach the restore mount, and remove the local override
-   and proxy. The read-only `require-seed` init container checks for readable,
-   nonempty `db.json` and `secret` before the API can generate new files. It
-   does not verify the owner or the integrity of a restore. On failure keep
-   the writer stopped; never bypass the check or open registration.
+1. Once the pod is Ready, open `https://opengym.apps.fondevilla.io` in your
+   usual browser on the LAN. Select **Create profile** and save your passkey
+   on your phone, security key or personal passkey manager.
+2. Open **Settings → Account → Admin dashboard** and confirm yours is the
+   only profile. Close registration as soon as the profile exists.
 
-## Second approved sync: activate
+The signup pod accepts the fresh claim and tolerates the files OpenGym
+creates before registration. A replacement signup pod stops if it finds an
+account database or other application data. For an existing owner, use
+invite-only mode directly.
 
-Remove **only** the `- path: install-hold.yaml` line, not the file. Re-render
-and review: only `replicas: 0 → 1` should differ. Recheck
-host ownership, DNS, edge isolation and claim identities before approval.
-The existing Ingress serves only web; nginx proxies `/api` over loopback.
-Wait for the expected revision, Synced/Healthy, one ready pod and a Ready
-`opengym-tls` certificate.
+## Close registration
+
+Remove the `- path: owner-signup.yaml` line from the management
+Kustomization. Merge and wait for Argo to show the revision Synced and
+Healthy. The replacement pod uses the same claim, requires the existing
+database and signing key, and runs with `INVITE_ONLY=1` and
+`FIRST_USER_ADMIN=0`. Sign out and sign back in with the owner's passkey.
 
 ## Acceptance and rollback
 
@@ -167,17 +153,18 @@ from an unapproved network, including the direct VIP with the hostname/SNI;
 NXDOMAIN alone is not proof. Check alternate ingress routes and direct pod
 ports from an untrusted workload. Stop on unexpected access.
 
-Dispose of staging copies securely. Issue one single-use invite, verify the
-pilot is not an admin, pair the phone and browser and complete initial sync.
+Issue one single-use invite, verify the pilot is not an admin, pair the phone
+and browser and complete initial sync.
 Create a synthetic routine and finished workout. After an approved GitOps
 pod replacement, verify a new pod UID, unchanged PVC/PV UIDs, fresh login,
 pairing and both records on both devices. Record only revisions and sanitized
 results. Never put passkeys, invites, profiles or raw API responses in issues.
 
-**Stop/rollback:** restore the hold line through an approved Git revision.
-Expect only a scale-down to zero and no pruning. Verify the pod has exited,
-the Service has no endpoints and the same PV and PVC remain Bound. Keep the
-Ingress, DNS and TLS in place.
+To stop at either stage, select `install-hold.yaml` as the only phase patch
+through Git. This stops the writer and restores the invite-only settings.
+Verify the pod has exited, the Service has no endpoints and the same PV and
+PVC remain Bound. Resume an enrolled installation by removing the hold
+patch. Keep the Ingress, DNS and TLS in place.
 Never remove the namespace, PVC, PV or ApplicationSet entry. `create-update`
 does not stop an existing Application when its entry disappears.
 
