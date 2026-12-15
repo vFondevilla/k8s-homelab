@@ -73,8 +73,12 @@ least 4 GiB, apply, and set recording retention for the available space.
 
 ## Deployed certificate and DNS
 
-The pilot uses CT 105 at `10.1.0.81`. The UniFi gateway serves its LAN A
-record. The `homelab` Kubernetes context holds the Certificate
+The pilot uses CT 105 at `10.1.0.81`. UniFi serves the LAN A record for
+`warpgate.fondevilla.io`. ExternalDNS publishes the same private address in
+Cloudflare as a DNS-only A record. If `guest_ip` changes, update both UniFi
+and [the static DNS records](../../../../k8s/apps/platform/external-dns/overlays/management/records-values.yaml).
+
+The `homelab` Kubernetes context holds the Certificate
 `warpgate/warpgate`, issued through `letsencrypt-prod`. After cert-manager
 renews it, refresh the local inputs from the stack directory, then run the
 stack plan and apply to install the renewed certificate in the guest.
