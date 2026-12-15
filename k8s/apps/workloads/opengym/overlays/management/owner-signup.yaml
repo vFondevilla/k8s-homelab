@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opengym
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - name: INVITE_ONLY
+              value: "0"
+            - name: FIRST_USER_ADMIN
+              value: "1"
+      initContainers:
+        - name: check-data
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              # OpenGym 1.4.7 writes its signing and push keys before the first signup.
+              existing=$(find . -mindepth 1 -maxdepth 1 \
+                ! \( -type d -name lost+found \) \
+                ! \( -type f -size +0c \( -name secret -o -name vapid.json \) \) -print)
+              if [ -n "$existing" ]; then
+                echo 'Owner signup requires an unused volume. Select invite-only mode for an existing profile.' >&2
+                exit 1
+              fi
