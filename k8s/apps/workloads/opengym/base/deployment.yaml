@@ -46,7 +46,7 @@ spec:
             - name: PASSWORD_LOGIN
               value: "0"
             - name: API_TOKENS
-              value: "off"
+              value: "on"
             - name: MCP
               value: "off"
             - name: TRUST_PROXY
