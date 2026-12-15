@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: alloy-tenant-node
+  labels:
+    fleet.fondevilla.io/component: observability-node-collection
+    # hostPath access to /var/log/pods and the narrowly scoped CAP_CHOWN
+    # init container cannot pass restricted or baseline PSA. This isolated
+    # namespace is the explicit exception; its only workload is the node
+    # log DaemonSet. Its manifests retain constrained container contexts;
+    # privileged PSA does not enforce those narrower limits. Talos PSS must admit this
+    # namespace before onboarding; no live policy is changed here.
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

@@ -1,0 +1,106 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alloy-tenant-collectors-egress
+  namespace: alloy
+spec:
+  # Final release selectors only (no wildcard alloy match): the two
+  # staged tenant collector releases plus KSM.
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/instance
+        operator: In
+        values:
+          - alloy-tenant-logs
+          - alloy-tenant-cluster
+          - kube-state-metrics
+  policyTypes:
+    - Egress
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Kubernetes API traffic (events watcher, discovery, bearer auth).
+    # Tenant clusters here are Kamaji-hosted: the API server is OUTSIDE
+    # the cluster, so it cannot be selected by pod/namespace selectors.
+    # 443+6443 to any destination is the coarse expression; onboarding
+    # must verify the cluster's actual API endpoint and replace this with
+    # the control-plane CIDR where the CNI supports ipBlock pinning.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
+    # kube-state-metrics scrape target (in-cluster).
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: kube-state-metrics
+      ports:
+        - port: 8080
+          protocol: TCP
+    # Central telemetry proxy (PR39): remote-write, Loki push and OTLP
+    # over HTTPS. The proxy lives outside the tenant cluster on the
+    # management/Tailscale side. ONBOARDING GATE: replace the placeholder
+    # Tailscale range with the verified proxy address/CIDR per cluster;
+    # do not ship 0.0.0.0/0 here for the proxy path.
+    - to:
+        - ipBlock:
+            cidr: 100.64.0.0/10
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# Kubelet/cAdvisor scraping targets node IPs (port 10250), which
+# NetworkPolicy cannot express (nodes are not pods). On CNIs that
+# enforce egress by default (e.g. Cilium with enable-default-deny), an
+# additional CNI-native policy allowing egress to the cluster's node
+# addresses on 10250 is required. That policy is CNI-specific and is an
+# explicit per-cluster onboarding gate; it is intentionally not faked
+# here with a generic ipBlock.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alloy-tenant-node-egress
+  namespace: alloy-tenant-node
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: alloy-tenant-logs
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
+    - to:
+        - ipBlock:
+            cidr: 100.64.0.0/10
+      ports:
+        - {port: 443, protocol: TCP}

@@ -1,0 +1,33 @@
+# Staged VFO-70 kube-state-metrics for tenant/VPS clusters. Tenant
+# clusters do not run kube-prometheus-stack, so this composition deploys
+# the single KSM instance that alloy-tenant-cluster scrapes. One owner:
+# no other component may scrape or deploy KSM in these clusters.
+image:
+  registry: registry.k8s.io
+  repository: kube-state-metrics/kube-state-metrics
+  tag: v2.15.0
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 96Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  fsGroup: 65534
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+telemetryPort: 8080
