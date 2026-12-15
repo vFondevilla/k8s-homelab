@@ -1,0 +1,4 @@
+# Replace with the address reserved in your LAN IPAM/DHCP configuration.
+guest_ip        = "10.1.0.REPLACE"
+tls_certificate = "/absolute/path/to/warpgate-fullchain.pem"
+tls_key         = "/absolute/path/to/warpgate-key.pem"
