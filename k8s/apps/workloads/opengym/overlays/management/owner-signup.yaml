@@ -12,6 +12,8 @@ spec:
               value: "0"
             - name: FIRST_USER_ADMIN
               value: "1"
+            - name: API_TOKENS
+              value: "off"
       initContainers:
         - name: check-data
           command:

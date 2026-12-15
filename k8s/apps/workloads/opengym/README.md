@@ -6,10 +6,11 @@ The install hold provisions DNS, TLS and storage with zero replicas. The
 owner creates the first profile in a browser on the trusted LAN. After
 registration, the same instance runs invite-only on the same volume.
 
-This is separate from `in-cluster-hwpo-flex`. No Flex claim, bridge, active
-training queue, AI provider or real athlete data. Scoped API tokens and MCP
-are explicitly off; native device pairing is independent. Use a disposable
-pilot profile and synthetic workouts until the recovery and completion gates pass.
+OpenGym uses separate storage from `in-cluster-hwpo-flex`. After enrollment,
+a profile can create a scoped REST API token in **Settings → Integrations →
+API tokens**. For importing saved routines, give **Plans & routines** the
+**Change directly** permission and leave the other categories off. The
+pilot uses Flex for workout order and completion. MCP is disabled.
 
 ## Before merging
 

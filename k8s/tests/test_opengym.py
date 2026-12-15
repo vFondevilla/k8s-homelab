@@ -74,10 +74,10 @@ class OpenGymDeployment(unittest.TestCase):
         self.assertEqual(len(held), len(expected))
         self.assertEqual({item['kind']: item for item in held}, expected)
 
-    def test_owner_signup_changes_only_registration_flags_and_the_data_check(self):
+    def test_owner_signup_changes_only_account_flags_and_the_data_check(self):
         signup, signup_api, _ = self.workload('owner-signup.yaml')
         expected, api, _ = self.workload()
-        flags = {'INVITE_ONLY': '0', 'FIRST_USER_ADMIN': '1'}
+        flags = {'INVITE_ONLY': '0', 'FIRST_USER_ADMIN': '1', 'API_TOKENS': 'off'}
         for item in api['env']:
             if item['name'] in flags:
                 item['value'] = flags[item['name']]
@@ -181,8 +181,8 @@ class OpenGymDeployment(unittest.TestCase):
         config = container_env(api)
         self.assertEqual(config['RP_ID'], 'opengym.apps.fondevilla.io')
         self.assertEqual(config['INVITE_ONLY'], '1')
-        for flag in ('API_TOKENS', 'MCP'):
-            self.assertEqual(config[flag], 'off')
+        self.assertEqual(config['API_TOKENS'], 'on')
+        self.assertEqual(config['MCP'], 'off')
         for flag in ('FIRST_USER_ADMIN', 'PASSWORD_LOGIN', 'ALLOW_GUEST', 'TRUST_PROXY'):
             self.assertEqual(config[flag], '0')
         ingress = resources['Ingress']['spec']
