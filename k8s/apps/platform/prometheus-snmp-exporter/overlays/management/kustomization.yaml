@@ -3,6 +3,8 @@ kind: Kustomization
 namespace: prom
 resources:
   - ../../base
+  - external-secret.yaml
+  - self-monitor.yaml
 helmCharts:
   - name: prometheus-snmp-exporter
     repo: https://prometheus-community.github.io/helm-charts

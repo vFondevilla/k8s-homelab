@@ -1,0 +1,81 @@
+fullnameOverride: blackbox-exporter
+
+config:
+  modules:
+    icmp_ping:
+      prober: icmp
+      timeout: 5s
+      icmp:
+        preferred_ip_protocol: ip4
+    tcp_connect:
+      prober: tcp
+      timeout: 5s
+      tcp:
+        preferred_ip_protocol: ip4
+    http_2xx:
+      prober: http
+      timeout: 10s
+      http:
+        preferred_ip_protocol: ip4
+        valid_http_versions:
+          - HTTP/1.1
+          - HTTP/2.0
+        # Health probes must observe the endpoint itself. A login redirect is
+        # not a healthy response, so do not follow redirects.
+        follow_redirects: false
+        fail_if_body_matches_regexp:
+          - "(?i)login|sign.?in"
+    # DNS probes validate that the in-cluster resolver can resolve the lab
+    # service names the stack depends on. The resolver target is the
+    # kube-dns service; the answer must be non-empty.
+    dns_resolve_grafana:
+      prober: dns
+      timeout: 5s
+      dns:
+        transport_protocol: udp
+        preferred_ip_protocol: ip4
+        query_name: grafana.prod.fondevilla.io
+        query_type: A
+        validate_answer_rrs:
+          fail_if_not_matches_regexp:
+            - "(?s)\\sA\\s+([0-9]{1,3}\\.){3}[0-9]{1,3}\\b"
+    dns_resolve_argo:
+      prober: dns
+      timeout: 5s
+      dns:
+        transport_protocol: udp
+        preferred_ip_protocol: ip4
+        query_name: argo.cp.fondevilla.io
+        query_type: A
+        validate_answer_rrs:
+          fail_if_not_matches_regexp:
+            - "(?s)\\sA\\s+([0-9]{1,3}\\.){3}[0-9]{1,3}\\b"
+    dns_resolve_litellm:
+      prober: dns
+      timeout: 5s
+      dns:
+        transport_protocol: udp
+        preferred_ip_protocol: ip4
+        query_name: litellm.apps.fondevilla.io
+        query_type: A
+        validate_answer_rrs:
+          fail_if_not_matches_regexp:
+            - "(?s)\\sA\\s+([0-9]{1,3}\\.){3}[0-9]{1,3}\\b"
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+  # Unprivileged ICMP (ping_group_range) keeps all capabilities dropped and
+  # stays compatible with the restricted Pod Security Standard. Not allowed
+  # with hostNetwork; the staged design probes from the cluster network.
+  sysctls:
+    - name: net.ipv4.ping_group_range
+      value: "0 2147483647"
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi

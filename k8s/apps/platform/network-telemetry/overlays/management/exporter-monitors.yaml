@@ -1,0 +1,41 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: blackbox-exporter-self
+  namespace: network-telemetry
+  labels:
+    prometheus: kube-prometheus
+spec:
+  namespaceSelector:
+    matchNames: [network-telemetry]
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: blackbox
+      app.kubernetes.io/name: prometheus-blackbox-exporter
+  jobLabel: app.kubernetes.io/name
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: alloy-syslog-self
+  namespace: network-telemetry
+  labels:
+    prometheus: kube-prometheus
+spec:
+  namespaceSelector:
+    matchNames: [network-telemetry]
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: network-syslog
+      app.kubernetes.io/name: alloy
+  jobLabel: app.kubernetes.io/name
+  endpoints:
+    - port: http-metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

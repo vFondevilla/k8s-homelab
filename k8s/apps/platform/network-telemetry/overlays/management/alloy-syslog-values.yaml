@@ -1,0 +1,221 @@
+# Staged syslog collector for network devices (VFO-72).
+# Chart pin matches the existing platform Alloy (chart 0.12.0, Alloy v1.7.0).
+crds:
+  create: false
+
+controller:
+  type: deployment
+  replicas: 1
+  volumes:
+    extra:
+      - name: syslog-tls
+        secret:
+          secretName: syslog-tls
+          optional: false
+
+alloy:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  mounts:
+    extra:
+      - name: syslog-tls
+        mountPath: /etc/syslog-tls
+        readOnly: true
+  configMap:
+    content: |
+      // Network device syslog collector (VFO-72). Staged: not registered for sync.
+      // Receives TCP syslog from enumerated devices. The transport allowlist is
+      // enforced by /32 NetworkPolicy rules and LoadBalancer source preservation,
+      // not by this config (see README rollout gates).
+
+      // Promote parsed syslog fields (internal __syslog_message_* labels) to real
+      // labels. severity and facility arrive as normalized names.
+      prometheus.relabel "syslog_fields" {
+        forward_to = []
+
+        rule {
+          source_labels = ["__syslog_message_hostname"]
+          target_label  = "host"
+        }
+        rule {
+          source_labels = ["__syslog_connection_ip_address"]
+          target_label  = "source_ip"
+        }
+        rule {
+          source_labels = ["source_ip"]
+          regex         = ".*"
+          target_label  = "device"
+          replacement   = "unknown"
+        }
+        rule {
+          source_labels = ["source_ip"]
+          regex         = "10\\.1\\.0\\.1"
+          target_label  = "device"
+          replacement   = "unifi-gateway"
+        }
+        rule {
+          source_labels = ["source_ip"]
+          regex         = "10\\.1\\.0\\.147"
+          target_label  = "device"
+          replacement   = "unifi-core-switch"
+        }
+        rule {
+          source_labels = ["source_ip"]
+          regex         = "10\\.1\\.0\\.254"
+          target_label  = "device"
+          replacement   = "mikrotik-storage-switch"
+        }
+        rule {
+          source_labels = ["__syslog_message_severity"]
+          target_label  = "severity"
+        }
+        rule {
+          source_labels = ["__syslog_message_facility"]
+          target_label  = "facility"
+        }
+        rule {
+          source_labels = ["__syslog_message_app_name"]
+          target_label  = "appname"
+        }
+        rule {
+          source_labels = ["__syslog_message_proc_id"]
+          target_label  = "procid"
+        }
+        rule {
+          source_labels = ["__syslog_message_msg_id"]
+          target_label  = "msgid"
+        }
+        rule {
+          source_labels = ["host"]
+          regex         = "(?i).*(password|passwd|community|token|secret|api[_-]?key|authorization|bearer|sk-).*"
+          target_label  = "host"
+          replacement   = "[REDACTED]"
+        }
+        rule {
+          source_labels = ["appname"]
+          regex         = "(?i).*(password|passwd|community|token|secret|api[_-]?key|authorization|bearer|sk-).*"
+          target_label  = "appname"
+          replacement   = "[REDACTED]"
+        }
+        rule {
+          source_labels = ["procid"]
+          regex         = "(?i).*(password|passwd|community|token|secret|api[_-]?key|authorization|bearer|sk-).*"
+          target_label  = "procid"
+          replacement   = "[REDACTED]"
+        }
+        rule {
+          source_labels = ["msgid"]
+          regex         = "(?i).*(password|passwd|community|token|secret|api[_-]?key|authorization|bearer|sk-).*"
+          target_label  = "msgid"
+          replacement   = "[REDACTED]"
+        }
+      }
+
+      loki.source.syslog "devices" {
+        forward_to    = [loki.process.devices.receiver]
+        relabel_rules = prometheus.relabel.syslog_fields.rules
+
+        // Legacy BSD (RFC 3164) devices. Assign each device to a listener only
+        // after its syslog format is verified live (see README rollout gates).
+        listener {
+          address                = "0.0.0.0:60514"
+          protocol               = "tcp"
+          syslog_format          = "rfc3164"
+          idle_timeout           = "5m"
+          // RFC 3164 timestamps carry no year; with the pinned Alloy 1.7 the
+          // incoming-timestamp path yields year-zero entries that Loki rejects.
+          // Receive time is used instead (trusted, monotonic). Revisit on Alloy
+          // upgrade (rfc3164_default_to_current_year exists in newer releases).
+          use_incoming_timestamp = false
+          labels = {
+            service     = "syslog",
+            cluster     = "management",
+            environment = "lab",
+          }
+        }
+
+        // RFC 5424 devices (preferred where the device supports it).
+        listener {
+          address                = "0.0.0.0:60614"
+          protocol               = "tcp"
+          syslog_format          = "rfc5424"
+          idle_timeout           = "5m"
+          use_incoming_timestamp = true
+          labels = {
+            service     = "syslog",
+            cluster     = "management",
+            environment = "lab",
+          }
+          // Real server-side TLS endpoint. Certificate/key are supplied by
+          // ESO; the Secret is required before this Deployment can start.
+          tls_config {
+            cert_file = "/etc/syslog-tls/tls.crt"
+            key_file  = "/etc/syslog-tls/tls.key"
+          }
+        }
+      }
+
+      loki.process "devices" {
+        forward_to = [loki.write.loki.receiver]
+
+        // Device identity is assigned by the source-IP relabel mapping above,
+        // never from the message hostname.
+        // Best-effort credential redaction; quoted values retain JSON syntax.
+        // Header metadata is sanitized in relabel rules, before it is exported.
+        stage.replace {
+          expression = "(?i)Bearer\\s+([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)\"?\\s*[:=]\\s*\"((?:\\\\.|[^\"\\\\])*)\""
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)'?\\s*[:=]\\s*'([^']*)'"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(?i)(?:password|passwd|community|token|secret|api[_-]?key|authorization|access[_-]?token|session[_-]?token)[\"\\x27]?\\s*[:=]\\s*([^\\s\"\\x27,;]+)"
+          replace    = "[REDACTED]"
+        }
+        stage.replace {
+          expression = "(sk-[A-Za-z0-9_-]+)"
+          replace    = "[REDACTED]"
+        }
+
+        // Keep Loki's native indexed label contract (service, cluster,
+        // environment). Identity, severity and message fields remain searchable
+        // structured metadata rather than introducing a new indexed label set.
+        stage.structured_metadata {
+          values = {
+            syslog_source_ip = "source_ip",
+            syslog_device    = "device",
+            syslog_severity  = "severity",
+            syslog_host     = "host",
+            syslog_facility = "facility",
+            syslog_appname  = "appname",
+            syslog_procid   = "procid",
+            syslog_msgid    = "msgid",
+          }
+        }
+        stage.label_drop {
+          values = ["source_ip", "device", "severity", "host", "facility", "appname", "procid", "msgid"]
+        }
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url = "http://loki.loki.svc.cluster.local:3100/loki/api/v1/push"
+          remote_timeout = "10s"
+          batch_wait = "1s"
+          batch_size = "1MiB"
+          min_backoff_period = "500ms"
+          max_backoff_period = "5s"
+          max_backoff_retries = 5
+        }
+      }

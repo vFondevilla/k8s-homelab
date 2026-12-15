@@ -1,0 +1,11 @@
+apiVersion: builtin
+kind: PatchTransformer
+metadata:
+  name: pool-cluster-scope
+patch: |-
+  - op: remove
+    path: /metadata/namespace
+target:
+  group: cilium.io
+  kind: CiliumLoadBalancerIPPool
+  name: network-telemetry-lb-ip-pool
