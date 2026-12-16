@@ -4,8 +4,12 @@
   become: false
   gather_facts: true
   vars:
+    gx10_qwen_base_image: vllm/vllm-openai@sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67
     gx10_qwen_revision: 4d35041fcd017a5608bd83bb65388757919d029c
     gx10_qwen_model_cache: '{{ ansible_facts.user_dir }}/.cache/huggingface/hub'
+    gx10_qwen_draft: models--RadixArk--Qwen4-35B-A3B-Dflash2/snapshots/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7
+    gx10_qwen_dockerfile: "{{ lookup('ansible.builtin.template', 'gx10-qwen4.Dockerfile.j2') }}"
+    gx10_qwen_dflash_image: "gx10-qwen4:{{ (gx10_qwen_dockerfile | hash('sha256'))[:16] }}"
 
   pre_tasks:
     - name: Require a single inference service selection
@@ -15,6 +19,10 @@
     - name: Skip Qwen when DS4 is selected
       ansible.builtin.meta: end_host
       when: gx10_inference_service == 'ds4'
+
+    - name: Require a supported Qwen decoder
+      ansible.builtin.assert:
+        that: gx10_qwen_decoder in ['dflash', 'mtp']
 
   tasks:
     - name: Inspect the pinned Qwen model snapshot
@@ -30,6 +38,46 @@
       ansible.builtin.assert:
         that: gx10_qwen_snapshot.stat.isreg | default(false)
         fail_msg: 'Restore the cached Qwen4 model revision {{ gx10_qwen_revision }} before reconciling the service.'
+
+    - name: Prepare DFlash2 before changing either inference service
+      when: gx10_qwen_decoder == 'dflash'
+      block:
+        - name: Checksum the pinned offline DFlash2 snapshot
+          ansible.builtin.stat:
+            path: '{{ gx10_qwen_model_cache }}/{{ gx10_qwen_draft }}/{{ item.name }}'
+            follow: true
+            checksum_algorithm: sha256
+            get_mime: false
+            get_attributes: false
+          loop:
+            - name: config.json
+              sha256: 62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f
+            - name: model.safetensors
+              sha256: 50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d
+          register: gx10_qwen_draft_files
+
+        - name: Require both DFlash2 files at the expected revision
+          ansible.builtin.assert:
+            that: item.stat.checksum | default('') == item.item.sha256
+            quiet: true
+            fail_msg: 'Restore {{ gx10_qwen_draft }}/{{ item.item.name }} in the Hugging Face cache. See ansible/gx10.md.'
+          loop: '{{ gx10_qwen_draft_files.results }}'
+          loop_control:
+            label: '{{ item.item.name }}'
+
+        - name: Check for the image tagged by the Dockerfile hash
+          community.docker.docker_image_info:
+            name: '{{ gx10_qwen_dflash_image }}'
+          register: gx10_qwen_local_image
+
+        # Send only the Dockerfile. No build context or model files are needed.
+        - name: Build the local vLLM image when the recipe changes
+          ansible.builtin.command:
+            argv: [docker, build, --tag, '{{ gx10_qwen_dflash_image }}', '-']
+            stdin: '{{ gx10_qwen_dockerfile }}'
+            stdin_add_newline: false
+          when: not gx10_qwen_local_image.images
+          changed_when: true
 
     - name: Inspect the Qwen container before reconciliation
       community.docker.docker_container_info:
@@ -56,13 +104,8 @@
       when: gx10_qwen_ds4_unit.stat.exists
 
     - name: Reconcile the Qwen vLLM container and its restart policy
-      community.docker.docker_container:
-        name: qwen4-gx10
-        image: vllm/vllm-openai@sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67
-        state: "{{ 'started' if not gx10_qwen_existing.exists or gx10_qwen_existing.container.State.Running else 'present' }}"
-        restart_policy: unless-stopped
-        command_handling: correct
-        command:
+      vars:
+        gx10_qwen_common_args:
           - Qwen/Qwen4-35B-A3B-FP8
           - --revision
           - '{{ gx10_qwen_revision }}'
@@ -73,7 +116,7 @@
           - --tensor-parallel-size
           - '1'
           - --max-model-len
-          - auto
+          - "{{ '1048576' if gx10_qwen_decoder == 'dflash' else 'auto' }}"
           - --max-num-seqs
           - '4'
           - --max-num-batched-tokens
@@ -84,14 +127,51 @@
           - --kv-cache-dtype
           - fp8
           - --gpu-memory-utilization
-          - '0.90'
+          - "{{ '0.83' if gx10_qwen_decoder == 'dflash' else '0.90' }}"
           - --enable-auto-tool-choice
           - --tool-call-parser
           - qwen4
           - --reasoning-parser
           - qwen4
+        gx10_qwen_mtp_args:
           - --speculative-config
           - '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
+        gx10_qwen_target_quantization:
+          targets:
+            're:.*\.linear_attn\.(in_proj_qkvz|out_proj)$': fp8_per_block
+            're:.*\.mlp\.shared_expert\.(gate_up_proj|down_proj)$': fp8_per_block
+            're:.*\.self_attn\.(qkv_proj|o_proj)$': fp8_per_block
+            're:.*hyper_connection.*\.input_mix_weight_up$': fp8_per_block
+        gx10_qwen_speculation:
+          method: dflash
+          model: '/root/.cache/huggingface/hub/{{ gx10_qwen_draft }}'
+          num_speculative_tokens: 3
+          draft_sample_method: probabilistic
+          rejection_sample_method: block
+          # Keep the draft attention cache separate from the FP8 target cache.
+          kv_cache_dtype: bfloat16
+          draft_lm_head_quantization: fp8
+          quantization_config:
+            targets:
+              're:.*\.mlp\.(gate_up_proj|down_proj)$': fp8_per_block
+              're:.*\.fc$': fp8_per_block
+        gx10_qwen_dflash_args:
+          - --dtype
+          - bfloat16
+          - --moe-backend
+          - marlin
+          - --quantization-config
+          - '{{ gx10_qwen_target_quantization | to_json }}'
+          - --speculative-config
+          - '{{ gx10_qwen_speculation | to_json }}'
+      community.docker.docker_container:
+        name: qwen4-gx10
+        image: "{{ gx10_qwen_dflash_image if gx10_qwen_decoder == 'dflash' else gx10_qwen_base_image }}"
+        pull: "{{ 'never' if gx10_qwen_decoder == 'dflash' and not ansible_check_mode else 'missing' }}"
+        state: "{{ 'started' if not gx10_qwen_existing.exists or gx10_qwen_existing.container.State.Running else 'present' }}"
+        restart_policy: unless-stopped
+        command_handling: correct
+        command: "{{ gx10_qwen_common_args + (gx10_qwen_dflash_args if gx10_qwen_decoder == 'dflash' else gx10_qwen_mtp_args) }}"
         env:
           HF_HUB_OFFLINE: '1'
           VLLM_USE_RUST_FRONTEND: '1'
@@ -120,7 +200,7 @@
       until: >-
         gx10_qwen_api.status == 200 and
         'qwen4-35b-a3b-fp8' in (gx10_qwen_api.json.data | map(attribute='id') | list)
-      retries: 48
+      retries: 120
       delay: 5
       when: not ansible_check_mode and gx10_qwen_container.container.State.Running
 
