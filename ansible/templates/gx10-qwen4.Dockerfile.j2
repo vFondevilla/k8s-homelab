@@ -1,0 +1,14 @@
+FROM {{ gx10_qwen_base_image }}
+
+# Preston Logan's FP8 v1.1.0 patch checks the original vLLM files before editing.
+# Apply it at build time so an incompatible image fails before we stop inference.
+ADD --checksum=sha256:31ccb4c09107d563e8962e7ea5f2566f332b2bcde57f6d523e5333f785e58682 \
+    https://raw.githubusercontent.com/prestonlogan/Qwen4-35B-FP8-Single-DGX-Spark/a58e86815e862d7aecbb29b45403b79da3627299/tools/apply_dflash2_taps.py \
+    /tmp/apply_dflash2_taps.py
+RUN --network=none python3 /tmp/apply_dflash2_taps.py && rm /tmp/apply_dflash2_taps.py
+
+# Use Humming for the FP8 linear layers and Marlin without atomic adds for MoE.
+ENV VLLM_MARLIN_USE_ATOMIC_ADD=0 \
+    VLLM_DISABLED_KERNELS=FlashInferFp8DeepGEMMDynamicBlockScaledKernel,DeepGemmFp8BlockScaledMMKernel,CutlassFp8BlockScaledMMKernel,B12xFp8BlockScaledMMKernel,MarlinFP8ScaledMMLinearKernel \
+    QWEN4_DFLASH_TRIM_VOCAB=65536 \
+    QWEN4_DFLASH_TRIM_QUANT=fp8
