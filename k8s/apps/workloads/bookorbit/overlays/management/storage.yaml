@@ -1,0 +1,73 @@
+# BookOrbit mounts this dedicated iSCSI volume at /data. CloudNativePG
+# requests its own volume through the same retained storage class.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bookorbit-data
+  namespace: bookorbit
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    app.kubernetes.io/name: bookorbit
+    app.kubernetes.io/component: data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi
+  resources:
+    requests:
+      storage: 10Gi
+---
+# Read-only reference to the Calibre library export on the TrueNAS NFS
+# server (NFSv4.1). Calibre keeps owning its database, claim and files; this
+# separate retained volume must never be reused as a write target. The export
+# needs a read-only NAS identity for the cluster subnets (see README).
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: bookorbit-calibre-library
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    app.kubernetes.io/name: bookorbit
+    app.kubernetes.io/component: library
+spec:
+  capacity:
+    storage: 100Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadOnlyMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: bookorbit
+    name: bookorbit-calibre-library
+  mountOptions:
+    - nfsvers=4.1
+    - ro
+  nfs:
+    server: 10.1.0.3
+    path: /mnt/flash/k8s_static_pv/calibre-library
+    readOnly: true
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bookorbit-calibre-library
+  namespace: bookorbit
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    app.kubernetes.io/name: bookorbit
+    app.kubernetes.io/component: library
+spec:
+  accessModes:
+    - ReadOnlyMany
+  storageClassName: ""
+  volumeName: bookorbit-calibre-library
+  resources:
+    requests:
+      storage: 100Gi

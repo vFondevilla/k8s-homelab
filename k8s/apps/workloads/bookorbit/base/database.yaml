@@ -1,0 +1,43 @@
+# Dedicated single-instance CloudNativePG cluster for BookOrbit. The CNPG
+# operator generates the bookorbit-db-app Secret (username/password) that the
+# app consumes through POSTGRES_PASSWORD_FILE. The owner is a non-superuser
+# created by initdb.
+#
+# CNPG creates and owns its instance PVCs on the management cluster's
+# existing TrueNAS iSCSI storage class.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: bookorbit-db
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  instances: 1
+  # Same pinned CNPG image as the other management clusters; the standard
+  # tag is reused so Renovate-style bumps stay consistent repo-wide. It
+  # includes pgvector, which BookOrbit requires.
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.4-standard-trixie@sha256:ebf3919504d7523a63e8e2fee9b051211de714644b36469275558c624afd50ec
+  bootstrap:
+    initdb:
+      database: bookorbit
+      owner: bookorbit
+      # CNPG generates the bookorbit-db-app Secret with application credentials.
+      dataChecksums: true
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+        - CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+        - CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public;
+        - CREATE EXTENSION IF NOT EXISTS unaccent WITH SCHEMA public;
+  enableSuperuserAccess: false
+  storage:
+    storageClass: truenas-iscsi
+    size: 20Gi
+    resizeInUseVolumes: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi

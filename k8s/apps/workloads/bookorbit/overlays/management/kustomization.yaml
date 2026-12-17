@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: bookorbit
+resources:
+  - ../../base
+  - storage.yaml
+  - network-policy.yaml
+  - ingress.yaml
+patches:
+  # Staging hold; see install-hold.yaml and README.md before removing it.
+  - path: install-hold.yaml
