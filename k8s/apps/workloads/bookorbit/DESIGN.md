@@ -1,16 +1,18 @@
 # BookOrbit for a Kindle running KOReader
 
-**Start with private access.** Use the BookOrbit plugin on the Kindle to
-browse, download and sync. At home the Kindle uses ordinary Wi-Fi. Away from
-home it joins a travel router that runs Tailscale. The same saved address works
-in both places. No BookOrbit endpoint needs to be public.
+**Home Wi-Fi is active.** The Kindle uses the private reader gateway without
+a DHCP reservation. The web and reader hosts are limited to the home LANs.
+The options below describe future travel access. No public tunnel is enabled.
 
-**Remote pilot blocked as of 17 December 2026.** The `local-lan` Connector
-reports Ready, but its StatefulSet has **zero of one** replicas running.
-Kubernetes rejected the privileged `sysctler` and `tailscale` containers
-under baseline Pod Security. Start with the LAN pilot. Before enabling the
-travel route, resolve connector admission separately and verify a ready pod
-and an end-to-end connection. Keep the public tunnel disabled.
+**Travel is deferred.** The `local-lan` Connector reported Ready on 17 December
+2026, but baseline Pod Security rejected both privileged containers. The
+TrueNAS subnet router already has an approved route to the load balancer
+subnet. Its LAN addresses are excluded from both access paths because
+forwarded clients can share those addresses. Do not enable a second broad
+route or weaken admission to work around the failed connector. Before travel,
+verify a dedicated router identity, its effective grants and the actual
+forwarding path. The current [gateway guide](reader-gateway/README.md)
+describes the live home configuration.
 
 Choose the direct option if carrying a router is inconvenient and the Kindle
 passes the TLS checks below. Both designs use one library, one BookOrbit
@@ -21,8 +23,8 @@ OPDS catalog or a second progress server.
 
 ![The Tailscale and Cloudflare routes converge on the KOReader gateway. The private web reader uses Cilium. BookOrbit reads Calibre over NFS and uses separate TrueNAS iSCSI volumes for PostgreSQL and application files.](diagrams/access.png)
 
-The hostnames are proposals. Choose one Kindle route. The web address stays
-private in both cases.
+The private hostname is reserved. The public hostname is hypothetical.
+The web address stays private in both cases.
 
 | Decision | Private via Tailscale · recommended | Direct via Cloudflare Tunnel |
 |---|---|---|
@@ -125,13 +127,10 @@ whole KOReader prefix would also forward [management endpoints](https://github.c
 
 ## Homelab placement and data ownership
 
-Read-only inspection on 17 December 2026 found a running Calibre deployment,
-its bound `calibre-library` claim and healthy CloudNativePG databases.
-No BookOrbit namespace or Argo application was present. Cilium and the
-Tailscale operator reported Healthy and OutOfSync. The connector pod was
-absent. Verify the actual route before relying on it.
+The management overlay owns BookOrbit and its gateway. Calibre retains its
+existing volume and continues to own the source files.
 
-| Component | Proposed design |
+| Component | Placement |
 |---|---|
 | BookOrbit | One pod in the management cluster's `bookorbit` namespace. One internal service on port 3000. Use a pinned release and a single writer during upgrades. |
 | Web UI | `https://bookorbit.apps.fondevilla.io` as the application URL. Private Cilium ingress, DNS-only ExternalDNS and cert-manager. Restrict the full UI and API to the trusted LAN. Allow only that ingress and the reader gateway to reach the app. |
