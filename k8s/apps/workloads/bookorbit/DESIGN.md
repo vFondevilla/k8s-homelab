@@ -3,8 +3,14 @@
 **Start with private access.** Use the BookOrbit plugin on the Kindle to
 browse, download and sync. At home the Kindle uses ordinary Wi-Fi. Away from
 home it joins a travel router that runs Tailscale. The same saved address works
-in both places. The existing homelab subnet router already covers the required
-network, so no BookOrbit endpoint needs to be public.
+in both places. No BookOrbit endpoint needs to be public.
+
+**Remote pilot blocked as of 17 December 2026.** The `local-lan` Connector
+reports Ready, but its StatefulSet has **zero of one** replicas running.
+Kubernetes rejected the privileged `sysctler` and `tailscale` containers
+under baseline Pod Security. Start with the LAN pilot. Before enabling the
+travel route, resolve connector admission separately and verify a ready pod
+and an end-to-end connection. Keep the public tunnel disabled.
 
 Choose the direct option if carrying a router is inconvenient and the Kindle
 passes the TLS checks below. Both designs use one library, one BookOrbit
@@ -35,7 +41,7 @@ it a route to those applications too. Use ExternalDNS in DNS-only mode and
 cert-manager's `letsencrypt-prod` DNS challenge. The name can resolve publicly
 to a private address. Enforce access at the network boundary.
 
-The existing `local-lan` Tailscale Connector advertises `10.253.0.0/24`.
+The `local-lan` Tailscale Connector is configured to advertise `10.253.0.0/24`.
 Verify route approval and forwarding. Have the travel router accept this route,
 forward only Kindle traffic to the reserved address on TCP 443 and apply source
 NAT so Tailscale sees the router's identity. Limit that identity to the same
@@ -120,10 +126,10 @@ whole KOReader prefix would also forward [management endpoints](https://github.c
 ## Homelab placement and data ownership
 
 Read-only inspection on 17 December 2026 found a running Calibre deployment,
-its bound `calibre-library` claim, a ready `local-lan` Connector and healthy
-CloudNativePG databases. No BookOrbit namespace or Argo application was
-present. Cilium and the Tailscale operator reported Healthy and OutOfSync.
-Verify their differences and the actual route before relying on them.
+its bound `calibre-library` claim and healthy CloudNativePG databases.
+No BookOrbit namespace or Argo application was present. Cilium and the
+Tailscale operator reported Healthy and OutOfSync. The connector pod was
+absent. Verify the actual route before relying on it.
 
 | Component | Proposed design |
 |---|---|
@@ -148,8 +154,8 @@ unavailable, pause scans until it returns to avoid marking books missing.
 ## Pilot and acceptance
 
 - **Stage privately.** The [management ApplicationSet](../../../argocd/applicationsets/management/apps-control-plane.yaml)
-  already lists BookOrbit and Calibre even though neither overlay exists in
-  this checkout. Adding a BookOrbit management overlay to `main` can trigger
+  already lists BookOrbit and Calibre. Adding a BookOrbit management
+  overlay to `main` can trigger
   automatic sync and pruning. Keep the owner setup and first scan private.
 - **Prove isolation.** Test the approved travel router, an unrelated tailnet
   client and an external network. Only the approved route should work in

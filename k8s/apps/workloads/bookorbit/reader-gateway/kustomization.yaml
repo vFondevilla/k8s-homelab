@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: bookorbit
+
+resources:
+  - resources.yaml
+
+configMapGenerator:
+  - name: bookorbit-reader-nginx
+    files:
+      - nginx.conf
+
+# Do not rewrite the selectors for BookOrbit, CoreDNS or Tailscale.
+labels:
+  - pairs:
+      app.kubernetes.io/name: bookorbit-reader
+    includeSelectors: false
