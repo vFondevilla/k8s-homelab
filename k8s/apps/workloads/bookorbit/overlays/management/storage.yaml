@@ -1,0 +1,160 @@
+# Writable storage for BookOrbit on the management cluster.
+#
+# The `local-path` class deletes released volumes, so the PostgreSQL and
+# /data volumes below are explicit PersistentVolumes with a Retain reclaim
+# policy, node affinity, and static binding. Node loss therefore requires
+# recovery from backup instead of rescheduling onto fresh storage.
+#
+# ASSUMPTION (verify before activation): node08 is a current management
+# worker (talos/homelab) and its disk inventory has room for 20Gi + 10Gi
+# plus growth. node07 was cordoned at the last recorded check. If the
+# inventory differs, move the nodeAffinity and hostPath values together;
+# DirectoryOrCreate creates the directory on first use.
+#
+# None of these volumes adopt Calibre's PV or PVC. The library export is
+# referenced through a separate retained volume and claim in this namespace,
+# mounted read-only.
+---
+# Static class for the database volume: no provisioner exists behind it, so
+# the claim CNPG creates can only bind to the retained volume below. If the
+# volume is missing, the claim stays Pending instead of silently provisioning
+# through the default class. CNPG owns and creates its own claim
+# (bookorbit-db-1); committing a pre-created claim would make the operator
+# reconcile it forever, because it tracks claims through ownership only.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: bookorbit-db-local
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+provisioner: kubernetes.io/no-provisioner
+volumeBindingMode: Immediate
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: bookorbit-db-data
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    app.kubernetes.io/name: bookorbit
+    app.kubernetes.io/component: database
+spec:
+  capacity:
+    storage: 20Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: bookorbit-db-local
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - node08
+  hostPath:
+    path: /var/mnt/bookorbit/postgresql
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: bookorbit-data
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    app.kubernetes.io/name: bookorbit
+    app.kubernetes.io/component: data
+spec:
+  capacity:
+    storage: 10Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - node08
+  hostPath:
+    path: /var/mnt/bookorbit/data
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bookorbit-data
+  namespace: bookorbit
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    app.kubernetes.io/name: bookorbit
+    app.kubernetes.io/component: data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""
+  volumeName: bookorbit-data
+  resources:
+    requests:
+      storage: 10Gi
+---
+# Read-only reference to the Calibre library export on the TrueNAS NFS
+# server (NFSv4.1). Calibre keeps owning its database, claim and files; this
+# separate retained volume must never be reused as a write target. The export
+# needs a read-only NAS identity for the cluster subnets (see README).
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: bookorbit-calibre-library
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    app.kubernetes.io/name: bookorbit
+    app.kubernetes.io/component: library
+spec:
+  capacity:
+    storage: 100Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions:
+    - nfsvers=4.1
+  nfs:
+    server: 10.1.0.3
+    path: /mnt/flash/k8s_static_pv/calibre-library
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bookorbit-calibre-library
+  namespace: bookorbit
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    app.kubernetes.io/name: bookorbit
+    app.kubernetes.io/component: library
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: ""
+  volumeName: bookorbit-calibre-library
+  resources:
+    requests:
+      storage: 100Gi

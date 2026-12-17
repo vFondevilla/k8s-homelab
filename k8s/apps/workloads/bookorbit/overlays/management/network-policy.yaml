@@ -1,0 +1,31 @@
+# Only the Cilium ingress and the reader gateway pods may reach the app.
+# The reader gateway is owned by a separate unit and runs in this namespace
+# with the pod label app.kubernetes.io/name=bookorbit-reader; that contract
+# is what this policy references. The gateway proxies to the bookorbit
+# Service on TCP 3000 and nothing else reaches the pod.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: bookorbit
+  namespace: bookorbit
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: bookorbit
+  ingress:
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: "3000"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: bookorbit
+            app.kubernetes.io/name: bookorbit-reader
+      toPorts:
+        - ports:
+            - port: "3000"
+              protocol: TCP

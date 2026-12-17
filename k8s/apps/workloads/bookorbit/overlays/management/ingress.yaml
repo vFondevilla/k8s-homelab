@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bookorbit
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    ingress.cilium.io/force-https: enabled
+    external-dns.alpha.kubernetes.io/hostname: bookorbit.apps.fondevilla.io
+    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
+spec:
+  ingressClassName: cilium
+  tls:
+    - hosts: [bookorbit.apps.fondevilla.io]
+      secretName: bookorbit-tls
+  rules:
+    - host: bookorbit.apps.fondevilla.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: bookorbit
+                port:
+                  name: http

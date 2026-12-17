@@ -1,0 +1,16 @@
+# Staging hold. The management ApplicationSet tracks main with automatic
+# sync, pruning and self-healing, so the committed default keeps the single
+# writer at zero replicas. Namespace, policy, storage, Service and Ingress
+# (with DNS and TLS) are provisioned while the app stays stopped.
+#
+# Remove this patch from overlays/management/kustomization.yaml only after
+# the prerequisites in ../README.md are verified: node disk inventory,
+# 1Password items, database volume binding, read-only library export, and
+# the pinned image. Owner setup and the first scan then stay private on the
+# LAN.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bookorbit
+spec:
+  replicas: 0
