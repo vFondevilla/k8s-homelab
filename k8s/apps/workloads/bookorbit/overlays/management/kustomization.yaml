@@ -6,6 +6,17 @@ resources:
   - storage.yaml
   - network-policy.yaml
   - ingress.yaml
+  - ../../reader-gateway
+configMapGenerator:
+  - name: bookorbit-web
+    files:
+      - nginx.conf=web.conf
 patches:
-  # Staging hold; see install-hold.yaml and README.md before removing it.
-  - path: install-hold.yaml
+  - path: web.yaml
+  - target:
+      kind: Service
+      name: bookorbit
+    patch: |-
+      - op: add
+        path: /spec/ports/-
+        value: {name: web, port: 8080, targetPort: web}

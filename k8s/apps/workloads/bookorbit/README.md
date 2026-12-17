@@ -4,18 +4,24 @@ The [design](DESIGN.md) covers the two Kindle access options and how the
 KOReader plugin syncs. This pilot uses a private web UI and a separate
 [reader gateway](reader-gateway/README.md). Calibre owns the source library.
 
-**Staged for review.** The app and gateway Deployments each render at zero
-replicas. The existing management ApplicationSet already selects
-`overlays/management` from `main` with automatic sync, pruning and self-healing.
-Publishing that overlay to `main` can start PostgreSQL, bind persistent volumes,
-request TLS, publish DNS and synchronize secrets while the app stays stopped.
-The gateway is outside that overlay. Both units can be rendered independently.
+The management ApplicationSet follows `main` with automatic sync, pruning and
+self-healing. The overlay runs a single writer and provisions the dedicated
+reader address and certificate with the reader gateway held at zero.
 
-**Remote access is blocked.** On 17 December 2026 the `local-lan` Connector
-reported Ready while its StatefulSet had zero running replicas. Baseline Pod
-Security rejected its privileged containers. Verify that a permitted subnet
-router actually forwards traffic before testing the travel route. This pilot
-changes no cluster security settings and creates no public tunnel.
+**Home access.** Both hosts are for the management and home LANs,
+`10.1.0.0/24` and `10.1.1.0/24`. No Kindle DHCP reservation is needed.
+Cilium ingress appends the peer with zero trusted X-Forwarded-For hops.
+Only its identity may reach the web sidecar on 8080. The sidecar checks
+the last address, rejects missing or invalid values, and overwrites
+forwarding headers before proxying to BookOrbit on loopback. Keep the
+peer check in sync with the reader NetworkPolicy and retest after changes
+to Cilium or the LAN.
+
+**Travel is deferred.** The `local-lan` Connector has no admitted pod under
+baseline Pod Security. TrueNAS separately advertises the load balancer
+subnet. Both hosts exclude its LAN interfaces to prevent remote clients
+from acquiring LAN access through source NAT. Review any new subnet router
+before approving routes. No public tunnel is configured.
 
 ## Before the first management sync
 
@@ -48,7 +54,7 @@ before scanning. Schedule scans after Calibre imports settle.
 
 ### Secrets and services
 
-Create the following proposed items in the Lab vault as concealed fields.
+Keep the following items in the Lab vault as concealed fields.
 Use a password manager to generate independent random values. External Secrets
 reads them through the `1password` ClusterSecretStore. Keep secret values out
 of command arguments, logs and Git.
@@ -69,17 +75,17 @@ ingress shares a private address with other services. Verify LAN restrictions
 at the network boundary, including the direct IP with the correct hostname.
 The Cilium ingress identity alone cannot distinguish trusted LAN clients.
 
-## Holding and enabling the application
+## First install and recovery
 
 1. Inspect the proposed Argo diff. Reject changes to Calibre or other existing
-   storage. Keep the `install-hold.yaml` patch in the management overlay for
-   first sync. Check for zero app pods and no ready app endpoints.
+   storage. For a fresh installation, first set both Deployments to zero in
+   the management overlay using Kustomize replicas overrides. Check for zero app pods and no ready app endpoints.
 2. Verify that all three claims are Bound. The two writable claims should have
    distinct iSCSI volumes with the sizes above, ext4 and `Retain`. Check secret
    synchronization, the HTTPS certificate and database readiness. Confirm
    PostgreSQL 18 has `vector`, `pg_trgm`, `uuid-ossp` and `unaccent`, and that
    the non-superuser owner can run the app migrations.
-3. Remove the hold patch in a reviewed revision when ready for enrollment.
+3. Enable only the app in a reviewed revision when ready for enrollment.
    The single writer uses Recreate. Its entrypoint migrates the database
    before the health probe at `/api/v1/health` succeeds.
 4. Verify that UID 1000 can write to `/data` and that `/books` is read-only.
@@ -90,24 +96,19 @@ The Cilium ingress identity alone cannot distinguish trusted LAN clients.
 
 ## Reader gateway
 
-The [gateway](reader-gateway/README.md) runs in the same namespace. The
-management overlay excludes it until the reader address, DNS ownership,
-network sources and travel route are checked. When ready, include
-`../../reader-gateway` from the management overlay in a separate reviewed
-change. Update the staging tests to reflect that change. A second entry
-using the same workload name in the ApplicationSet would collide with
-`in-cluster-bookorbit`.
+The [gateway](reader-gateway/README.md) runs in the same namespace and
+management overlay. Its Service reserves `10.253.0.138`. Check its DNS,
+TLS and source restrictions before enabling the gateway.
 
-The app accepts TCP 3000 from Cilium ingress and the
-`app.kubernetes.io/name=bookorbit-reader` pods. The gateway targets
-`bookorbit.bookorbit.svc.cluster.local:3000`. The database policy permits
-SQL from the app and its own database pods, with TCP 8000 reserved for
-the CloudNativePG operator's status checks. The gateway has no SQL access.
+Only the reader pods can connect directly to BookOrbit on TCP 3000.
+They target `bookorbit.bookorbit.svc.cluster.local:3000`. The database
+policy permits SQL from the app and its own database pods, with TCP 8000
+reserved for the CloudNativePG operator's status checks. The gateway has
+no SQL access.
 
-Follow the gateway guide to allow the verified home reader source or the
-working connector. Install the matching unconfigured plugin and enter the
-reader hostname. Test a download, offline reading and two-way annotation sync
-using the same EPUB and reader account.
+Install the matching unconfigured plugin and enter the reader hostname.
+Test a download, offline reading and two-way annotation sync using the
+same EPUB and reader account.
 
 ## Operations
 
@@ -119,8 +120,7 @@ nightly backups to storage independent of this TrueNAS system. Stop the app
 while taking a PostgreSQL-consistent backup and copying `/data`. Protect the
 Calibre library separately.
 
-To stop the pilot, withdraw reader access and restore the app hold through
-Git. Preserve the namespace, database, claims and volumes. If migrations
+To stop the pilot, set both Deployments to zero through Git. Preserve the namespace, database, claims and volumes. If migrations
 prevent a downgrade, restore a matching backup into isolated storage before
 restarting. Do not initialize a new database over retained data.
 

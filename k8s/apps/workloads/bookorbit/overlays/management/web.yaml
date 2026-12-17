@@ -1,0 +1,47 @@
+# The app listens on 3000 for the reader gateway and the pod-local web
+# proxy. Cilium ingress can only reach the proxy's LAN filter on 8080.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bookorbit
+spec:
+  template:
+    spec:
+      containers:
+        - name: bookorbit
+          env:
+            - name: LOG_LEVEL
+              value: error
+        - name: web
+          image: nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          command: ["/usr/sbin/nginx"]
+          args: ["-g", "daemon off;"]
+          ports:
+            - name: web
+              containerPort: 8080
+          securityContext:
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket: {port: web}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          volumeMounts:
+            - name: web-config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - name: web-tmp
+              mountPath: /tmp
+      volumes:
+        - name: web-config
+          configMap:
+            name: bookorbit-web
+        - name: web-tmp
+          emptyDir: {}

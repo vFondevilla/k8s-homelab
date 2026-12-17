@@ -1,8 +1,5 @@
-# Only the Cilium ingress and the reader gateway pods may reach the app.
-# The reader gateway is owned by a separate unit and runs in this namespace
-# with the pod label app.kubernetes.io/name=bookorbit-reader; that contract
-# is what this policy references. The gateway proxies to the bookorbit
-# Service on TCP 3000 and nothing else reaches the pod.
+# Gate the shared ingress on the LAN filter. Only the reader can reach
+# the app port directly. Both containers run in the same writer pod.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -19,7 +16,7 @@ spec:
         - ingress
       toPorts:
         - ports:
-            - port: "3000"
+            - port: "8080"
               protocol: TCP
     - fromEndpoints:
         - matchLabels:

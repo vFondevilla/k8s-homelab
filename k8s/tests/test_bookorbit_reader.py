@@ -78,11 +78,14 @@ class ReaderGatewayManifestTest(unittest.TestCase):
         self.assertEqual(len(policy["ingress"]), 1)
         ingress = policy["ingress"][0]
         self.assertEqual(ingress["ports"], [{"protocol": "TCP", "port": 8443}])
-        self.assertEqual(ingress["from"], [{
-            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "tailscale"}},
-            "podSelector": {"matchLabels": {"tailscale.com/parent-resource-type": "connector",
-                                            "tailscale.com/parent-resource": "local-lan"}},
-        }])
+        self.assertEqual(annotations["lbipam.cilium.io/ips"], "10.253.0.138")
+        self.assertEqual(service["spec"]["externalTrafficPolicy"], "Local")
+        lans = ["10.1.0.0/24", "10.1.1.0/24"]
+        self.assertEqual(service["spec"]["loadBalancerSourceRanges"], lans)
+        self.assertEqual(ingress["from"], [
+            {"ipBlock": {"cidr": cidr, "except": [f"10.1.{i}.3/32", f"10.1.{i}.4/32"]}}
+            for i, cidr in enumerate(lans)
+        ])
         self.assertEqual(len(policy["egress"]), 2)
         app, dns = policy["egress"]
         self.assertEqual(app["to"], [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "bookorbit"}}}])
