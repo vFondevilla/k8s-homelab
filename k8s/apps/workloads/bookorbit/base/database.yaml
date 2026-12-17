@@ -3,13 +3,8 @@
 # app consumes through POSTGRES_PASSWORD_FILE. The owner is a non-superuser
 # created by initdb.
 #
-# Storage: the management overlay defines the bookorbit-db-local class with
-# the no-provisioner provisioner and a retained node-local PersistentVolume.
-# CNPG creates its own bookorbit-db-1 claim (instance name = cluster name +
-# serial), which binds to that volume. CNPG owns its claims exclusively; a
-# pre-created claim would be reconciled forever, so none is committed here.
-# If the volume is missing, the claim stays Pending instead of silently
-# provisioning elsewhere.
+# CNPG creates and owns its instance PVCs on the management cluster's
+# existing TrueNAS iSCSI storage class.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -36,8 +31,9 @@ spec:
         - CREATE EXTENSION IF NOT EXISTS unaccent WITH SCHEMA public;
   enableSuperuserAccess: false
   storage:
-    storageClass: bookorbit-db-local
+    storageClass: truenas-iscsi
     size: 20Gi
+    resizeInUseVolumes: true
   resources:
     requests:
       cpu: 100m

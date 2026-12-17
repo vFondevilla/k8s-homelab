@@ -19,7 +19,7 @@ OPDS catalog or a second progress server.
 
 ## Two ways to reach the library
 
-![Alternative Kindle routes through Tailscale or Cloudflare converge on a restricted gateway. The private web reader uses Cilium. BookOrbit reads Calibre files and keeps its own database and app files.](diagrams/access.png)
+![The Tailscale and Cloudflare routes converge on the KOReader gateway. The private web reader uses Cilium. BookOrbit reads Calibre over NFS and uses separate TrueNAS iSCSI volumes for PostgreSQL and application files.](diagrams/access.png)
 
 The hostnames are proposals. Choose one Kindle route. The web address stays
 private in both cases.
@@ -137,15 +137,22 @@ absent. Verify the actual route before relying on it.
 | Web UI | `https://bookorbit.apps.fondevilla.io` as the application URL. Private Cilium ingress, DNS-only ExternalDNS and cert-manager. Restrict the full UI and API to the trusted LAN. Allow only that ingress and the reader gateway to reach the app. |
 | Source books | Calibre continues to own the 100 GiB TrueNAS NFS library. Reference the export behind `calibre-library-truenas` through a separate retained volume and claim in BookOrbit's namespace. Use a read-only NAS identity, a read-only `/books` mount and BookOrbit's **Read-only library** setting. Schedule scans after Calibre imports settle. Leave Calibre's database, claim and files untouched. |
 | Catalog and sync | Dedicated single-instance CloudNativePG PostgreSQL 18 database with a non-superuser owner. Provision `vector`, `pg_trgm`, `uuid-ossp` and `unaccent`. Only BookOrbit needs application access on port 5432. |
-| Writable storage | Separate retained node-local volumes for PostgreSQL and `/data`. Use temporary local storage for `/tmp`. Start with 20 GiB for PostgreSQL and 10 GiB for app data, subject to disk inventory. The current `local-path` class deletes released volumes. Use explicit retained volumes with node affinity. Node loss requires recovery from backup. |
+| Writable storage | Use the management cluster's `truenas-iscsi` class for two retained ReadWriteOnce volumes. CloudNativePG requests 20 GiB for PostgreSQL with in-use expansion enabled. BookOrbit requests 10 GiB for `/data`. Keep `/tmp` on `emptyDir`. |
 | Secrets | 1Password through External Secrets for the setup token, JWT signing key and optional tunnel token. CloudNativePG manages the database login. Keep KOReader credentials separate from the owner login. |
 
-[Upstream storage guidance](https://github.com/bookorbit/bookorbit/blob/v3.13.0/docs/STORAGE.md)
-limits network libraries to read-only use. Back up the database, application
-files and recovery keys as a set, separately from the Calibre library. Use a
-PostgreSQL-consistent backup and copy `/data` while the app is stopped. Keep
-encrypted nightly backups off the worker and test an isolated restore before
-upgrading. A rescan can rebuild the catalog but cannot recover reading history.
+[BookOrbit's storage guidance](https://github.com/bookorbit/bookorbit/blob/v3.13.0/docs/STORAGE.md)
+calls for local writable filesystems and lists writable network storage as
+unsupported. It gives no specific assurance for iSCSI. This pilot follows the
+cluster's existing CloudNativePG setup. TrueNAS presents a block device for
+each claim, and the worker mounts ext4 to provide file locking and atomic
+renames. After a safe detach, another worker can mount the same volume.
+All three volumes depend on TrueNAS availability.
+
+Back up the database, application files and recovery keys as a set, separately
+from the Calibre library. Stop BookOrbit while taking a PostgreSQL-consistent
+backup and copying `/data`. Keep encrypted nightly backups outside this TrueNAS
+system and test an isolated restore before upgrading. A rescan can rebuild the
+catalog but cannot recover reading history.
 
 Monitor the internal `/api/v1/health` check, free disk space, certificate
 expiry and time since the last successful backup. If the library mount is

@@ -3,7 +3,7 @@
 # writer at zero replicas. Namespace, policy, storage, Service and Ingress
 # (with DNS and TLS) are provisioned while the app stays stopped.
 #
-# PostgreSQL starts during the hold. Verify the local paths before first sync.
+# PostgreSQL starts during the hold. Verify iSCSI availability before first sync.
 # Check ../../README.md for the prerequisites before removing this patch.
 # Keep owner setup and the first scan on the trusted LAN.
 apiVersion: apps/v1

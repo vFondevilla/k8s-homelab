@@ -4,7 +4,7 @@ The [design](DESIGN.md) covers the two Kindle access options and how the
 KOReader plugin syncs. This pilot uses a private web UI and a separate
 [reader gateway](reader-gateway/README.md). Calibre owns the source library.
 
-**Staged locally.** The app and gateway Deployments each render at zero
+**Staged for review.** The app and gateway Deployments each render at zero
 replicas. The existing management ApplicationSet already selects
 `overlays/management` from `main` with automatic sync, pruning and self-healing.
 Publishing that overlay to `main` can start PostgreSQL, bind persistent volumes,
@@ -21,27 +21,24 @@ changes no cluster security settings and creates no public tunnel.
 
 ### Storage
 
-The proposed worker is `node09`. It was Ready and schedulable at inspection.
-Check the backing filesystem, usable space, mount persistence and directory
-ownership before committing the overlay to a tracked revision. Local volumes
-require existing directories. The two capacity declarations provide binding
-information and do not enforce disk quotas.
+Check the TrueNAS pool for 30 GiB of writable capacity plus room for growth.
+Verify that the democratic-csi controller and iSCSI node plugin are healthy
+and that eligible workers can reach the target. The existing
+[`truenas-iscsi` class](../../platform/democratic-csi/overlays/management/values-iscsi.yaml)
+provisions separate block devices with ext4, immediate binding, volume
+expansion and a `Retain` reclaim policy.
 
 | Data | Source | Claim | Capacity |
 |---|---|---|---|
-| PostgreSQL | `/var/mnt/local-storage/bookorbit/postgresql` | `bookorbit-db-1` | 20 GiB |
-| Application | `/var/mnt/local-storage/bookorbit/data` | `bookorbit-data` | 10 GiB |
-| Calibre | `10.1.0.3:/mnt/flash/k8s_static_pv/calibre-library` | `bookorbit-calibre-library` | 100 GiB |
+| PostgreSQL | `truenas-iscsi` · ReadWriteOnce | `bookorbit-db-1` | 20 GiB |
+| Application `/data` | `truenas-iscsi` · ReadWriteOnce | `bookorbit-data` | 10 GiB |
+| Calibre `/books` | `10.1.0.3:/mnt/flash/k8s_static_pv/calibre-library` · ReadOnlyMany | `bookorbit-calibre-library` | 100 GiB |
 
-Use separate, empty directories for a new installation. Verify that PostgreSQL
-can write as UID/GID 26 and BookOrbit as UID/GID 1000. Allow space for growth.
-If a different worker is required, review its disk and change the node affinity
-of both local volumes before binding. Losing the worker requires recovery.
-
-All volumes use Retain and reserve a specific claim in the `bookorbit`
-namespace. The `bookorbit-db-local` storage class has no dynamic provisioner.
-CloudNativePG owns the database claim. Let it create the first instance claim
-and verify binding to `bookorbit-db-data`. Do not create the claim manually.
+CloudNativePG creates and owns the database claim and can resize it in use.
+The overlay requests the application claim directly. Both claims bind during
+the hold. The app mounts `/data` only after activation. Its `/tmp` uses
+`emptyDir` and is disposable. If a worker fails, confirm that the old writer
+has stopped and its volume has detached before allowing a new writer.
 
 BookOrbit uses a separate read-only NFSv4.1 volume and claim. Keep Calibre's
 own volume, claim and write access intact. Verify the NAS permissions for the
@@ -77,14 +74,16 @@ The Cilium ingress identity alone cannot distinguish trusted LAN clients.
 1. Inspect the proposed Argo diff. Reject changes to Calibre or other existing
    storage. Keep the `install-hold.yaml` patch in the management overlay for
    first sync. Check for zero app pods and no ready app endpoints.
-2. Verify the three volume bindings, secret synchronization, HTTPS certificate
-   and database readiness. The dedicated PostgreSQL 18 database should have
-   `vector`, `pg_trgm`, `uuid-ossp` and `unaccent`. Check that the non-superuser
-   owner can run the app migrations.
+2. Verify that all three claims are Bound. The two writable claims should have
+   distinct iSCSI volumes with the sizes above, ext4 and `Retain`. Check secret
+   synchronization, the HTTPS certificate and database readiness. Confirm
+   PostgreSQL 18 has `vector`, `pg_trgm`, `uuid-ossp` and `unaccent`, and that
+   the non-superuser owner can run the app migrations.
 3. Remove the hold patch in a reviewed revision when ready for enrollment.
    The single writer uses Recreate. Its entrypoint migrates the database
    before the health probe at `/api/v1/health` succeeds.
-4. Complete owner setup from the trusted LAN. Create a non-admin reader with
+4. Verify that UID 1000 can write to `/data` and that `/books` is read-only.
+   Complete owner setup from the trusted LAN. Create a non-admin reader with
    access to the intended library and `koreader_sync`. Verify a private scan
    before using the gateway. Confirm that an untrusted client cannot reach
    the web UI or API.
@@ -116,8 +115,9 @@ Monitor the internal health check, certificate expiry, disk usage and backup
 age. Pause scans if the NFS mount is unavailable. Before upgrading the pinned
 BookOrbit v3.13.0 image, check plugin routes and test a restore in isolation.
 Preserve PostgreSQL, app data and signing keys together. Take encrypted
-nightly backups off the worker, using a PostgreSQL-consistent backup and
-copying `/data` with the app stopped. Protect the Calibre library separately.
+nightly backups to storage independent of this TrueNAS system. Stop the app
+while taking a PostgreSQL-consistent backup and copying `/data`. Protect the
+Calibre library separately.
 
 To stop the pilot, withdraw reader access and restore the app hold through
 Git. Preserve the namespace, database, claims and volumes. If migrations

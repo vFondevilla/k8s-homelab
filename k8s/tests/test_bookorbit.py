@@ -91,7 +91,7 @@ class BookorbitWorkload(unittest.TestCase):
             metadata = document['metadata']
             if document['kind'] == 'Namespace':
                 self.assertEqual(metadata['name'], NAMESPACE)
-            elif document['kind'] not in ('PersistentVolume', 'StorageClass'):
+            elif document['kind'] != 'PersistentVolume':
                 self.assertEqual(metadata['namespace'], NAMESPACE)
         kinds = {}
         for document in held:
@@ -105,9 +105,8 @@ class BookorbitWorkload(unittest.TestCase):
             'CiliumNetworkPolicy': 1,
             'NetworkPolicy': 1,
             'Cluster': 1,
-            'PersistentVolume': 3,
+            'PersistentVolume': 1,
             'PersistentVolumeClaim': 2,
-            'StorageClass': 1,
             'ExternalSecret': 2,
         })
         resources = by_key(held)
@@ -151,49 +150,37 @@ class BookorbitWorkload(unittest.TestCase):
         self.assertEqual(tmp['emptyDir'], {})
         self.assertEqual(mounts['/tmp']['name'], 'tmp')
 
-    def test_retained_node_local_writable_volumes(self):
+    def test_dynamic_iscsi_storage(self):
         resources, _, pod, _ = self.workload()
         data_pvc = resources[('PersistentVolumeClaim', 'bookorbit-data', NAMESPACE)]
-        data_pv = resources[('PersistentVolume', 'bookorbit-data', None)]
-        self.assertEqual(data_pvc['spec']['accessModes'], ['ReadWriteOnce'])
-        self.assertEqual(data_pvc['spec']['storageClassName'], '')
-        self.assertEqual(data_pvc['spec']['volumeName'], 'bookorbit-data')
-        self.assertEqual(data_pvc['spec']['resources']['requests']['storage'], '10Gi')
-        self.assertEqual(data_pv['spec']['persistentVolumeReclaimPolicy'], 'Retain')
-        self.assertEqual(data_pv['spec']['storageClassName'], '')
-        self.assertEqual(data_pv['spec']['capacity']['storage'], '10Gi')
-        self.assertEqual(data_pv['spec']['local']['path'], '/var/mnt/local-storage/bookorbit/data')
-        self.assertEqual(data_pv['spec']['claimRef'], {'namespace': NAMESPACE, 'name': 'bookorbit-data'})
-        db_pv = resources[('PersistentVolume', 'bookorbit-db-data', None)]
-        self.assertEqual(db_pv['spec']['persistentVolumeReclaimPolicy'], 'Retain')
-        self.assertEqual(db_pv['spec']['capacity']['storage'], '20Gi')
-        self.assertEqual(db_pv['spec']['local']['path'], '/var/mnt/local-storage/bookorbit/postgresql')
-        self.assertEqual(db_pv['spec']['claimRef'], {'namespace': NAMESPACE, 'name': 'bookorbit-db-1'})
-        for pv in (data_pv, db_pv):
-            self.assertNotIn('hostPath', pv['spec'])
-            affinity = pv['spec']['nodeAffinity']['required']['nodeSelectorTerms']
-            self.assertEqual(len(affinity), 1)
-            expressions = affinity[0]['matchExpressions']
-            self.assertEqual(len(expressions), 1)
-            self.assertEqual(expressions[0]['key'], 'kubernetes.io/hostname')
-            self.assertEqual(expressions[0]['operator'], 'In')
-            self.assertEqual(expressions[0]['values'], ['node09'])
-        # The database claim is created and owned by CNPG (bookorbit-db-1);
-        # committing one would make the operator reconcile it forever. The
-        # static no-provisioner class binds CNPG's claim to the retained
-        # volume above and keeps a missing volume Pending, never silent.
-        self.assertEqual(db_pv['spec']['storageClassName'], 'bookorbit-db-local')
+        spec = data_pvc['spec']
+        self.assertEqual(spec['accessModes'], ['ReadWriteOnce'])
+        self.assertEqual(spec['storageClassName'], 'truenas-iscsi')
+        self.assertEqual(spec.get('volumeMode', 'Filesystem'), 'Filesystem')
+        self.assertEqual(spec['resources']['requests']['storage'], '10Gi')
+        self.assertNotIn('volumeName', spec)
+        self.assertNotIn('selector', spec)
+        # CNPG creates its own instance claim. Only the Calibre export is static.
         self.assertNotIn(('PersistentVolumeClaim', 'bookorbit-db-1', NAMESPACE), resources)
-        storage_class = resources[('StorageClass', 'bookorbit-db-local', None)]
-        self.assertEqual(storage_class['provisioner'], 'kubernetes.io/no-provisioner')
-        self.assertEqual(storage_class['volumeBindingMode'], 'Immediate')
-        # The deleting local-path class must not be used for retained data.
-        for pvc in (data_pvc,):
-            self.assertNotIn('local-path', str(pvc['spec'].get('storageClassName')))
+        self.assertNotIn('nodeName', pod)
+        self.assertNotIn('kubernetes.io/hostname', pod.get('nodeSelector', {}))
+        self.assertNotIn('nodeAffinity', pod.get('affinity', {}))
+        for volume in pod['volumes']:
+            self.assertNotIn('hostPath', volume)
         for resource in (resources[('Namespace', NAMESPACE, None)], data_pvc,
-                         data_pv, db_pv, storage_class):
+                         resources[('PersistentVolume', 'bookorbit-calibre-library', None)],
+                         resources[('PersistentVolumeClaim', 'bookorbit-calibre-library', NAMESPACE)]):
             options = resource['metadata']['annotations']['argocd.argoproj.io/sync-options']
             self.assertTrue({'Prune=false', 'Delete=false'} <= set(options.split(',')))
+
+    def test_management_iscsi_class_retains_expandable_ext4_volumes(self):
+        path = ROOT / 'k8s/apps/platform/democratic-csi/overlays/management/values-iscsi.yaml'
+        classes = yaml.safe_load(path.read_text())['storageClasses']
+        storage = next(item for item in classes if item['name'] == 'truenas-iscsi')
+        self.assertEqual(storage['reclaimPolicy'], 'Retain')
+        self.assertEqual(storage['volumeBindingMode'], 'Immediate')
+        self.assertTrue(storage['allowVolumeExpansion'])
+        self.assertEqual(storage['parameters']['fsType'], 'ext4')
 
     def test_calibre_library_is_read_only_and_never_adopted(self):
         resources, _, _, _ = self.workload()
@@ -242,7 +229,8 @@ class BookorbitWorkload(unittest.TestCase):
                           statements)
         self.assertFalse(spec['enableSuperuserAccess'])
         self.assertEqual(spec['storage']['size'], '20Gi')
-        self.assertEqual(spec['storage']['storageClass'], 'bookorbit-db-local')
+        self.assertEqual(spec['storage']['storageClass'], 'truenas-iscsi')
+        self.assertTrue(spec['storage']['resizeInUseVolumes'])
         annotations = cluster['metadata']['annotations']
         self.assertEqual(annotations['argocd.argoproj.io/sync-wave'], '-1')
         self.assertIn('SkipDryRunOnMissingResource=true',
