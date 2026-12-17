@@ -318,9 +318,11 @@ class BookorbitIntegration(unittest.TestCase):
     def test_reader_and_app_agree_on_upstream_and_peer_labels(self):
         app = by_key(render(OVERLAY))
         reader = by_key(render(f'{COMPONENT}/reader-gateway'))
-        self.assertEqual({key: app[key] for key in reader}, reader)
         gateway = reader[('Deployment', 'bookorbit-reader', NAMESPACE)]['spec']
         self.assertEqual(gateway['replicas'], 0)
+        # Activation must change only the standalone gateway's replica count.
+        gateway['replicas'] = 1
+        self.assertEqual({key: app[key] for key in reader}, reader)
         allowed = app[('CiliumNetworkPolicy', 'bookorbit', NAMESPACE)]['spec']['ingress']
         peer = next(rule for rule in allowed if 'fromEndpoints' in rule)
         self.assertEqual(peer['fromEndpoints'][0]['matchLabels'],

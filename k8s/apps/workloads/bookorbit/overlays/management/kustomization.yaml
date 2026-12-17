@@ -20,3 +20,6 @@ patches:
       - op: add
         path: /spec/ports/-
         value: {name: web, port: 8080, targetPort: web}
+replicas:
+  - name: bookorbit-reader
+    count: 1

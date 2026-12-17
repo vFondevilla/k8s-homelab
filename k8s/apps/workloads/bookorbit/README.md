@@ -5,8 +5,9 @@ KOReader plugin syncs. This pilot uses a private web UI and a separate
 [reader gateway](reader-gateway/README.md). Calibre owns the source library.
 
 The management ApplicationSet follows `main` with automatic sync, pruning and
-self-healing. The overlay runs a single writer and provisions the dedicated
-reader address and certificate with the reader gateway held at zero.
+self-healing. The overlay runs one Recreate writer and one reader gateway.
+Use `https://bookorbit.apps.fondevilla.io` for the web reader and
+`https://reader.apps.fondevilla.io` in the KOReader plugin.
 
 **Home access.** Both hosts are for the management and home LANs,
 `10.1.0.0/24` and `10.1.1.0/24`. No Kindle DHCP reservation is needed.
@@ -79,7 +80,8 @@ The Cilium ingress identity alone cannot distinguish trusted LAN clients.
 
 1. Inspect the proposed Argo diff. Reject changes to Calibre or other existing
    storage. For a fresh installation, first set both Deployments to zero in
-   the management overlay using Kustomize replicas overrides. Check for zero app pods and no ready app endpoints.
+   the management overlay using Kustomize replicas overrides. Check for
+   zero app pods and no ready app endpoints.
 2. Verify that all three claims are Bound. The two writable claims should have
    distinct iSCSI volumes with the sizes above, ext4 and `Retain`. Check secret
    synchronization, the HTTPS certificate and database readiness. Confirm
@@ -90,8 +92,8 @@ The Cilium ingress identity alone cannot distinguish trusted LAN clients.
    before the health probe at `/api/v1/health` succeeds.
 4. Verify that UID 1000 can write to `/data` and that `/books` is read-only.
    Complete owner setup from the trusted LAN. Create a non-admin reader with
-   access to the intended library and `koreader_sync`. Verify a private scan
-   before using the gateway. Confirm that an untrusted client cannot reach
+   access to the intended library, `library_download` and `koreader_sync`.
+   Verify a private scan before using the gateway. Confirm that an untrusted client cannot reach
    the web UI or API.
 
 ## Reader gateway
