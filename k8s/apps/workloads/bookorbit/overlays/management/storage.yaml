@@ -5,11 +5,9 @@
 # policy, node affinity, and static binding. Node loss therefore requires
 # recovery from backup instead of rescheduling onto fresh storage.
 #
-# ASSUMPTION (verify before activation): node08 is a current management
-# worker (talos/homelab) and its disk inventory has room for 20Gi + 10Gi
-# plus growth. node07 was cordoned at the last recorded check. If the
-# inventory differs, move the nodeAffinity and hostPath values together;
-# DirectoryOrCreate creates the directory on first use.
+# node09 is a schedulable worker. Verify the backing disk, free space and
+# permissions before first sync. Local volumes require existing directories
+# so a missing disk cannot silently initialize a new library or database.
 #
 # None of these volumes adopt Calibre's PV or PVC. The library export is
 # referenced through a separate retained volume and claim in this namespace,
@@ -49,6 +47,10 @@ spec:
     - ReadWriteOnce
   persistentVolumeReclaimPolicy: Retain
   storageClassName: bookorbit-db-local
+  # Reserve this PV for CNPG's first instance without creating its PVC.
+  claimRef:
+    namespace: bookorbit
+    name: bookorbit-db-1
   nodeAffinity:
     required:
       nodeSelectorTerms:
@@ -56,10 +58,9 @@ spec:
             - key: kubernetes.io/hostname
               operator: In
               values:
-                - node08
-  hostPath:
-    path: /var/mnt/bookorbit/postgresql
-    type: DirectoryOrCreate
+                - node09
+  local:
+    path: /var/mnt/local-storage/bookorbit/postgresql
 ---
 apiVersion: v1
 kind: PersistentVolume
@@ -79,6 +80,9 @@ spec:
     - ReadWriteOnce
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
+  claimRef:
+    namespace: bookorbit
+    name: bookorbit-data
   nodeAffinity:
     required:
       nodeSelectorTerms:
@@ -86,10 +90,9 @@ spec:
             - key: kubernetes.io/hostname
               operator: In
               values:
-                - node08
-  hostPath:
-    path: /var/mnt/bookorbit/data
-    type: DirectoryOrCreate
+                - node09
+  local:
+    path: /var/mnt/local-storage/bookorbit/data
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -130,14 +133,19 @@ spec:
     storage: 100Gi
   volumeMode: Filesystem
   accessModes:
-    - ReadWriteMany
+    - ReadOnlyMany
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
+  claimRef:
+    namespace: bookorbit
+    name: bookorbit-calibre-library
   mountOptions:
     - nfsvers=4.1
+    - ro
   nfs:
     server: 10.1.0.3
     path: /mnt/flash/k8s_static_pv/calibre-library
+    readOnly: true
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -152,7 +160,7 @@ metadata:
     app.kubernetes.io/component: library
 spec:
   accessModes:
-    - ReadWriteMany
+    - ReadOnlyMany
   storageClassName: ""
   volumeName: bookorbit-calibre-library
   resources:

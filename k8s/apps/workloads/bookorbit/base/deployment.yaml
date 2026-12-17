@@ -92,6 +92,7 @@ spec:
         - name: books
           persistentVolumeClaim:
             claimName: bookorbit-calibre-library
+            readOnly: true
         # File-based secrets: the app refuses to start when a _FILE target is
         # missing, empty or oversized, and reads every value from disk.
         - name: secrets

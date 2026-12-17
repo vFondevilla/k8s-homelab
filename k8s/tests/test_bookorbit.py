@@ -1,10 +1,8 @@
 """Source and render contract checks for the BookOrbit application and
 storage unit.
 
-The reader gateway is a sibling unit that is not part of this checkout; the
-tests only pin the pod-label and port contract this unit's network policy
-and Service expose to it. Both units must stay independently renderable, so
-nothing here references sibling files.
+Render the app and gateway separately. Verify that their service names,
+ports and network policy selectors agree without activating either unit.
 """
 
 import copy
@@ -29,7 +27,8 @@ READER_LABELS = {'app.kubernetes.io/name': 'bookorbit-reader'}
 # per component so Renovate-style bumps stay consistent repo-wide.
 PINNED_DB_IMAGE = ('ghcr.io/cloudnative-pg/postgresql:18.4-standard-trixie'
                    '@sha256:ebf3919504d7523a63e8e2fee9b051211de714644b36469275558c624afd50ec')
-CALIBRE_EXPORT = {'server': '10.1.0.3', 'path': '/mnt/flash/k8s_static_pv/calibre-library'}
+CALIBRE_EXPORT = {'server': '10.1.0.3', 'path': '/mnt/flash/k8s_static_pv/calibre-library',
+                  'readOnly': True}
 
 
 def render_text(path):
@@ -104,6 +103,7 @@ class BookorbitWorkload(unittest.TestCase):
             'Service': 1,
             'Ingress': 1,
             'CiliumNetworkPolicy': 1,
+            'NetworkPolicy': 1,
             'Cluster': 1,
             'PersistentVolume': 3,
             'PersistentVolumeClaim': 2,
@@ -144,6 +144,8 @@ class BookorbitWorkload(unittest.TestCase):
                        if item['name'] == 'bookorbit')['volumeMounts']}
         self.assertNotIn('readOnly', mounts['/data'])
         self.assertTrue(mounts['/books']['readOnly'])
+        books = next(v for v in pod['volumes'] if v['name'] == 'books')
+        self.assertTrue(books['persistentVolumeClaim']['readOnly'])
         self.assertTrue(mounts['/run/secrets']['readOnly'])
         tmp = next(volume for volume in pod['volumes'] if volume['name'] == 'tmp')
         self.assertEqual(tmp['emptyDir'], {})
@@ -160,21 +162,22 @@ class BookorbitWorkload(unittest.TestCase):
         self.assertEqual(data_pv['spec']['persistentVolumeReclaimPolicy'], 'Retain')
         self.assertEqual(data_pv['spec']['storageClassName'], '')
         self.assertEqual(data_pv['spec']['capacity']['storage'], '10Gi')
-        self.assertEqual(data_pv['spec']['hostPath']['path'], '/var/mnt/bookorbit/data')
-        self.assertEqual(data_pv['spec']['hostPath']['type'], 'DirectoryOrCreate')
+        self.assertEqual(data_pv['spec']['local']['path'], '/var/mnt/local-storage/bookorbit/data')
+        self.assertEqual(data_pv['spec']['claimRef'], {'namespace': NAMESPACE, 'name': 'bookorbit-data'})
         db_pv = resources[('PersistentVolume', 'bookorbit-db-data', None)]
         self.assertEqual(db_pv['spec']['persistentVolumeReclaimPolicy'], 'Retain')
         self.assertEqual(db_pv['spec']['capacity']['storage'], '20Gi')
-        self.assertEqual(db_pv['spec']['hostPath']['path'], '/var/mnt/bookorbit/postgresql')
-        self.assertEqual(db_pv['spec']['hostPath']['type'], 'DirectoryOrCreate')
+        self.assertEqual(db_pv['spec']['local']['path'], '/var/mnt/local-storage/bookorbit/postgresql')
+        self.assertEqual(db_pv['spec']['claimRef'], {'namespace': NAMESPACE, 'name': 'bookorbit-db-1'})
         for pv in (data_pv, db_pv):
+            self.assertNotIn('hostPath', pv['spec'])
             affinity = pv['spec']['nodeAffinity']['required']['nodeSelectorTerms']
             self.assertEqual(len(affinity), 1)
             expressions = affinity[0]['matchExpressions']
             self.assertEqual(len(expressions), 1)
             self.assertEqual(expressions[0]['key'], 'kubernetes.io/hostname')
             self.assertEqual(expressions[0]['operator'], 'In')
-            self.assertEqual(len(expressions[0]['values']), 1)
+            self.assertEqual(expressions[0]['values'], ['node09'])
         # The database claim is created and owned by CNPG (bookorbit-db-1);
         # committing one would make the operator reconcile it forever. The
         # static no-provisioner class binds CNPG's claim to the retained
@@ -198,9 +201,12 @@ class BookorbitWorkload(unittest.TestCase):
         library_pv = resources[('PersistentVolume', 'bookorbit-calibre-library', None)]
         self.assertEqual(library_pv['spec']['nfs'], CALIBRE_EXPORT)
         self.assertIn('nfsvers=4.1', library_pv['spec']['mountOptions'])
+        self.assertIn('ro', library_pv['spec']['mountOptions'])
+        self.assertEqual(library_pv['spec']['claimRef'],
+                         {'name': library_pvc['metadata']['name'], 'namespace': NAMESPACE})
         self.assertEqual(library_pv['spec']['persistentVolumeReclaimPolicy'], 'Retain')
-        self.assertEqual(library_pv['spec']['accessModes'], ['ReadWriteMany'])
-        self.assertEqual(library_pvc['spec']['accessModes'], ['ReadWriteMany'])
+        self.assertEqual(library_pv['spec']['accessModes'], ['ReadOnlyMany'])
+        self.assertEqual(library_pvc['spec']['accessModes'], ['ReadOnlyMany'])
         self.assertEqual(library_pvc['spec']['volumeName'], 'bookorbit-calibre-library')
         # Calibre's existing claim and PV belong to the Calibre deployment and
         # must never be adopted or bound by this unit. The export path itself
@@ -245,6 +251,23 @@ class BookorbitWorkload(unittest.TestCase):
         for sibling in ('hindsight', 'semaphore'):
             source = (ROOT / 'k8s/apps/workloads' / sibling / 'base/database.yaml').read_text()
             self.assertIn(PINNED_DB_IMAGE, source)
+
+    def test_database_ingress(self):
+        resources, _, _, _ = self.workload()
+        policy = resources[('NetworkPolicy', 'bookorbit-db', NAMESPACE)]['spec']
+        database = {'matchLabels': {'cnpg.io/cluster': 'bookorbit-db'}}
+        self.assertEqual(policy['podSelector'], database)
+        self.assertEqual(policy['policyTypes'], ['Ingress'])
+        sql, status = policy['ingress']
+        self.assertEqual(sql['ports'], [{'port': 5432, 'protocol': 'TCP'}])
+        self.assertCountEqual(sql['from'], [{'podSelector': {'matchLabels': APP_LABELS}},
+                                            {'podSelector': database}])
+        self.assertEqual(status['ports'], [{'port': 8000, 'protocol': 'TCP'}])
+        self.assertEqual(status['from'], [{
+            'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'cnpg-system'}},
+            'podSelector': {'matchLabels': {'app.kubernetes.io/name': 'cloudnative-pg',
+                                            'app.kubernetes.io/instance': 'cnpg'}},
+        }])
 
     def test_secrets_contract(self):
         resources, _, pod, _ = self.workload()
@@ -358,6 +381,25 @@ class BookorbitWorkload(unittest.TestCase):
 
 
 class BookorbitIndependence(unittest.TestCase):
+    def test_reader_and_app_agree_on_upstream_and_peer_labels(self):
+        app = by_key(render(OVERLAY))
+        reader = by_key(render(f'{COMPONENT}/reader-gateway'))
+        self.assertFalse(app.keys() & reader.keys())
+        gateway = reader[('Deployment', 'bookorbit-reader', NAMESPACE)]['spec']
+        self.assertEqual(gateway['replicas'], 0)
+        allowed = app[('CiliumNetworkPolicy', 'bookorbit', NAMESPACE)]['spec']['ingress']
+        peer = next(rule for rule in allowed if 'fromEndpoints' in rule)
+        self.assertEqual(peer['fromEndpoints'][0]['matchLabels'],
+                         {'k8s:io.kubernetes.pod.namespace': NAMESPACE,
+                          **gateway['template']['metadata']['labels']})
+        service = app[('Service', 'bookorbit', NAMESPACE)]
+        egress = reader[('NetworkPolicy', 'bookorbit-reader', NAMESPACE)]['spec']['egress']
+        target = next(rule for rule in egress if rule['ports'][0]['port'] == 3000)
+        self.assertEqual(target['to'], [{'podSelector': {'matchLabels': service['spec']['selector']}}])
+        name, port = service['metadata']['name'], service['spec']['ports'][0]['port']
+        config = next(doc['data']['nginx.conf'] for doc in reader.values() if doc['kind'] == 'ConfigMap')
+        self.assertIn(f'server {name}.{NAMESPACE}.svc.cluster.local:{port};', config)
+
     def test_base_renders_standalone(self):
         documents = render(BASE)
         namespaces = {document['metadata'].get('namespace', 'bookorbit')

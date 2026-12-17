@@ -29,3 +29,39 @@ spec:
         - ports:
             - port: "3000"
               protocol: TCP
+---
+# The reader gateway has no database access. Same-cluster CNPG jobs can
+# reach PostgreSQL and the operator can collect instance status.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bookorbit-db
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: bookorbit-db
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: bookorbit
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: bookorbit-db
+      ports:
+        - port: 5432
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+              app.kubernetes.io/instance: cnpg
+      ports:
+        - port: 8000
+          protocol: TCP

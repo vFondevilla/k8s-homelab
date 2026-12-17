@@ -1,222 +1,136 @@
-# BookOrbit private pilot on the management cluster
+# BookOrbit private pilot
 
-BookOrbit gives the Kindle/KOReader pilot a private web reader, sync server
-and library catalog. This unit owns the application, its database, its
-storage and its secrets. The reader gateway is a sibling unit with its own
-overlay; this component never references its files. See
-[DESIGN.md](DESIGN.md) for the full design, including the access routes, the
-KOReader plugin behavior and the acceptance checks.
+The [design](DESIGN.md) covers the two Kindle access options and how the
+KOReader plugin syncs. This pilot uses a private web UI and a separate
+[reader gateway](reader-gateway/README.md). Calibre owns the source library.
 
-The application is pinned to BookOrbit v3.13.0 and runs as a single writer:
-one replica with the `Recreate` strategy, so an upgrade never runs two
-writers against the same database and `/data` volume.
+**Staged locally.** The app and gateway Deployments each render at zero
+replicas. The existing management ApplicationSet already selects
+`overlays/management` from `main` with automatic sync, pruning and self-healing.
+Publishing that overlay to `main` can start PostgreSQL, bind persistent volumes,
+request TLS, publish DNS and synchronize secrets while the app stays stopped.
+The gateway is outside that overlay. Both units can be rendered independently.
 
-The private UI is `https://bookorbit.apps.fondevilla.io`, served through the
-Cilium ingress with DNS-only ExternalDNS and the `letsencrypt-prod`
-ClusterIssuer. There is no Cloudflare Tunnel in this pilot.
+**Remote access is blocked.** On 17 December 2026 the `local-lan` Connector
+reported Ready while its StatefulSet had zero running replicas. Baseline Pod
+Security rejected its privileged containers. Verify that a permitted subnet
+router actually forwards traffic before testing the travel route. This pilot
+changes no cluster security settings and creates no public tunnel.
 
-## Contract with the reader gateway unit
+## Before the first management sync
 
-The sibling unit owns the reader gateway and must stay independently
-renderable. The integration points are labels, ports and this directory's
-network policy — nothing else:
+### Storage
 
-| Item | Value |
-| --- | --- |
-| Namespace | `bookorbit` |
-| Application pod label | `app.kubernetes.io/name=bookorbit` |
-| Application Service | `bookorbit`, ClusterIP, TCP `3000` |
-| Reader gateway pod label | `app.kubernetes.io/name=bookorbit-reader` in `bookorbit` |
+The proposed worker is `node09`. It was Ready and schedulable at inspection.
+Check the backing filesystem, usable space, mount persistence and directory
+ownership before committing the overlay to a tracked revision. Local volumes
+require existing directories. The two capacity declarations provide binding
+information and do not enforce disk quotas.
 
-`overlays/management/network-policy.yaml` already permits exactly two
-ingress sources to the application on TCP 3000: the Cilium ingress identity
-and pods carrying `app.kubernetes.io/name=bookorbit-reader` in the
-`bookorbit` namespace. The gateway unit should:
+| Data | Source | Claim | Capacity |
+|---|---|---|---|
+| PostgreSQL | `/var/mnt/local-storage/bookorbit/postgresql` | `bookorbit-db-1` | 20 GiB |
+| Application | `/var/mnt/local-storage/bookorbit/data` | `bookorbit-data` | 10 GiB |
+| Calibre | `10.1.0.3:/mnt/flash/k8s_static_pv/calibre-library` | `bookorbit-calibre-library` | 100 GiB |
 
-- run its pods in the `bookorbit` namespace with the contract label above;
-- proxy only the KOReader plugin device routes under `/api/v1/koreader`,
-  preserving `X-Auth-User` and `X-Auth-Key` and the required query
-  parameters, and deny everything else (website, setup, credentials, device
-  administration, plugin packages), per DESIGN.md;
-- add its own overlay and ApplicationSet entry without patching or
-  importing files from this directory.
+Use separate, empty directories for a new installation. Verify that PostgreSQL
+can write as UID/GID 26 and BookOrbit as UID/GID 1000. Allow space for growth.
+If a different worker is required, review its disk and change the node affinity
+of both local volumes before binding. Losing the worker requires recovery.
 
-Until the gateway unit lands, the ingress is the only working route, and it
-is LAN-restricted by the shared Cilium ingress and network boundaries.
+All volumes use Retain and reserve a specific claim in the `bookorbit`
+namespace. The `bookorbit-db-local` storage class has no dynamic provisioner.
+CloudNativePG owns the database claim. Let it create the first instance claim
+and verify binding to `bookorbit-db-data`. Do not create the claim manually.
 
-## Overlay
+BookOrbit uses a separate read-only NFSv4.1 volume and claim. Keep Calibre's
+own volume, claim and write access intact. Verify the NAS permissions for the
+reader identity and confirm that the mounted library is read-only. Expose
+only `/books` in the library picker. Select **Read-only library** in BookOrbit
+before scanning. Schedule scans after Calibre imports settle.
 
-The management overlay is `overlays/management/`. It creates the resources
-in the `bookorbit` namespace: the staging-hold patch keeps the single writer
-at zero replicas, and the retained storage, Cilium policy, and Ingress are
-part of the committed default.
+### Secrets and services
 
-## Image
+Create the following proposed items in the Lab vault as concealed fields.
+Use a password manager to generate independent random values. External Secrets
+reads them through the `1password` ClusterSecretStore. Keep secret values out
+of command arguments, logs and Git.
 
-`ghcr.io/bookorbit/bookorbit:3.13.0@sha256:35efa51e...` — the digest is the
-GHCR index digest verified on 2026-12-17 (linux/amd64 and linux/arm64; the
-`latest` tag pointed at the same manifest). Bump tag and digest together
-after reviewing the release notes, and recheck the device routes from
-DESIGN.md when upgrading.
+| Item | Field | Value |
+|---|---|---|
+| `bookorbit-setup-token` | `token` | 16 random bytes encoded as hex |
+| `bookorbit-jwt-secret` | `secret` | 32 random bytes encoded as hex |
 
-The image entrypoint runs database migrations before the first listen, so
-the pod uses a startup probe around `/api/v1/health`. It runs as the image's
-`node` user (UID/GID 1000) with a matching `fsGroup`, a read-only root
-filesystem and an `emptyDir` for `/tmp`.
+The setup token is used during enrollment. Its projected file remains a
+startup requirement. Keep both items available for subsequent pod starts.
+CloudNativePG manages `bookorbit-db-app` separately. The app reads all three
+values from projected files. Restart the writer after credential rotation.
 
-## Dependencies
+Check ownership of `bookorbit.apps.fondevilla.io`, Cilium routing,
+ExternalDNS in DNS-only mode and the `letsencrypt-prod` issuer. The web
+ingress shares a private address with other services. Verify LAN restrictions
+at the network boundary, including the direct IP with the correct hostname.
+The Cilium ingress identity alone cannot distinguish trusted LAN clients.
 
-- CloudNativePG operator for the dedicated `bookorbit-db` cluster.
-- External Secrets Operator with the cluster-scoped `1password`
-  ClusterSecretStore.
-- Cilium for the ingress class and the network policy.
-- cert-manager (`letsencrypt-prod`) and ExternalDNS (DNS-only) for the UI.
-- The TrueNAS NFS server `10.1.0.3` exporting
-  `/mnt/flash/k8s_static_pv/calibre-library` over NFSv4.1.
+## Holding and enabling the application
 
-## Secrets
+1. Inspect the proposed Argo diff. Reject changes to Calibre or other existing
+   storage. Keep the `install-hold.yaml` patch in the management overlay for
+   first sync. Check for zero app pods and no ready app endpoints.
+2. Verify the three volume bindings, secret synchronization, HTTPS certificate
+   and database readiness. The dedicated PostgreSQL 18 database should have
+   `vector`, `pg_trgm`, `uuid-ossp` and `unaccent`. Check that the non-superuser
+   owner can run the app migrations.
+3. Remove the hold patch in a reviewed revision when ready for enrollment.
+   The single writer uses Recreate. Its entrypoint migrates the database
+   before the health probe at `/api/v1/health` succeeds.
+4. Complete owner setup from the trusted LAN. Create a non-admin reader with
+   access to the intended library and `koreader_sync`. Verify a private scan
+   before using the gateway. Confirm that an untrusted client cannot reach
+   the web UI or API.
 
-All runtime secret values live in 1Password and are materialized by External
-Secrets. No credential value is stored in Git. The 1Password item names and
-field names below are a contract; create them in the `Lab` vault before the
-first activation:
+## Reader gateway
 
-| 1Password item | Field | Kubernetes Secret | Consumer |
-| --- | --- | --- | --- |
-| `bookorbit-setup-token` | `token` | `bookorbit-setup-token` | `SETUP_BOOTSTRAP_TOKEN_FILE` |
-| `bookorbit-jwt-secret` | `secret` | `bookorbit-jwt-secret` | `JWT_SECRET_FILE` |
+The [gateway](reader-gateway/README.md) runs in the same namespace. The
+management overlay excludes it until the reader address, DNS ownership,
+network sources and travel route are checked. When ready, include
+`../../reader-gateway` from the management overlay in a separate reviewed
+change. Update the staging tests to reflect that change. A second entry
+using the same workload name in the ApplicationSet would collide with
+`in-cluster-bookorbit`.
 
-```sh
-op item create --vault Lab --category "API Credentials" \
-  --title bookorbit-setup-token "token=$(openssl rand -hex 16)"
-op item create --vault Lab --category "API Credentials" \
-  --title bookorbit-jwt-secret "secret=$(openssl rand -hex 32)"
-```
+The app accepts TCP 3000 from Cilium ingress and the
+`app.kubernetes.io/name=bookorbit-reader` pods. The gateway targets
+`bookorbit.bookorbit.svc.cluster.local:3000`. The database policy permits
+SQL from the app and its own database pods, with TCP 8000 reserved for
+the CloudNativePG operator's status checks. The gateway has no SQL access.
 
-The database login is separate and owned by CloudNativePG: the operator
-generates `bookorbit-db-app` (`username`/`password`), and the app reads the
-password through `POSTGRES_PASSWORD_FILE`. Keep the JWT secret with the
-database backups so stored credentials survive a restore.
+Follow the gateway guide to allow the verified home reader source or the
+working connector. Install the matching unconfigured plugin and enter the
+reader hostname. Test a download, offline reading and two-way annotation sync
+using the same EPUB and reader account.
 
-There is intentionally no tunnel-token ExternalSecret. If the tunnel
-decision ever changes, add one then. KOReader credentials are generated in
-the app (Settings → KOReader) for a separate non-admin reader account; they
-are not environment secrets and must stay separate from the owner login.
+## Operations
 
-## Storage
+Monitor the internal health check, certificate expiry, disk usage and backup
+age. Pause scans if the NFS mount is unavailable. Before upgrading the pinned
+BookOrbit v3.13.0 image, check plugin routes and test a restore in isolation.
+Preserve PostgreSQL, app data and signing keys together. Take encrypted
+nightly backups off the worker, using a PostgreSQL-consistent backup and
+copying `/data` with the app stopped. Protect the Calibre library separately.
 
-| Volume | PV / PVC | Size | Policy |
-| --- | --- | --- | --- |
-| PostgreSQL data | `bookorbit-db-data` / `bookorbit-db-1` | 20Gi | Retain, node-local |
-| App data (`/data`) | `bookorbit-data` / `bookorbit-data` | 10Gi | Retain, node-local |
-| Calibre library (`/books`) | `bookorbit-calibre-library` / `bookorbit-calibre-library` | 100Gi | Retain, NFS read-only |
+To stop the pilot, withdraw reader access and restore the app hold through
+Git. Preserve the namespace, database, claims and volumes. If migrations
+prevent a downgrade, restore a matching backup into isolated storage before
+restarting. Do not initialize a new database over retained data.
 
-The `local-path` class deletes released volumes, so the writable volumes are
-explicit `PersistentVolume`s with `Retain`, node affinity, and static
-binding. Node loss therefore requires recovery from backup instead of
-rescheduling onto fresh storage.
+## Local validation
 
-**Assumption to verify before activation:** `node08` is a current management
-worker (see `talos/homelab`) and its disk inventory has room for 20Gi + 10Gi
-plus growth. `node07` was cordoned at the last recorded check. If the
-inventory differs, move the `nodeAffinity` and `hostPath` values together;
-`DirectoryOrCreate` creates the directory on first use.
-
-The database claim is created and owned by CNPG, never committed here: the
-operator tracks claims through ownership, so a pre-created claim would be
-reconciled forever. Instead the management overlay defines the
-`bookorbit-db-local` StorageClass with the `kubernetes.io/no-provisioner`
-provisioner, and CNPG's `bookorbit-db-1` claim (instance name = cluster name
-+ serial) binds to the retained `bookorbit-db-data` volume through it. If
-the volume is missing, the claim stays Pending instead of silently
-provisioning through the default class.
-
-Deleting the CNPG Cluster also deletes its owned claim; the retained volume
-and its data survive on the node. Recovery after node loss or cluster
-deletion: restore from backup, or clear the volume's `claimRef` once the
-data directory is intact and let a replacement cluster rebind it.
-
-The Calibre volume references the same NFS export as Calibre's own claim,
-but it is a separate retained volume and claim in this namespace. Never
-adopt, rebind or reuse Calibre's PV or PVC, and never write through this
-mount: the pod mounts `/books` read-only, `LIBRARY_BROWSE_ROOT=/books` hides
-the rest of the container filesystem from the picker, and the library must
-also be marked read-only in the app UI. The export needs a read-only NAS
-identity for the cluster subnets. Schedule scans after Calibre imports
-settle; if the mount is unavailable, pause scans until it returns so books
-are not marked missing.
-
-## Staging and activation
-
-The management ApplicationSet tracks `main` with automatic sync, pruning and
-self-healing, so the committed default is held: the namespace, policy,
-storage, Service and Ingress (with DNS and TLS) provision while the writer
-stays at zero replicas. The namespace and all volumes carry
-`Prune=false,Delete=false`.
-
-Before removing the `- path: install-hold.yaml` patch from
-`overlays/management/kustomization.yaml`, verify in order:
-
-1. Disk inventory on the chosen node covers 20Gi + 10Gi plus growth; adjust
-   the node affinity and paths if not.
-2. The two 1Password items exist with the contract field names.
-3. No existing DNS record or host ownership for
-   `bookorbit.apps.fondevilla.io`; ExternalDNS and `letsencrypt-prod` are
-   healthy.
-4. First-sync review: namespace, policy, Service and Ingress exist; the
-   app-data and library PVC/PV pairs are Bound; the CNPG cluster creates its
-   `bookorbit-db-1` claim bound to the retained `bookorbit-db-data` volume
-   (not provisioned through the default class); the four extensions
-   (`vector`, `pg_trgm`, `uuid-ossp`, `unaccent`) exist; no application pod
-   runs.
-5. The NFS export is readable from the cluster subnets with the read-only
-   identity and mounts read-only.
-6. The pinned image digest and the non-root entrypoint behave as expected.
-
-Then remove the hold patch in a reviewed revision and let Argo scale the
-writer to one. On the trusted LAN, open the UI and complete owner setup with
-the setup token, create a non-admin reader account with access to the
-library and `koreader_sync`, enable KOReader sync in Settings and generate a
-unique KOReader login, and mark the `/books` library read-only. Keep the
-owner setup and the first scan private; follow DESIGN.md for the Kindle and
-travel-router steps.
-
-## Monitoring and backup
-
-Monitor the internal `/api/v1/health` check, free disk space on the storage
-node, certificate expiry, and time since the last successful backup. Back up
-the database, the `/data` volume and the recovery keys (JWT secret, KOReader
-credentials) as one set, separately from the Calibre library: take a
-PostgreSQL-consistent backup and copy `/data` while the app is stopped. Keep
-encrypted backups off the worker and test an isolated restore before
-upgrading. A rescan can rebuild the catalog but cannot recover reading
-history.
-
-## Render and test
-
-Operate these commands from the repository root:
+Run from the repository root with kubectl, Python, PyYAML, nginx and OpenSSL.
 
 ```sh
 kubectl kustomize k8s/apps/workloads/bookorbit/base
 kubectl kustomize k8s/apps/workloads/bookorbit/overlays/management
-python3 -m unittest discover -s k8s/tests -p test_bookorbit.py
+kubectl kustomize k8s/apps/workloads/bookorbit/reader-gateway
+python3 -m unittest discover -s k8s/tests -p 'test_bookorbit*.py' -v
 ```
-
-`kustomize build` works the same when the binary is installed. There are no
-Helm charts in this component, so no chart cache is generated.
-
-## Migration constraint
-
-Preserve the `in-cluster-bookorbit` Application name and the names and UIDs
-of the namespace, volumes and claims during a source-path migration.
-Synchronize without pruning during the migration, then confirm the recorded
-identities remain equal.
-
-## Unresolved prerequisites
-
-- Node and disk inventory for the retained volumes (assumption: `node08`).
-- 1Password items and field names for the setup token and JWT secret.
-- Read-only NAS identity for the Calibre NFS export.
-- First-sync confirmation that CNPG's claim binds to the retained database
-  volume through the static class.
-- Owner, reader account and KOReader setup are manual, post-activation steps.

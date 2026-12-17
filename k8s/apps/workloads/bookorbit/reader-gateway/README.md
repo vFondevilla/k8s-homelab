@@ -29,9 +29,12 @@ certificate, a fake BookOrbit server and synthetic credentials.
    Reserve the verified address with Cilium before granting access. Verify
    no NodePort, public proxy or port forward exists. Check DNS-only resolution,
    the `bookorbit-reader-tls` certificate and Reloader for certificate renewals.
-3. Confirm that the existing `local-lan` Connector advertises the approved
-   `10.253.0.0/24` route and that its pods have the two Tailscale labels
-   in the NetworkPolicy. Permit the travel router's identity to reach only
+3. Before travel access, check the `local-lan` StatefulSet and actual pods.
+   On 17 December 2026, baseline Pod Security rejected both privileged
+   containers despite a Ready connector condition. Require a running pod,
+   an approved `10.253.0.0/24` route and a successful forwarding test.
+   Check for the two Tailscale labels in the NetworkPolicy.
+   Permit the travel router's identity to reach only
    the dedicated IP on TCP 443. Review broader tailnet grants, which are
    additive. Accept the route on the router, apply source NAT for the Kindle
    network and block access from that network to other homelab services.

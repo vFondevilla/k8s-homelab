@@ -3,11 +3,9 @@
 # writer at zero replicas. Namespace, policy, storage, Service and Ingress
 # (with DNS and TLS) are provisioned while the app stays stopped.
 #
-# Remove this patch from overlays/management/kustomization.yaml only after
-# the prerequisites in ../README.md are verified: node disk inventory,
-# 1Password items, database volume binding, read-only library export, and
-# the pinned image. Owner setup and the first scan then stay private on the
-# LAN.
+# PostgreSQL starts during the hold. Verify the local paths before first sync.
+# Check ../../README.md for the prerequisites before removing this patch.
+# Keep owner setup and the first scan on the trusted LAN.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
