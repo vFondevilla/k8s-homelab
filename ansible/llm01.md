@@ -22,7 +22,7 @@ Managed state:
 - Gufo 0.40.0 in a digest-pinned rootless Podman container. The system unit
   runs as `victor` and sets an unlimited locked-memory limit. SELinux labeling
   is disabled for this container so ROCm can access the passed-through GPU devices.
-- Qwen4 35B-A3B UD-Q4_K_XL with built-in MTP, two sessions and 32,768 tokens per
+- Qwen4 35B-A3B UD-Q4_K_XL with built-in MTP, four sessions and 262,144 tokens per
   session. The model store is `/home/victor/gufo-models`. The first run downloads
   about 37 GB of weights and image projector data, plus the runtime image.
   Gufo verifies the files against the hashes in its pinned model catalog.
@@ -33,6 +33,38 @@ is `qwen4-35b-a3b-q4`. Gufo also accepts `halogen-qwen3.8-flash-next` for the
 existing LiteLLM route, so requests to that legacy route return Qwen4 after cutover.
 Gufo serves Prometheus metrics on the same port. Panels querying Halogen-specific
 metrics need Gufo queries to show the new server's inference metrics.
+
+## Context and concurrency
+
+The LiteLLM ID `local/Qwen3.8-Flash-Next` reaches the same Qwen4 weights as
+`qwen4-35b-a3b-q4`. The GGUF declares 1,048,576 positions. Gufo reserves
+state per session, so [the inventory](host_vars/llm01.yml) sets
+`llm01_gufo_sessions: 4` and `llm01_gufo_context: 262144`. Each request
+shares its window between the rendered prompt, tool definitions, reasoning
+and answer. Gufo requires at least one free position to generate. Count a
+chat request with `POST /v1/chat/completions/input_tokens` on the LAN API
+before sending it. The shared OpenCode config reserves 16,384 tokens for
+output, leaving 245,760 before automatic compaction.
+
+On 2026-12-17, temporary loopback instances on llm01 used the production
+image, weights and MTP. Each ran two batches of four simultaneous coding
+requests with 192 output tokens each, greedy decoding, thinking off and
+prompt caching disabled. Throughput includes queue and prompt processing
+time. The last column is Gufo's startup reservation for session state.
+
+| Sessions | Tokens per session | Total output tokens/s | Slowest first token | Reserved state |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 32,768 | 99.4 | 4.15 s | 1.5 GiB |
+| 4 | 131,072 | 127.9 | 0.47 s | 11.4 GiB |
+| 4 | 262,144 | 129.4 | 0.47 s | 22.8 GiB |
+
+After deployment, the LiteLLM route returned the exact tool argument from
+262,016 tokens of synthetic logs in 112.5 s. A follow-up reused 262,008
+tokens and completed in 0.67 s. Keep the shared prefix stable and allow
+for cold prompt processing in client timeouts. A 262,143-token prompt
+left one output token. Gufo rejected 262,144 input tokens with HTTP 400
+`context_length_exceeded`. Four concurrent short streams also passed.
+This test did not fill all four contexts at once.
 
 ## Observed state outside management
 
@@ -97,10 +129,18 @@ failed task. There is an interruption while Gufo loads the model on port 8731.
 systemctl status gufo-server.service
 journalctl -u gufo-server.service -n 100
 curl -fsS http://127.0.0.1:8731/v1/models
+curl -fsS http://127.0.0.1:8731/props | jq '{total_slots, context: .default_generation_settings.n_ctx}'
 curl -fsS http://127.0.0.1:8731/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen4-35b-a3b-q4","messages":[{"role":"user","content":"Hello"}],"max_tokens":32,"reasoning_effort":"none"}'
 ```
+
+Changing either capacity setting restarts Gufo and clears its prompt cache.
+Before applying, check that `llamacpp:requests_processing` and
+`llamacpp:requests_deferred` are both zero on `/metrics`. To restore the
+previous Qwen4 capacity, add `--tags inference -e llm01_gufo_sessions=2
+-e llm01_gufo_context=32768` to the apply command. Update the inventory
+and client limits together to keep that rollback across deployments.
 
 The existing Halogen unit, launcher, settings and weights stay on the host for
 rollback. As `victor`, stop Gufo before re-enabling Halogen on the same port.
