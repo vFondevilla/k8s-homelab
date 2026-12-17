@@ -244,6 +244,25 @@
               retries: 120
               delay: 2
 
+            - name: Read the active Gufo session settings
+              ansible.builtin.uri:
+                url: '{{ llm01_gufo_url }}/props'
+                timeout: 10
+                use_proxy: false
+              register: llm01_gufo_props
+
+            - name: Verify the session count and context for both model names
+              vars:
+                configured_models: >-
+                  {{ llm01_gufo_ready.json.data
+                     | selectattr('context_length', 'equalto', llm01_gufo_context | int)
+                     | map(attribute='id') | list }}
+              ansible.builtin.assert:
+                that:
+                  - llm01_gufo_props.json.total_slots == llm01_gufo_sessions | int
+                  - llm01_gufo_served_model in configured_models
+                  - "'halogen-qwen3.8-flash-next' in configured_models"
+
             - name: Verify that Qwen4 generates a completion after startup
               ansible.builtin.uri:
                 url: '{{ llm01_gufo_url }}/v1/chat/completions'

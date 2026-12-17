@@ -21,7 +21,7 @@ ExecStart=/usr/bin/podman run --rm --replace --name gufo-server \
     {{ llm01_gufo_image }} gufo serve --host 0.0.0.0 --port {{ llm01_gufo_port }} llm \
     --model {{ llm01_gufo_model }} --served-model-name {{ llm01_gufo_served_model }} \
     --served-model-name halogen-qwen3.8-flash-next \
-    --speculative mtp --sessions 2 --context 32768 --stall-timeout-ms 120000
+    --speculative mtp --sessions {{ llm01_gufo_sessions }} --context {{ llm01_gufo_context }} --stall-timeout-ms 120000
 ExecStop=/usr/bin/podman stop --ignore --time=60 gufo-server
 Restart=on-failure
 RestartSec=15s
