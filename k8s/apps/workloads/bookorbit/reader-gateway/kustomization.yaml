@@ -11,5 +11,8 @@ configMapGenerator:
     files:
       - nginx.conf
 
-commonLabels:
-  app.kubernetes.io/name: bookorbit-reader
+# Do not rewrite the selectors for BookOrbit, CoreDNS or Tailscale.
+labels:
+  - pairs:
+      app.kubernetes.io/name: bookorbit-reader
+    includeSelectors: false

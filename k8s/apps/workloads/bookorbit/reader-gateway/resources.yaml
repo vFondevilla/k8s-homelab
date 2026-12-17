@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: bookorbit-reader
+  annotations:
+    secret.reloader.stakater.com/reload: bookorbit-reader-tls
   labels:
     app.kubernetes.io/name: bookorbit-reader
 spec:
@@ -14,6 +16,7 @@ spec:
       labels:
         app.kubernetes.io/name: bookorbit-reader
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 101
@@ -23,7 +26,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: nginx
-          image: nginxinc/nginx-unprivileged:1.27-alpine
+          image: nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          command: ["/usr/sbin/nginx"]
+          args: ["-g", "daemon off;"]
           ports:
             - name: https
               containerPort: 8443
@@ -33,6 +38,10 @@ spec:
             capabilities:
               drop:
                 - ALL
+          readinessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 5
           volumeMounts:
             - name: nginx-config
               mountPath: /etc/nginx/nginx.conf
@@ -67,8 +76,9 @@ metadata:
   labels:
     app.kubernetes.io/name: bookorbit-reader
   annotations:
-    lbipam.cilium.io/ips: "10.253.0.240"
+    # Pin the assigned IP after verifying ownership, before granting router access.
     external-dns.alpha.kubernetes.io/hostname: reader.apps.fondevilla.io
+    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
 spec:
   type: LoadBalancer
   allocateLoadBalancerNodePorts: false
@@ -92,6 +102,7 @@ spec:
     kind: ClusterIssuer
   dnsNames:
     - reader.apps.fondevilla.io
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -106,7 +117,17 @@ spec:
     - Ingress
     - Egress
   ingress:
-    - ports:
+    # Confirm the connector identity before activation. Add a verified home
+    # reader source separately if using direct LAN access.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+          podSelector:
+            matchLabels:
+              tailscale.com/parent-resource-type: connector
+              tailscale.com/parent-resource: local-lan
+      ports:
         - protocol: TCP
           port: 8443
   egress:
@@ -117,7 +138,14 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: bookorbit
-    - ports:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP

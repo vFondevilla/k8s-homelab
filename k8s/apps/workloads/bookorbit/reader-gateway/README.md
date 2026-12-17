@@ -1,46 +1,53 @@
-# bookorbit-reader gateway (staged, private)
+# Private KOReader gateway
 
-Staged-only staging gateway for BookOrbit reader. Not referenced by any Argo
-Application or parent kustomization; nothing here is deployed automatically.
+The Kindle uses `https://reader.apps.fondevilla.io`. nginx forwards the
+approved KOReader requests to `bookorbit.bookorbit.svc.cluster.local:3000`.
+Use the manual plugin setup in the [design](../DESIGN.md) so the Kindle
+connects to the reader hostname. The web UI and plugin installation packages
+remain on the private web hostname.
 
-## Layout
+## Staging
 
-- `resources.yaml`: zero-replica nonroot `nginxinc/nginx-unprivileged:1.27-alpine`
-  Deployment (full nginx config from the generated `bookorbit-reader-nginx`
-  ConfigMap mounted at `/etc/nginx/nginx.conf`, TLS Secret `bookorbit-reader-tls`
-  mounted at `/tls`, writable emptyDir at `/tmp`), LoadBalancer Service
-  (`allocateLoadBalancerNodePorts: false`, Cilium LB IP `10.253.0.240`,
-  TCP 443 -> 8443) with ExternalDNS annotation for `reader.apps.fondevilla.io`,
-  and a cert-manager `Certificate` via `letsencrypt-prod` (DNS-01). Also
-  includes a NetworkPolicy: ingress only TCP 8443; egress only to upstream pods
-  with `app.kubernetes.io/name: bookorbit` on TCP 3000 plus DNS (53/tcp+udp).
-- `nginx.conf` is supplied in a sibling branch and is intentionally NOT present
-  here; the ConfigMap generator renders only after integration.
+This Kustomization is independent of Argo discovery and starts with zero
+replicas. Rendering it locally is safe. Adding it to an active overlay can
+allocate an IP, publish DNS and request a certificate even at zero replicas.
 
-## Staging / verify
+From the repository root, render with
+`kubectl kustomize k8s/apps/workloads/bookorbit/reader-gateway`.
+Run `python3 k8s/tests/test_bookorbit_reader.py -v` with PyYAML, kubectl,
+nginx and OpenSSL installed. The HTTPS test uses loopback, a temporary
+certificate, a fake BookOrbit server and synthetic credentials.
 
-1. Render (`kubectl kustomize`) and apply manually when ready; keep
-   `replicas: 0` until the gateway config and TLS are confirmed.
-2. Verify Cilium assigned the private address `10.253.0.240` on the Service and
-   that no NodePort was allocated.
-3. Confirm ExternalDNS publishes `reader.apps.fondevilla.io` and cert-manager
-   issues `bookorbit-reader-tls`.
+## Before activation
 
-## Travel router authorization
+1. Confirm the application Service exists in the `bookorbit` namespace and
+   accepts traffic from pods labeled `app.kubernetes.io/name=bookorbit-reader`
+   on TCP 3000. Verify the app selector and CoreDNS labels match the policy.
+2. During an approved GitOps rollout, keep the gateway stopped until Cilium
+   assigns the dedicated Service a private address. Confirm it belongs to
+   the management load balancer pool and differs from the shared ingress IP.
+   Reserve the verified address with Cilium before granting access. Verify
+   no NodePort, public proxy or port forward exists. Check DNS-only resolution,
+   the `bookorbit-reader-tls` certificate and Reloader for certificate renewals.
+3. Confirm that the existing `local-lan` Connector advertises the approved
+   `10.253.0.0/24` route and that its pods have the two Tailscale labels
+   in the NetworkPolicy. Permit the travel router's identity to reach only
+   the dedicated IP on TCP 443. Review broader tailnet grants, which are
+   additive. Accept the route on the router, apply source NAT for the Kindle
+   network and block access from that network to other homelab services.
+4. The staged policy permits only the connector pods as gateway clients.
+   For direct home Wi-Fi, add the verified Kindle address as a separate
+   source in the ingress rule, with an address reservation and preservation
+   of the source IP. Verify what Cilium sees on both paths before relying on
+   the policy. Keep the gateway stopped if either source is ambiguous.
+5. Enable one replica through the reviewed overlay. Confirm that the reader
+   hostname returns 403 at the root and 401 for a request without credentials
+   to `/api/v1/koreader/users/auth`. Check that an unrelated client cannot
+   connect. Use the actual Kindle to test downloads and two-way sync.
 
-Before authorizing the travel router, verify the assigned private address. The
-travel router only needs `10.253.0.240:443` via the existing Tailscale
-`local-lan` Connector advertising `10.253.0.0/24`:
+## Stop or withdraw access
 
-- Approve the route for just that single IP (no /24-wide host access).
-- Apply source NAT on the Connector so return traffic works.
-- Block all other hosts in `10.253.0.0/24` from the router.
-
-## Validation and rollback
-
-- Validate with `curl --resolve reader.apps.fondevilla.io:443:10.253.0.240
-  https://reader.apps.fondevilla.io/` and by tailing pod logs after scaling
-  replicas to 1.
-- Rollback: `kubectl delete -k` the directory (or delete the Service,
-  Certificate, NetworkPolicy and Deployment); scale to 0 first if only stopping.
-  Never change live systems during rollback.
+Remove the router grant and set the gateway replicas to zero through Git.
+Verify the Service has no ready endpoints. Before releasing its IP, remove
+any rules referring to it so the next service cannot inherit access.
+The BookOrbit application, database and Calibre library stay in place.

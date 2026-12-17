@@ -11,6 +11,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import yaml
+
 CONF = Path(__file__).resolve().parents[1] / "apps/workloads/bookorbit/reader-gateway/nginx.conf"
 
 
@@ -42,6 +44,54 @@ class ReaderGatewayConfTest(unittest.TestCase):
 
     def test_default_deny(self):
         self.assertIn("location / {\n            deny all;", self.conf)
+
+
+@unittest.skipUnless(shutil.which("kubectl"), "requires kubectl for local Kustomize rendering")
+class ReaderGatewayManifestTest(unittest.TestCase):
+    def test_isolated_service_and_policy(self):
+        rendered = subprocess.check_output(["kubectl", "kustomize", str(CONF.parent)], text=True)
+        docs = list(yaml.safe_load_all(rendered))
+        self.assertCountEqual([doc["kind"] for doc in docs],
+                              ["ConfigMap", "Service", "Certificate", "NetworkPolicy", "Deployment"])
+        self.assertTrue(all(doc["metadata"]["namespace"] == "bookorbit" for doc in docs))
+        resources = {doc["kind"]: doc for doc in docs}
+        deployment = resources["Deployment"]["spec"]
+        self.assertEqual(deployment["replicas"], 0)
+        pod = deployment["template"]["spec"]
+        volumes = {volume["name"]: volume for volume in pod["volumes"]}
+        config = resources["ConfigMap"]
+        self.assertEqual(config["data"]["nginx.conf"], CONF.read_text())
+        self.assertEqual(volumes["nginx-config"]["configMap"]["name"], config["metadata"]["name"])
+        cert = resources["Certificate"]["spec"]
+        self.assertEqual(volumes["tls"]["secret"]["secretName"], cert["secretName"])
+        service = resources["Service"]
+        annotations = service["metadata"]["annotations"]
+        self.assertEqual(annotations["external-dns.alpha.kubernetes.io/cloudflare-proxied"], "false")
+        self.assertEqual([annotations["external-dns.alpha.kubernetes.io/hostname"]], cert["dnsNames"])
+        self.assertEqual(service["spec"]["type"], "LoadBalancer")
+        self.assertIs(service["spec"]["allocateLoadBalancerNodePorts"], False)
+        self.assertEqual(service["spec"]["ports"], [{"name": "https", "port": 443, "targetPort": "https"}])
+        self.assertEqual(pod["containers"][0]["ports"], [{"name": "https", "containerPort": 8443}])
+        policy = resources["NetworkPolicy"]["spec"]
+        self.assertEqual(policy["podSelector"], deployment["selector"])
+        self.assertEqual(service["spec"]["selector"], deployment["selector"]["matchLabels"])
+        self.assertEqual(len(policy["ingress"]), 1)
+        ingress = policy["ingress"][0]
+        self.assertEqual(ingress["ports"], [{"protocol": "TCP", "port": 8443}])
+        self.assertEqual(ingress["from"], [{
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "tailscale"}},
+            "podSelector": {"matchLabels": {"tailscale.com/parent-resource-type": "connector",
+                                            "tailscale.com/parent-resource": "local-lan"}},
+        }])
+        self.assertEqual(len(policy["egress"]), 2)
+        app, dns = policy["egress"]
+        self.assertEqual(app["to"], [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "bookorbit"}}}])
+        self.assertEqual(app["ports"], [{"protocol": "TCP", "port": 3000}])
+        self.assertEqual(dns["to"], [{
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+        }])
+        self.assertCountEqual(dns["ports"], [{"protocol": proto, "port": 53} for proto in ("UDP", "TCP")])
 
 
 @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "requires nginx and openssl")
@@ -80,8 +130,7 @@ class ReaderGatewayRuntimeTest(unittest.TestCase):
             "-keyout", str(base / "tls.key"), "-out", str(cert),
         ], check=True, capture_output=True)
         context = ssl.create_default_context(cafile=str(cert))
-        config = CONF.read_text().replace("worker_processes auto", "worker_processes 1")
-        config = config.replace("/tmp/", temp.name + "/").replace("/tls/", temp.name + "/")
+        config = CONF.read_text().replace("/tmp/", temp.name + "/").replace("/tls/", temp.name + "/")
         config = config.replace("listen 8443 ssl", f"listen 127.0.0.1:{port} ssl")
         config = config.replace("bookorbit.bookorbit.svc.cluster.local:3000", f"127.0.0.1:{api.server_port}")
         (base / "nginx.conf").write_text(config)
