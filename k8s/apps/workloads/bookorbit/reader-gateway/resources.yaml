@@ -76,12 +76,16 @@ metadata:
   labels:
     app.kubernetes.io/name: bookorbit-reader
   annotations:
-    # Pin the assigned IP after verifying ownership, before granting router access.
+    lbipam.cilium.io/ips: "10.253.0.138"
     external-dns.alpha.kubernetes.io/hostname: reader.apps.fondevilla.io
     external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
 spec:
   type: LoadBalancer
   allocateLoadBalancerNodePorts: false
+  externalTrafficPolicy: Local
+  loadBalancerSourceRanges:
+    - 10.1.0.0/24
+    - 10.1.1.0/24
   selector:
     app.kubernetes.io/name: bookorbit-reader
   ports:
@@ -117,16 +121,15 @@ spec:
     - Ingress
     - Egress
   ingress:
-    # Confirm the connector identity before activation. Add a verified home
-    # reader source separately if using direct LAN access.
+    # Preserve the LAN peer and exclude the TrueNAS subnet router's
+    # SNAT addresses. No access for the unverified local-lan Connector.
     - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: tailscale
-          podSelector:
-            matchLabels:
-              tailscale.com/parent-resource-type: connector
-              tailscale.com/parent-resource: local-lan
+        - ipBlock:
+            cidr: 10.1.0.0/24
+            except: [10.1.0.3/32, 10.1.0.4/32]
+        - ipBlock:
+            cidr: 10.1.1.0/24
+            except: [10.1.1.3/32, 10.1.1.4/32]
       ports:
         - protocol: TCP
           port: 8443

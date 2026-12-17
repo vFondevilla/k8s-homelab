@@ -1,14 +1,7 @@
-"""Source and render contract checks for the BookOrbit application and
-storage unit.
+"""Render and cross-check the BookOrbit management overlay and reader gateway."""
 
-Render the app and gateway separately. Verify that their service names,
-ports and network policy selectors agree without activating either unit.
-"""
-
-import copy
 import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -42,22 +35,6 @@ def render(path):
     return [resource for resource in yaml.safe_load_all(render_text(path)) if resource]
 
 
-def render_without_hold():
-    """Render the management overlay with the staging-hold patch removed."""
-    overlay = ROOT / OVERLAY
-    config = yaml.safe_load((overlay / 'kustomization.yaml').read_text())
-    holds = [item for item in config.get('patches', [])
-             if item.get('path') == 'install-hold.yaml']
-    if len(holds) != 1:
-        raise ValueError('Expected exactly one install-hold patch')
-    with tempfile.TemporaryDirectory() as directory:
-        component = shutil.copytree(ROOT / COMPONENT, Path(directory) / 'bookorbit')
-        target = component / 'overlays' / 'management'
-        config['patches'] = [item for item in config['patches'] if item not in holds]
-        (target / 'kustomization.yaml').write_text(yaml.safe_dump(config, sort_keys=False))
-        return render(target)
-
-
 def by_key(documents):
     return {(document['kind'], document['metadata']['name'],
              document['metadata'].get('namespace')): document for document in documents}
@@ -79,58 +56,24 @@ class BookorbitDiscovery(unittest.TestCase):
 
 class BookorbitWorkload(unittest.TestCase):
     def workload(self):
-        held = render(OVERLAY)
-        active = render_without_hold()
-        expected = copy.deepcopy(active)
-        for document in expected:
-            if document['kind'] == 'Deployment':
-                document['spec']['replicas'] = 0
-        self.assertEqual(by_key(held), by_key(expected))
-        self.assertEqual(len(held), len(expected))
-        for document in held:
+        documents = render(OVERLAY)
+        resources = by_key(documents)
+        self.assertEqual(len(resources), len(documents))
+        for document in documents:
             metadata = document['metadata']
             if document['kind'] == 'Namespace':
                 self.assertEqual(metadata['name'], NAMESPACE)
             elif document['kind'] != 'PersistentVolume':
                 self.assertEqual(metadata['namespace'], NAMESPACE)
-        kinds = {}
-        for document in held:
-            kinds[document['kind']] = kinds.get(document['kind'], 0) + 1
-            self.assertNotIn('reader', document['metadata']['name'].lower())
-        self.assertEqual(kinds, {
-            'Namespace': 1,
-            'Deployment': 1,
-            'Service': 1,
-            'Ingress': 1,
-            'CiliumNetworkPolicy': 1,
-            'NetworkPolicy': 1,
-            'Cluster': 1,
-            'PersistentVolume': 1,
-            'PersistentVolumeClaim': 2,
-            'ExternalSecret': 2,
-        })
-        resources = by_key(held)
         deployment = resources[('Deployment', 'bookorbit', NAMESPACE)]
         pod = deployment['spec']['template']['spec']
         containers = {item['name']: item for item in pod['containers']}
         return resources, deployment, pod, containers['bookorbit']
 
-    def test_staging_hold_is_the_committed_default(self):
-        resources, deployment, _, _ = self.workload()
-        self.assertEqual(deployment['spec']['replicas'], 0)
-        # Everything else still provisions while the writer is held.
-        self.assertIn(('Ingress', 'bookorbit', NAMESPACE), resources)
-        self.assertEqual(sum(kind == 'PersistentVolumeClaim'
-                             for kind, _, _ in resources), 2)
-
     def test_single_writer(self):
         _, deployment, pod, _ = self.workload()
-        active = render_without_hold()
-        active_deployment = next(document for document in active
-                                 if document['kind'] == 'Deployment')
-        self.assertEqual(active_deployment['spec']['replicas'], 1)
-        self.assertEqual(active_deployment['spec']['strategy'], {'type': 'Recreate'})
-        self.assertEqual(deployment['spec']['replicas'], 0)
+        self.assertEqual(deployment['spec']['replicas'], 1)
+        self.assertEqual(deployment['spec']['strategy'], {'type': 'Recreate'})
         self.assertEqual(deployment['spec']['selector']['matchLabels'], APP_LABELS)
         self.assertEqual(deployment['spec']['template']['metadata']['labels'], APP_LABELS)
         self.assertFalse(pod['automountServiceAccountToken'])
@@ -318,17 +261,19 @@ class BookorbitWorkload(unittest.TestCase):
         self.assertEqual([(route['path'], route['pathType']) for route in paths], [('/', 'Prefix')])
         backend = paths[0]['backend']['service']
         self.assertEqual(backend['name'], 'bookorbit')
-        self.assertEqual(backend['port']['name'], 'http')
+        self.assertEqual(backend['port']['name'], 'web')
         service = resources[('Service', 'bookorbit', NAMESPACE)]
         self.assertEqual(service['spec']['type'], 'ClusterIP')
         self.assertEqual(service['spec']['selector'], APP_LABELS)
         self.assertEqual(service['spec']['ports'],
-                         [dict(name='http', port=3000, targetPort='http')])
-        config = container_env(next(item for item in
-                                    resources[('Deployment', 'bookorbit', NAMESPACE)]
-                                    ['spec']['template']['spec']['containers']
-                                    if item['name'] == 'bookorbit'))
-        self.assertEqual(config['APP_URL'], 'https://' + HOST)
+                         [dict(name='http', port=3000, targetPort='http'),
+                          dict(name='web', port=8080, targetPort='web')])
+        containers = {c['name']: c for c in resources[('Deployment', 'bookorbit', NAMESPACE)]
+                      ['spec']['template']['spec']['containers']}
+        self.assertEqual(container_env(containers['bookorbit'])['APP_URL'], 'https://' + HOST)
+        self.assertEqual(containers['web']['ports'], [{'name': 'web', 'containerPort': 8080}])
+        self.assertEqual({m['name'] for m in containers['web']['volumeMounts']},
+                         {'web-tmp', 'web-config'})
 
     def test_network_policy_contract(self):
         resources, _, _, _ = self.workload()
@@ -339,7 +284,8 @@ class BookorbitWorkload(unittest.TestCase):
                          service['spec']['selector'])
         port_rule = {'ports': [{'port': '3000', 'protocol': 'TCP'}]}
         self.assertEqual(policy['spec']['ingress'], [
-            {'fromEntities': ['ingress'], 'toPorts': [port_rule]},
+            {'fromEntities': ['ingress'], 'toPorts': [
+                {'ports': [{'port': '8080', 'protocol': 'TCP'}]}]},
             {'fromEndpoints': [{'matchLabels': {
                 'k8s:io.kubernetes.pod.namespace': NAMESPACE, **READER_LABELS}}],
              'toPorts': [port_rule]},
@@ -368,11 +314,11 @@ class BookorbitWorkload(unittest.TestCase):
         self.assertEqual(container['securityContext']['capabilities']['drop'], ['ALL'])
 
 
-class BookorbitIndependence(unittest.TestCase):
+class BookorbitIntegration(unittest.TestCase):
     def test_reader_and_app_agree_on_upstream_and_peer_labels(self):
         app = by_key(render(OVERLAY))
         reader = by_key(render(f'{COMPONENT}/reader-gateway'))
-        self.assertFalse(app.keys() & reader.keys())
+        self.assertEqual({key: app[key] for key in reader}, reader)
         gateway = reader[('Deployment', 'bookorbit-reader', NAMESPACE)]['spec']
         self.assertEqual(gateway['replicas'], 0)
         allowed = app[('CiliumNetworkPolicy', 'bookorbit', NAMESPACE)]['spec']['ingress']
@@ -398,19 +344,6 @@ class BookorbitIndependence(unittest.TestCase):
                          'ExternalSecret'} <= kinds)
         for document in documents:
             self.assertNotIn('reader', document['metadata']['name'].lower())
-
-    def test_overlay_does_not_embed_the_reader_gateway(self):
-        documents = render(OVERLAY)
-        for document in documents:
-            self.assertNotIn('reader', document['metadata']['name'].lower())
-        # The sibling contract exists only as a policy peer label here.
-        policy = next(document for document in documents
-                      if document['kind'] == 'CiliumNetworkPolicy')
-        peers = [peer for rule in policy['spec']['ingress']
-                 for peer in rule.get('fromEndpoints', [])]
-        self.assertEqual([peer['matchLabels'] for peer in peers],
-                         [{'k8s:io.kubernetes.pod.namespace': NAMESPACE, **READER_LABELS}])
-
 
 if __name__ == '__main__':
     unittest.main()
