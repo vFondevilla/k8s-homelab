@@ -22,7 +22,10 @@ Service reservation while any access rules still refer to the address.
   `externalTrafficPolicy: Local` preserves the home peer and limits BGP
   advertisements to nodes with a serving pod. Kubernetes separately
   allocates a health-check port. Keep the two home ranges on the Service
-  and in the NetworkPolicy. Exclude the TrueNAS subnet router's addresses.
+  and in the CiliumNetworkPolicy and nginx peer check. Exclude the TrueNAS
+  subnet router's addresses. The standard NetworkPolicy defaults ingress to
+  deny and restricts egress. Check for unexpected same-namespace access
+  directly on the gateway pod after Cilium upgrades.
 - From home Wi-Fi, check for 403 at the root and 401 without credentials
   at `/api/v1/koreader/users/auth`. Try a different source outside the home
   networks, including a direct VIP request with the right SNI and Host.

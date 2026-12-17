@@ -52,7 +52,7 @@ class ReaderGatewayManifestTest(unittest.TestCase):
         rendered = subprocess.check_output(["kubectl", "kustomize", str(CONF.parent)], text=True)
         docs = list(yaml.safe_load_all(rendered))
         self.assertCountEqual([doc["kind"] for doc in docs],
-                              ["ConfigMap", "Service", "Certificate", "NetworkPolicy", "Deployment"])
+                              ["ConfigMap", "Service", "Certificate", "NetworkPolicy", "CiliumNetworkPolicy", "Deployment"])
         self.assertTrue(all(doc["metadata"]["namespace"] == "bookorbit" for doc in docs))
         resources = {doc["kind"]: doc for doc in docs}
         deployment = resources["Deployment"]["spec"]
@@ -75,17 +75,26 @@ class ReaderGatewayManifestTest(unittest.TestCase):
         policy = resources["NetworkPolicy"]["spec"]
         self.assertEqual(policy["podSelector"], deployment["selector"])
         self.assertEqual(service["spec"]["selector"], deployment["selector"]["matchLabels"])
-        self.assertEqual(len(policy["ingress"]), 1)
-        ingress = policy["ingress"][0]
-        self.assertEqual(ingress["ports"], [{"protocol": "TCP", "port": 8443}])
+        self.assertEqual(policy["ingress"], [])
+        cilium = resources["CiliumNetworkPolicy"]["spec"]
+        self.assertEqual(cilium["endpointSelector"], deployment["selector"])
+        self.assertEqual(cilium["egressDeny"], [{"toEntities": ["ingress", "host", "remote-node"]}])
         self.assertEqual(annotations["lbipam.cilium.io/ips"], "10.253.0.138")
         self.assertEqual(service["spec"]["externalTrafficPolicy"], "Local")
         lans = ["10.1.0.0/24", "10.1.1.0/24"]
         self.assertEqual(service["spec"]["loadBalancerSourceRanges"], lans)
-        self.assertEqual(ingress["from"], [
-            {"ipBlock": {"cidr": cidr, "except": [f"10.1.{i}.3/32", f"10.1.{i}.4/32"]}}
-            for i, cidr in enumerate(lans)
-        ])
+        sources = [{"cidr": cidr, "except": [f"10.1.{i}.3/32", f"10.1.{i}.4/32"]}
+                   for i, cidr in enumerate(lans)]
+        self.assertEqual(cilium["ingress"], [{
+            "fromCIDRSet": sources,
+            "toPorts": [{"ports": [{"port": "8443", "protocol": "TCP"}]}],
+        }])
+        web = CONF.parents[1] / "overlays/management/web.conf"
+        for conf in (CONF, web):
+            geo = conf.read_text().split(" $home {", 1)[1].split("}", 1)[0]
+            rules = [line.strip() for line in geo.splitlines() if line.strip().endswith(";")]
+            self.assertCountEqual(rules, ["default 0;", *[f"{net} 1;" for net in lans],
+                                          *[f"{ip} 0;" for src in sources for ip in src["except"]]])
         self.assertEqual(len(policy["egress"]), 2)
         app, dns = policy["egress"]
         self.assertEqual(app["to"], [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "bookorbit"}}}])
@@ -134,6 +143,8 @@ class ReaderGatewayRuntimeTest(unittest.TestCase):
         ], check=True, capture_output=True)
         context = ssl.create_default_context(cafile=str(cert))
         config = CONF.read_text().replace("/tmp/", temp.name + "/").replace("/tls/", temp.name + "/")
+        # Loopback represents home Wi-Fi only in this test.
+        config = config.replace("10.1.1.0/24 1;", "127.0.0.1/32 1;")
         config = config.replace("listen 8443 ssl", f"listen 127.0.0.1:{port} ssl")
         config = config.replace("bookorbit.bookorbit.svc.cluster.local:3000", f"127.0.0.1:{api.server_port}")
         (base / "nginx.conf").write_text(config)
@@ -144,12 +155,14 @@ class ReaderGatewayRuntimeTest(unittest.TestCase):
         self.addCleanup(nginx.communicate, timeout=5)
         self.addCleanup(nginx.terminate)
 
-        def request(method, path, host="reader.apps.fondevilla.io"):
-            conn = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=3)
+        def request(method, path, host="reader.apps.fondevilla.io", source="127.0.0.1"):
+            conn = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=3,
+                                               source_address=(source, 0))
             try:
                 conn.request(method, path, body=b"{}" if method in ("PUT", "POST") else None,
                              headers={"Host": host, "X-Auth-User": "test", "X-Auth-Key": "fixture",
-                                      "Cookie": "unrelated", "Authorization": "unrelated"})
+                                      "Cookie": "unrelated", "Authorization": "unrelated",
+                                      "X-Forwarded-For": "10.1.1.5"})
                 with conn.getresponse() as response:
                     response.read()
                     return response.status
@@ -204,6 +217,7 @@ class ReaderGatewayRuntimeTest(unittest.TestCase):
                      "users/../users/auth", "users//auth", "users%2fauth", "syncs/progress/abc"):
             with self.subTest(denied=path):
                 self.assertEqual(request("GET", prefix + path), 403)
+        self.assertEqual(request("GET", prefix + "users/auth", source="127.0.0.2"), 403)
         self.assertEqual(request("HEAD", prefix + "users/auth"), 403)
         self.assertEqual(request("GET", prefix + "users/auth", "other.invalid"), 403)
         self.assertEqual(request("POST", prefix + catalog + "page-stats"), 403)
