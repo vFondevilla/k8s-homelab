@@ -17,7 +17,7 @@ HOST = "bookorbit.apps.fondevilla.io"
 
 @unittest.skipUnless(shutil.which("nginx"), "requires nginx")
 class WebAccessTest(unittest.TestCase):
-    def test_only_home_peer_can_reach_bookorbit(self):
+    def test_lan_and_truenas_forwarded_peers_can_reach_bookorbit(self):
         upstream = []
 
         class App(BaseHTTPRequestHandler):
@@ -71,7 +71,7 @@ class WebAccessTest(unittest.TestCase):
             self.fail("web proxy did not start")
 
         for peer in ("10.1.0.5, 192.0.2.1", "10.1.0.7, ::1", "10.1.0.7, invalid",
-                     "10.244.0.10", "10.1.0.3", "10.1.1.3", "10.1.0.4", "10.1.1.4"):
+                     "10.244.0.10", "100.64.0.1", "10.1.0.3, 203.0.113.1"):
             with self.subTest(peer=peer):
                 self.assertEqual(request(peer), 403)
         self.assertEqual(request("10.1.1.5", "other.invalid"), 403)
@@ -79,6 +79,13 @@ class WebAccessTest(unittest.TestCase):
         self.assertEqual(request("192.0.2.1, 10.1.1.5"), 204)
         self.assertEqual(request("10.1.0.5"), 204)
         self.assertEqual(upstream, [("10.1.1.5", None), ("10.1.0.5", None)])
+
+        # Trust only the final address that Cilium appended, even when a
+        # Tailscale client supplied its own forwarding headers.
+        for router in ("10.1.0.3", "10.1.0.4", "10.1.1.3", "10.1.1.4"):
+            with self.subTest(router=router):
+                self.assertEqual(request("100.64.0.1, " + router), 204)
+                self.assertEqual(upstream[-1], (router, None))
 
 
 if __name__ == "__main__":
