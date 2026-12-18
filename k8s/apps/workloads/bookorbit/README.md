@@ -9,8 +9,9 @@ self-healing. The overlay runs one Recreate writer and one reader gateway.
 Use `https://bookorbit.apps.fondevilla.io` for the web reader and
 `https://reader.apps.fondevilla.io` in the KOReader plugin.
 
-**Home access.** Both hosts are for the management and home LANs,
-`10.1.0.0/24` and `10.1.1.0/24`. No Kindle DHCP reservation is needed.
+**Private access.** Both hosts accept the management and home LANs,
+`10.1.0.0/24` and `10.1.1.0/24`, including connections forwarded by the
+TrueNAS Tailscale subnet router. No Kindle DHCP reservation is needed.
 Cilium ingress appends the peer with zero trusted X-Forwarded-For hops.
 Only its identity may reach the web sidecar on 8080. The sidecar checks
 the last address, rejects missing or invalid values, and overwrites
@@ -18,11 +19,13 @@ forwarding headers before proxying to BookOrbit on loopback. Keep the
 peer check in sync with the reader NetworkPolicy and retest after changes
 to Cilium or the LAN.
 
-**Travel is deferred.** The `local-lan` Connector has no admitted pod under
-baseline Pod Security. TrueNAS separately advertises the load balancer
-subnet. Both hosts exclude its LAN interfaces to prevent remote clients
-from acquiring LAN access through source NAT. Review any new subnet router
-before approving routes. No public tunnel is configured.
+**Tailscale.** Use the same URLs with the approved `10.253.0.0/24` route
+through TrueNAS. Source NAT gives forwarded traffic a TrueNAS LAN address.
+Every peer permitted by tailnet policy to reach a destination can therefore
+reach its login or device API. Enforce per-device restrictions in Tailscale
+and keep BookOrbit authentication enabled. The web IP is shared with other
+applications. Check effective grants before adding a new client or router.
+This path needs neither the blocked `local-lan` Connector nor a public tunnel.
 
 ## Before the first management sync
 

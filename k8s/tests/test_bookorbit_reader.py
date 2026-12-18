@@ -83,18 +83,15 @@ class ReaderGatewayManifestTest(unittest.TestCase):
         self.assertEqual(service["spec"]["externalTrafficPolicy"], "Local")
         lans = ["10.1.0.0/24", "10.1.1.0/24"]
         self.assertEqual(service["spec"]["loadBalancerSourceRanges"], lans)
-        sources = [{"cidr": cidr, "except": [f"10.1.{i}.3/32", f"10.1.{i}.4/32"]}
-                   for i, cidr in enumerate(lans)]
         self.assertEqual(cilium["ingress"], [{
-            "fromCIDRSet": sources,
+            "fromCIDRSet": [{"cidr": cidr} for cidr in lans],
             "toPorts": [{"ports": [{"port": "8443", "protocol": "TCP"}]}],
         }])
         web = CONF.parents[1] / "overlays/management/web.conf"
         for conf in (CONF, web):
             geo = conf.read_text().split(" $home {", 1)[1].split("}", 1)[0]
             rules = [line.strip() for line in geo.splitlines() if line.strip().endswith(";")]
-            self.assertCountEqual(rules, ["default 0;", *[f"{net} 1;" for net in lans],
-                                          *[f"{ip} 0;" for src in sources for ip in src["except"]]])
+            self.assertCountEqual(rules, ["default 0;", *[f"{net} 1;" for net in lans]])
         self.assertEqual(len(policy["egress"]), 2)
         app, dns = policy["egress"]
         self.assertEqual(app["to"], [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "bookorbit"}}}])

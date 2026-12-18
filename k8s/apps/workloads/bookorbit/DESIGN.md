@@ -1,18 +1,17 @@
 # BookOrbit for a Kindle running KOReader
 
-**Home Wi-Fi is active.** The Kindle uses the private reader gateway without
-a DHCP reservation. The web and reader hosts are limited to the home LANs.
-The options below describe future travel access. No public tunnel is enabled.
+**Home Wi-Fi and Tailscale.** Open `https://bookorbit.apps.fondevilla.io`
+in a browser. Use `https://reader.apps.fondevilla.io` in the KOReader
+plugin. Both work directly on the home LANs and through the approved
+TrueNAS subnet route for permitted Tailscale clients. No public tunnel is
+enabled.
 
-**Travel is deferred.** The `local-lan` Connector reported Ready on 17 December
-2026, but baseline Pod Security rejected both privileged containers. The
-TrueNAS subnet router already has an approved route to the load balancer
-subnet. Its LAN addresses are excluded from both access paths because
-forwarded clients can share those addresses. Do not enable a second broad
-route or weaken admission to work around the failed connector. Before travel,
-verify a dedicated router identity, its effective grants and the actual
-forwarding path. The current [gateway guide](reader-gateway/README.md)
-describes the live home configuration.
+**Access control.** TrueNAS uses source NAT, so BookOrbit sees the router's
+LAN address for forwarded clients. Apply per-peer rules in Tailscale and
+require separate BookOrbit and KOReader logins. The Kubernetes `local-lan`
+Connector reported Ready despite Pod Security blocking its pods. Leave
+admission intact and avoid a duplicate route. See the
+[gateway guide](reader-gateway/README.md) for verification.
 
 Choose the direct option if carrying a router is inconvenient and the Kindle
 passes the TLS checks below. Both designs use one library, one BookOrbit
@@ -43,8 +42,8 @@ it a route to those applications too. Use ExternalDNS in DNS-only mode and
 cert-manager's `letsencrypt-prod` DNS challenge. The name can resolve publicly
 to a private address. Enforce access at the network boundary.
 
-The `local-lan` Tailscale Connector is configured to advertise `10.253.0.0/24`.
-Verify route approval and forwarding. Have the travel router accept this route,
+TrueNAS advertises `10.253.0.0/24`. Verify route approval and forwarding.
+For a Kindle away from home, have the travel router accept this route,
 forward only Kindle traffic to the reserved address on TCP 443 and apply source
 NAT so Tailscale sees the router's identity. Limit that identity to the same
 single IP and port. Check for broader grants. Give the Kindle a separate Wi-Fi
@@ -133,7 +132,7 @@ existing volume and continues to own the source files.
 | Component | Placement |
 |---|---|
 | BookOrbit | One pod in the management cluster's `bookorbit` namespace. One internal service on port 3000. Use a pinned release and a single writer during upgrades. |
-| Web UI | `https://bookorbit.apps.fondevilla.io` as the application URL. Private Cilium ingress, DNS-only ExternalDNS and cert-manager. Restrict the full UI and API to the trusted LAN. Allow only that ingress and the reader gateway to reach the app. |
+| Web UI | `https://bookorbit.apps.fondevilla.io` as the application URL. Private Cilium ingress, DNS-only ExternalDNS and cert-manager. Accept trusted LAN sources including TrueNAS subnet traffic. Allow only that ingress and the reader gateway to reach the app. |
 | Source books | Calibre continues to own the 100 GiB TrueNAS NFS library. Reference the export behind `calibre-library-truenas` through a separate retained volume and claim in BookOrbit's namespace. Use a read-only NAS identity, a read-only `/books` mount and BookOrbit's **Read-only library** setting. Schedule scans after Calibre imports settle. Leave Calibre's database, claim and files untouched. |
 | Catalog and sync | Dedicated single-instance CloudNativePG PostgreSQL 18 database with a non-superuser owner. Provision `vector`, `pg_trgm`, `uuid-ossp` and `unaccent`. Only BookOrbit needs application access on port 5432. |
 | Writable storage | Use the management cluster's `truenas-iscsi` class for two retained ReadWriteOnce volumes. CloudNativePG requests 20 GiB for PostgreSQL with in-use expansion enabled. BookOrbit requests 10 GiB for `/data`. Keep `/tmp` on `emptyDir`. |
@@ -163,9 +162,9 @@ unavailable, pause scans until it returns to avoid marking books missing.
   already lists BookOrbit and Calibre. Adding a BookOrbit management
   overlay to `main` can trigger
   automatic sync and pruning. Keep the owner setup and first scan private.
-- **Prove isolation.** Test the approved travel router, an unrelated tailnet
-  client and an external network. Only the approved route should work in
-  private mode. Deny the router access to the shared ingress, Calibre and
+- **Prove isolation.** Test home Wi-Fi and an approved Tailscale client,
+  then a client outside both access paths. For a dedicated Kindle travel
+  router, deny that identity access to the shared ingress, Calibre and
   PostgreSQL. On the reader hostname, missing credentials should return 401
   on the auth route. The web root, setup and credential routes should be
   blocked even with valid reader credentials.
