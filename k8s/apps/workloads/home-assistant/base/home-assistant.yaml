@@ -8,7 +8,7 @@ metadata:
     app.kubernetes.io/instance: home-assistant
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: home-assistant
-    app.kubernetes.io/version: 2022.5.4
+    app.kubernetes.io/version: 2026.12.3
     helm.sh/chart: home-assistant-13.4.2
   annotations:
 spec:
@@ -31,7 +31,7 @@ metadata:
     app.kubernetes.io/instance: home-assistant
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: home-assistant
-    app.kubernetes.io/version: 2022.5.4
+    app.kubernetes.io/version: 2026.12.3
     helm.sh/chart: home-assistant-13.4.2
 spec:
   revisionHistoryLimit: 3
@@ -55,7 +55,7 @@ spec:
       enableServiceLinks: true
       containers:
         - name: home-assistant
-          image: "ghcr.io/home-assistant/home-assistant:stable"
+          image: "ghcr.io/home-assistant/home-assistant:2026.12.3"
           imagePullPolicy: IfNotPresent
           securityContext:
             privileged: true
@@ -104,7 +104,7 @@ metadata:
     app.kubernetes.io/instance: home-assistant
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: home-assistant
-    app.kubernetes.io/version: 2022.5.4
+    app.kubernetes.io/version: 2026.12.3
     helm.sh/chart: home-assistant-13.4.2
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
@@ -136,7 +136,7 @@ metadata:
     helm.sh/chart: home-assistant-13.4.2
     app.kubernetes.io/name: home-assistant
     app.kubernetes.io/instance: home-assistant
-    app.kubernetes.io/version: "2022.5.4"
+    app.kubernetes.io/version: "2026.12.3"
     app.kubernetes.io/managed-by: Helm
 spec:
   groups:
@@ -161,7 +161,7 @@ metadata:
     helm.sh/chart: home-assistant-13.4.2
     app.kubernetes.io/name: home-assistant
     app.kubernetes.io/instance: home-assistant
-    app.kubernetes.io/version: "2022.5.4"
+    app.kubernetes.io/version: "2026.12.3"
     app.kubernetes.io/managed-by: Helm
 spec:
   selector:
