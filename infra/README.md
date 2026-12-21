@@ -14,7 +14,7 @@ infra/
     backend.tm.hcl             Shared R2 backend generator
     unifi/                     Existing gateway BGP stack
     mikrotik/                  Existing CRS305 SFP switch configuration
-    proxmox/provider.tm.hcl     Provider generator for future Proxmox stacks
+    proxmox/                   Operator runbook, provider generator, and guest stacks
   templates/proxmox-vm/         VM stack template, excluded from orchestration
 ```
 
@@ -101,6 +101,7 @@ It uses DHCP and SSH public keys.
 The clone inherits its disks from the template.
 The guest agent is disabled by default. Enable `vm.guest_agent` only if the template starts `qemu-guest-agent`.
 
+Use the [Proxmox runbook](stacks/proxmox/README.md) to check the target node's bridge and storage before copying the example values.
 Choose a node, datastore, existing template ID, and unused VM ID.
 From `infra`, create the stack without generation until its state key exists:
 
