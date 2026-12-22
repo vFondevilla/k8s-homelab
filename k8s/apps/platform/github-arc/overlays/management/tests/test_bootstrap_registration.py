@@ -160,21 +160,14 @@ class BootstrapRegistrationTests(unittest.TestCase):
             "the ARC registration must target the control-plane management cluster",
         )
 
-    def test_arc_application_sets_picked_up_by_bootstrap_root(self):
-        by_name = {}
-        for _repo, _revision, app_sets in _bootstrap_sources():
-            for app_set in app_sets:
-                name = app_set["metadata"]["name"]
-                by_name.setdefault(name, []).append(app_set)
-
-        for name in ("apps-control-plane", "github-arc-vfondevilla"):
-            matches = by_name.get(name, [])
-            self.assertEqual(len(matches), 1, f"{name} must be rendered exactly once")
-            self.assertEqual(
-                matches[0]["metadata"]["namespace"],
-                ARGOCD_NAMESPACE,
-                f"{name} must live in {ARGOCD_NAMESPACE}",
-            )
+    def test_bootstrap_has_one_arc_owner_and_no_personal_generator(self):
+        names = [
+            (app["metadata"]["namespace"], app["metadata"]["name"])
+            for _, _, app_sets in _bootstrap_sources()
+            for app in app_sets
+        ]
+        self.assertEqual(names.count((ARGOCD_NAMESPACE, ARC_OWNER_NAME)), 1)
+        self.assertNotIn((ARGOCD_NAMESPACE, "github-arc-vfondevilla"), names)
 
 
 if __name__ == "__main__":

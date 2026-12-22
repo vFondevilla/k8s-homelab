@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create ARC GitHub Apps through the manifest flow and store credentials in 1Password."""
+"""Register the cloud-viking-io ARC GitHub App and store its credentials in 1Password."""
 
 import argparse
 import base64
@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 MANIFESTS = Path(__file__).resolve().parents[1] / "k8s/apps/platform/github-arc/bootstrap"
-TITLES = {"cloud-viking-io": "GitHub ARC cloud-viking-io", "vFondevilla": "GitHub ARC vFondevilla"}
+OWNER = "cloud-viking-io"
 
 
 def op(*args, payload=None):
@@ -55,7 +55,7 @@ def save_item(vault, title, values, existing=None):
             matches[0]["value"] = str(value)
         else:
             item["fields"].append({"id": name, "label": name,
-                                   "type": "CONCEALED" if name in ("private_key", "token") else "STRING",
+                                   "type": "CONCEALED" if name == "private_key" else "STRING",
                                    "value": str(value)})
     args = ("item", "edit", existing["id"]) if existing else ("item", "create")
     return op(*args, "--vault", vault, "-", payload=item)
@@ -117,14 +117,12 @@ def installation_id(owner, item):
     matches = [i for i in installations if i.get("account", {}).get("login", "").lower() == owner.lower()]
     if len(matches) != 1 or matches[0].get("suspended_at"):
         raise RuntimeError(f"No single active installation found for {owner}. Install the App first.")
-    if owner == "vFondevilla" and matches[0].get("repository_selection") != "all":
-        raise RuntimeError("Install the personal App with All repositories selected.")
     return int(matches[0]["id"])
 
 
 def ensure_runner_group(item):
     """Create the configured organization group, with private repository access only."""
-    owner = "cloud-viking-io"
+    owner = OWNER
     install_id = installation_id(owner, item)
     token = github(f"/app/installations/{install_id}/access_tokens", app_jwt(item),
                    {"permissions": {"organization_self_hosted_runners": "write"}})["token"]
@@ -149,8 +147,7 @@ def registration(owner, manifest, timeout, persist):
     state = secrets.token_urlsafe(32)
     launch = secrets.token_urlsafe(32)
     result = {}
-    endpoint = (f"https://github.com/organizations/{owner}/settings/apps/new"
-                if owner == "cloud-viking-io" else "https://github.com/settings/apps/new")
+    endpoint = f"https://github.com/organizations/{owner}/settings/apps/new"
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -229,39 +226,27 @@ def registration(owner, manifest, timeout, persist):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("owner", choices=[*TITLES, "plugin-token"])
+    parser.add_argument("owner", choices=[OWNER])
     parser.add_argument("--vault", default="Lab", help="Vault accessible to the cluster's 1Password Connect (default: Lab)")
-    parser.add_argument("--installation-id", type=int, help="Save an existing App installation ID; does not create an App")
-    parser.add_argument("--discover-installation", action="store_true", help="Read the installation ID from GitHub and save it")
-    parser.add_argument("--ensure-runner-group", action="store_true", help="Create the organization runner group if missing")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--installation-id", type=int, help="Verify and save an existing App installation ID")
+    mode.add_argument("--discover-installation", action="store_true", help="Read the installation ID from GitHub and save it")
+    mode.add_argument("--ensure-runner-group", action="store_true", help="Create the organization runner group if missing")
     parser.add_argument("--name", help="Override the globally unique GitHub App name")
     parser.add_argument("--timeout", type=int, default=900, help="Browser callback timeout in seconds")
     args = parser.parse_args()
-    if args.installation_id is not None and (args.owner == "plugin-token" or args.installation_id <= 0):
-        parser.error("--installation-id requires an App owner and a positive ID")
-    if args.discover_installation and (args.owner == "plugin-token" or args.installation_id is not None):
-        parser.error("--discover-installation requires an App owner and cannot accompany --installation-id")
-    if args.ensure_runner_group and (args.owner != "cloud-viking-io" or args.discover_installation or args.installation_id is not None):
-        parser.error("--ensure-runner-group requires cloud-viking-io and cannot accompany installation flags")
+    if args.installation_id is not None and args.installation_id <= 0:
+        parser.error("--installation-id requires a positive ID")
     if not 1 <= args.timeout <= 3500:
         parser.error("--timeout must be between 1 and 3500 seconds")
     if not shutil.which("op"):
         raise RuntimeError("Install the 1Password CLI and authenticate before continuing.")
-    title = "ARC Argo plugin" if args.owner == "plugin-token" else TITLES[args.owner]
+    title = f"GitHub ARC {args.owner}"
     existing = find_item(args.vault, title)
     if args.ensure_runner_group:
         if not existing or not field(existing, "app_id") or not field(existing, "private_key"):
             raise RuntimeError("App credentials are missing. Complete registration first.")
         ensure_runner_group(existing)
-        return
-    if args.owner == "plugin-token":
-        if existing:
-            if len(field(existing, "token").encode()) < 32:
-                raise RuntimeError("Existing plugin token is missing or too short. Repair the item in 1Password.")
-            print("Existing plugin token retained.")
-        else:
-            save_item(args.vault, title, {"token": secrets.token_urlsafe(32)})
-            print("Plugin token created in 1Password.")
         return
     if args.installation_id is not None or args.discover_installation:
         if not existing or not field(existing, "app_id") or not field(existing, "private_key"):
@@ -297,7 +282,7 @@ def main():
         print("App credentials saved to 1Password.")
     if slug:
         print(f"Install the App: https://github.com/apps/{urllib.parse.quote(slug, safe='')}/installations/new")
-    print(f"Install on {args.owner}." + (" Select All repositories." if args.owner == "vFondevilla" else ""))
+    print(f"Install on {args.owner}.")
     print(f"Then run this script for {args.owner} with --discover-installation and the same --vault.")
 
 
