@@ -1,8 +1,9 @@
-# Hindsight database for Hermes
+# Hindsight database
 
-This component creates a CloudNativePG database for Hindsight on the Hermes VM.
+This component manages the CloudNativePG database originally used by Hindsight
+on the [retired Hermes VM](../hermes-agent/README.md).
 The management overlay uses the existing `kubevirt` namespace.
-The Hindsight API and Hermes plugin are configured separately on the VM.
+The database remains deployed independently of the VM.
 
 ## Database
 
@@ -16,7 +17,7 @@ The Hindsight API and Hermes plugin are configured separately on the VM.
 
 CNPG creates the `hindsight-db-app` Secret with generated credentials.
 The application role has no superuser access.
-The database uses an internal ClusterIP service, reachable from the Hermes pod network.
+The database uses an internal ClusterIP service.
 
 ## Deploy
 
@@ -33,7 +34,7 @@ The management ApplicationSet discovers this overlay after these files reach `ma
 
 ## Connect Hindsight
 
-Set `HINDSIGHT_API_DATABASE_URL` in the environment of the Hindsight API process on Hermes.
+Set `HINDSIGHT_API_DATABASE_URL` in the environment of the Hindsight API process.
 Read its value from the `fqdn-uri` key of the `kubevirt/hindsight-db-app` Secret.
 Append `?sslmode=require` to require TLS.
 Set `HINDSIGHT_API_VECTOR_EXTENSION=pgvector`.
@@ -46,7 +47,7 @@ kubectl --context homelab -n kubevirt get secret hindsight-db-app \
 ```
 
 Hindsight creates its tables during startup.
-Configure its LLM provider and Hermes integration separately.
+Configure its LLM provider separately.
 
 References: [Hindsight configuration](https://hindsight.vectorize.io/developer/configuration),
 [CNPG application connections](https://cloudnative-pg.io/docs/1.30/applications/),

@@ -68,7 +68,6 @@ spec:
                 - path: k8s/apps/workloads/bookorbit/overlays/management
                 - path: k8s/apps/workloads/calibre/overlays/management
                 - path: k8s/apps/workloads/hindsight/overlays/management
-                - path: k8s/apps/workloads/hermes-agent/overlays/management
                 - path: k8s/apps/workloads/codex-agent/overlays/management
                 - path: k8s/apps/platform/multus/overlays/management
                 - path: k8s/apps/platform/github-arc/overlays/management
@@ -98,7 +97,7 @@ spec:
       annotations:
         argocd.argoproj.io/compare-options: ServerSideDiff=true
     {{- end }}
-    {{- if or (eq .path.path "k8s/apps/workloads/hermes-agent/overlays/management") (eq .path.path "k8s/apps/workloads/codex-agent/overlays/management") }}
+    {{- if eq .path.path "k8s/apps/workloads/codex-agent/overlays/management" }}
     spec:
       syncPolicy:
         automated:
