@@ -38,16 +38,12 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(github.call_count, 2)
 
     def test_manifest_permissions(self):
-        expected = {
-            "cloud-viking-io": {"organization_self_hosted_runners": "write", "metadata": "read"},
-            "vFondevilla": {"administration": "write", "metadata": "read"},
-        }
-        for owner, permissions in expected.items():
-            manifest = json.loads((bootstrap.MANIFESTS / f"{owner}.json").read_text())
-            self.assertEqual(manifest["default_permissions"], permissions)
-            self.assertFalse(manifest["public"])
-            self.assertFalse(manifest["hook_attributes"]["active"])
-            self.assertEqual(manifest["default_events"], [])
+        manifest = json.loads((bootstrap.MANIFESTS / "cloud-viking-io.json").read_text())
+        self.assertEqual(manifest["default_permissions"],
+                         {"organization_self_hosted_runners": "write", "metadata": "read"})
+        self.assertFalse(manifest["public"])
+        self.assertFalse(manifest["hook_attributes"]["active"])
+        self.assertEqual(manifest["default_events"], [])
 
     def test_duplicate_titles_fail(self):
         with patch.object(bootstrap, "op", return_value=[{"title": "App"}, {"title": "App"}]):
@@ -71,14 +67,6 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(op.call_args.args[:3], ("item", "edit", "item"))
             self.assertEqual(bootstrap.field(op.call_args.kwargs["payload"], "private_key"), "PEM")
 
-    def test_existing_plugin_is_not_rotated(self):
-        with patch.object(bootstrap, "find_item", return_value={"fields": [{"label": "token", "value": "x" * 43}]}), \
-                patch.object(bootstrap, "save_item") as save, \
-                patch.object(bootstrap.shutil, "which", return_value="op"), \
-                patch("sys.argv", [str(SCRIPT), "plugin-token"]):
-            bootstrap.main()
-            save.assert_not_called()
-
     def test_conflicting_installation_id_is_not_overwritten(self):
         existing = {"fields": [{"label": key, "value": value} for key, value in
                                [("app_id", "1"), ("private_key", "PEM"), ("installation_id", "2")]]}
@@ -86,7 +74,7 @@ class BootstrapTests(unittest.TestCase):
                 patch.object(bootstrap, "installation_id", return_value=3), \
                 patch.object(bootstrap, "save_item") as save, \
                 patch.object(bootstrap.shutil, "which", return_value="op"), \
-                patch("sys.argv", [str(SCRIPT), "vFondevilla", "--installation-id", "3"]):
+                patch("sys.argv", [str(SCRIPT), "cloud-viking-io", "--installation-id", "3"]):
             with self.assertRaisesRegex(RuntimeError, "different installation"):
                 bootstrap.main()
             save.assert_not_called()
@@ -97,7 +85,7 @@ class BootstrapTests(unittest.TestCase):
                 patch.object(bootstrap, "installation_id", return_value=999), \
                 patch.object(bootstrap, "save_item") as save, \
                 patch.object(bootstrap.shutil, "which", return_value="op"), \
-                patch("sys.argv", [str(SCRIPT), "vFondevilla", "--installation-id", "10"]):
+                patch("sys.argv", [str(SCRIPT), "cloud-viking-io", "--installation-id", "10"]):
             with self.assertRaisesRegex(RuntimeError, "not this App's installation ID"):
                 bootstrap.main()
             save.assert_not_called()
@@ -108,7 +96,7 @@ class BootstrapTests(unittest.TestCase):
         manifest = {"name": "test"}
         saved = []
         result = []
-        app = {"id": 1, "pem": "SECRET PEM", "slug": "test", "owner": {"login": "vFondevilla"}}
+        app = {"id": 1, "pem": "SECRET PEM", "slug": "test", "owner": {"login": "cloud-viking-io"}}
         real_urlopen = urllib.request.urlopen
 
         def open_url(request, **kwargs):
@@ -123,7 +111,7 @@ class BootstrapTests(unittest.TestCase):
             launched.set()
 
         def register():
-            result.append(bootstrap.registration("vFondevilla", manifest, 5, saved.append))
+            result.append(bootstrap.registration("cloud-viking-io", manifest, 5, saved.append))
 
         with patch.object(bootstrap.webbrowser, "open", side_effect=browser), \
                 patch.object(bootstrap.urllib.request, "urlopen", side_effect=open_url):
@@ -132,6 +120,7 @@ class BootstrapTests(unittest.TestCase):
             self.assertTrue(launched.wait(3))
             with real_urlopen(urls[0]) as response:
                 page = response.read().decode()
+            self.assertIn("https://github.com/organizations/cloud-viking-io/settings/apps/new", page)
             import re
             state = re.search(r"state=([A-Za-z0-9_-]+)", page).group(1)
             callback = manifest["redirect_url"]

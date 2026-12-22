@@ -91,13 +91,7 @@ Its source is `k8s/argocd`.
 
 The active Argo Kustomization includes the management ApplicationSet directory.
 
-That directory holds two active ApplicationSets.
-
-`apps-control-plane` discovers explicit normalized component overlays through the `type=control-plane` cluster matrix, including the GitHub ARC management overlay. It preserves the existing `in-cluster-<component>` Application names.
-
-`github-arc-vfondevilla` generates one personal runner-set Application per discovered repository through the Argo CD Plugin generator, which references the `arc-personal-repositories` ConfigMap.
-
-The bootstrap root syncs both ApplicationSets from `k8s/argocd`.
+The bootstrap root syncs the `apps-control-plane` ApplicationSet from `k8s/argocd`. It discovers explicit normalized component overlays through the `type=control-plane` cluster matrix and preserves the existing `in-cluster-<component>` Application names. The GitHub ARC overlay serves only the `cloud-viking-io` organization.
 
 The staged management wrappers are under `argocd/applications/management/`.
 
