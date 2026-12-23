@@ -4,6 +4,9 @@ metadata:
   name: meshcentral
 spec:
   replicas: 1
+  # Only worker01 can run this pod, and host networking reserves port 443.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: meshcentral

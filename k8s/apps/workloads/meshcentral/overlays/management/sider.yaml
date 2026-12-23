@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: meshcentral
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: prepare-sider
+          image: typhonragewind/meshcentral:latest
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          command: ["node", "-e"]
+          args:
+            - |
+              const fs = require('node:fs');
+              const crypto = require('node:crypto');
+              const source = fs.readFileSync('/opt/meshcentral/node_modules/meshcentral/amt/amt-ider-module.js', 'utf8');
+              if (crypto.createHash('sha256').update(source).digest('hex') !== 'ffbde8d040bfcb1e4116ca787e8742b7bd55415e513742647fa19bd217a20e37') {
+                throw new Error('Unexpected SIDER module. Recheck the patch against this image.');
+              }
+              // AMT 9.1 closes idle sessions after 30 seconds. Enable the existing ping and cleanup.
+              // Avoid signed 32-bit conversion of ISO sizes and file positions above 2 GiB.
+              const patched = source
+                .replace('//obj.pingTimer = null;', 'obj.pingTimer = null;')
+                .replace('//obj.pingTimer = setInterval', 'obj.pingTimer = setInterval')
+                .replace('//if (obj.pingTimer)', 'if (obj.pingTimer)')
+                .replaceAll('(obj.cdrom.size >> 11)', 'Math.floor(obj.cdrom.size / 2048)')
+                .replace('lba <<= 11; len <<= 11;', 'lba *= 2048; len *= 2048;');
+              fs.writeFileSync('/sider/amt-ider-module.js', patched);
+          volumeMounts:
+            - name: sider-module
+              mountPath: /sider
+      containers:
+        - name: meshcentral
+          volumeMounts:
+            - name: sider-module
+              mountPath: /opt/meshcentral/node_modules/meshcentral/amt/amt-ider-module.js
+              subPath: amt-ider-module.js
+              readOnly: true
+      volumes:
+        - name: sider-module
+          emptyDir: {}
