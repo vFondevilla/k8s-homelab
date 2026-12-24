@@ -1,7 +1,7 @@
 # Tinkerbell examples
 
-Argo CD excludes this directory. The [management deployment](../../../apps/platform/tinkerbell/README.md)
-uses the `metal-01` namespace for its hardware inventory.
+Argo CD excludes this directory. The [provisioning Application](../../inventory/tinkerbell-provisioning/)
+uses the `tinkerbell-provisioning` namespace on the management cluster.
 
 ## Staging a kube-lab machine
 
@@ -10,7 +10,8 @@ Copy only [kube-lab-hardware.yaml](kube-lab-hardware.yaml). It uses the
 Replace the name, hostname, both MACs and IPAM fields with the verified
 UniFi fixed lease and network settings. Leave netboot and workflows disabled.
 The `approved` label is informational. The two `disabled` fields control
-behavior. Keep credentials and user data out of this example.
+boot and Workflow execution. The `tinkerbell.org/disabled` annotation excludes
+the machine from new CAPT claims. Keep credentials and user data out of Git.
 
 Check a prepared copy with `kubectl apply --dry-run=server -f <file>`.
 A dry run does not enroll the machine. Follow the deployment guide before

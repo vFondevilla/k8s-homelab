@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: tinkerbell-provisioning
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: Reviewed hardware inventory and reusable Tinkerbell Tasks
+  sourceRepos:
+    - git@github.com:vFondevilla/k8s-homelab.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: tinkerbell-provisioning
+  # Keep executable requests and automatic Workflow creation out of GitOps.
+  namespaceResourceWhitelist:
+    - group: tinkerbell.org
+      kind: Hardware
+    - group: tinkerbell.org
+      kind: Task

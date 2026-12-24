@@ -6,6 +6,11 @@ installer for registered machines. The [management overlay](overlays/management/
 creates no hardware records, BMC jobs, workflows, Cluster API machines or
 Talos installations.
 
+The [provisioning inventory](../../../fleet/inventory/tinkerbell-provisioning/)
+has a separate, manually synced Argo CD Application. The platform supplies
+the restricted `tinkerbell-provisioning` namespace and [credential access](overlays/management/provisioning.yaml)
+before the controller starts watching that namespace.
+
 ## Network and boot sequence
 
 | Component | Configuration |
@@ -74,7 +79,7 @@ synced onto this installation.
    rm -f "$rendered"
    ```
 
-   On first install, create the `tinkerbell` and `metal-01` namespaces from
+   On first install, create the `tinkerbell` and `tinkerbell-provisioning` namespaces from
    the rendered manifests before the server-side check.
    Expect a Pod Security warning for Smee's network capabilities. Review any
    other warnings and the diff. The pod drops all capabilities before adding
@@ -93,11 +98,28 @@ Tinkerbell installs and migrates its own CRDs. The conversion webhook serves
 legacy clients while Hardware, Workflow, Policy, Task and BMC Job use
 `v1alpha2` storage. Keep deprecated CRD removal and lossy migrations disabled.
 The service account can create CRDs and update only the named Tinkerbell CRDs.
-It can watch credentials in the restricted `metal-01` namespace. The release
+It can watch credentials in the restricted `tinkerbell-provisioning` namespace. The release
 namespace also holds webhook keys and migration backups. Keep unrelated
 secrets out of both namespaces. Hardware references retain the default
 deny-all policy. Review the allow list and corresponding namespaced RBAC
 before adding a Talos bootstrap provider.
+
+## Moving from metal-01
+
+Before merging the backend change, check both namespaces for existing
+inventory, queued or active work and credentials. Stop for a separate migration
+if either already holds provisioning data. Changing the watch namespace does
+not move resources. Schedule the change outside PXE activity.
+
+The platform auto-sync creates the new namespace and credential RBAC in wave
+`-1`. The configuration change restarts the single replica and the old
+`tinkerbell-credentials` Role and RoleBinding are pruned. The [old namespace](overlays/management/metal-01.yaml)
+stays protected from pruning and deletion until a separate retirement review.
+
+Verify the rollout and the rendered `TINKERBELL_BACKEND_KUBE_NAMESPACE` value
+before syncing the manual `argocd` root. Then review and sync the standalone
+`tinkerbell-provisioning` Application without pruning. A root sync registers
+the Application and its project. It does not enroll machines.
 
 ## Commissioning and verification
 
@@ -125,7 +147,8 @@ Check the management cluster from an administrative shell.
 ```sh
 kubectl -n tinkerbell get deploy,pods,svc,certificate
 kubectl -n tinkerbell logs deploy/tinkerbell --since=15m | grep -E 'DHCP conduit ready|ProxyDHCP|ipxe/script|/images/'
-kubectl -n metal-01 get hardware.tinkerbell.org,workflows.tinkerbell.org,jobs.bmc.tinkerbell.org
+kubectl -n tinkerbell get configmap tinkerbell -o jsonpath='{.data.TINKERBELL_BACKEND_KUBE_NAMESPACE}{"\n"}'
+kubectl -n tinkerbell-provisioning get hardware.tinkerbell.org,tasks.tinkerbell.org,workflows.tinkerbell.org,jobs.bmc.tinkerbell.org
 kubectl -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName=worker01
 ```
 

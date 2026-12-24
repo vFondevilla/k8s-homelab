@@ -5,6 +5,7 @@ resources:
   - ip-pool.yaml
   - kube-lab.yaml
   - metal-01.yaml
+  - provisioning.yaml
   - certificate.yaml
   - ingress-policy.yaml
 helmCharts:

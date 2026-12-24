@@ -1,0 +1,17 @@
+apiVersion: tinkerbell.org/v1alpha2
+kind: Task
+metadata:
+  name: inspect-v1
+spec:
+  actions:
+    - name: inspect
+      image: docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+      privilegedModeDisabled: true
+      timeoutSeconds: 30
+      command: /bin/sh
+      args:
+        - -ec
+        - |
+          uname -m
+          grep '^MemTotal:' /proc/meminfo
+          cat /proc/partitions

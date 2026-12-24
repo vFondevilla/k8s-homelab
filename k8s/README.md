@@ -17,6 +17,7 @@ k8s/
 │       └── <component>/
 ├── argocd/
 │   ├── applications/
+│   │   ├── fleet/
 │   │   └── management/
 │   ├── applicationsets/
 │   │   ├── management/
@@ -29,6 +30,7 @@ k8s/
     ├── claims/
     ├── classes/
     ├── examples/
+    ├── inventory/
     └── profiles/
 ```
 
@@ -89,7 +91,10 @@ The manual bootstrap Application is `argocd`.
 
 Its source is `k8s/argocd`.
 
-The active Argo Kustomization includes the management ApplicationSet directory.
+The [Argo root](argocd/kustomization.yaml) includes the management ApplicationSet
+and explicitly selects the standalone [Tinkerbell provisioning Application](argocd/applications/fleet/tinkerbell-provisioning.yaml)
+and its [AppProject](argocd/projects/tinkerbell-provisioning.yaml).
+The provisioning Application has its own manual sync policy.
 
 The bootstrap root syncs the `apps-control-plane` ApplicationSet from `k8s/argocd`. It discovers explicit normalized component overlays through the `type=control-plane` cluster matrix and preserves the existing `in-cluster-<component>` Application names. The GitHub ARC overlay serves only the `cloud-viking-io` organization.
 
@@ -120,7 +125,11 @@ The management cluster uses `type=control-plane`. It does not use tenant role la
 
 ## Fleet ownership
 
-Use `fleet/classes/` for reusable lifecycle APIs.
+Use `fleet/classes/` for reusable lifecycle APIs and provisioning Tasks.
+
+Use `fleet/inventory/` for reviewed hardware records and the definitions used
+by each inventory. The [Tinkerbell inventory](fleet/inventory/tinkerbell-provisioning/)
+explains where to add a machine and how to keep one-time runs out of Argo.
 
 Use `fleet/claims/persistent/` only for intentionally long-lived Git-managed claims.
 
@@ -244,7 +253,7 @@ The repository reorganization is complete.
 
 Git tracks no numbered cluster roots, top-level component roots, or `cloud-underlay` deployment root.
 
-Active management Applications use normalized paths under `apps/platform/` or `apps/workloads/`.
+The management ApplicationSet selects normalized paths under `apps/platform/` or `apps/workloads/`.
 
 Staged components and tenant automation remain outside the active Argo root until their operational reviews are complete.
 

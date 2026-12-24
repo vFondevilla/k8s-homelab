@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: tinkerbell-provisioning
+  namespace: argocd
+spec:
+  project: tinkerbell-provisioning
+  source:
+    repoURL: git@github.com:vFondevilla/k8s-homelab.git
+    targetRevision: main
+    path: k8s/fleet/inventory/tinkerbell-provisioning
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tinkerbell-provisioning
+  # Review inventory changes and controller-owned fields before each manual sync.
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+      - FailOnSharedResource=true
