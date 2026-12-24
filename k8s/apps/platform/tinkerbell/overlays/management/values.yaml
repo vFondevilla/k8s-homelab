@@ -20,7 +20,7 @@ deployment:
       memory: 1Gi
   envs:
     globals:
-      backendKubeNamespace: metal-01
+      backendKubeNamespace: tinkerbell-provisioning
       enableCRDMigrations: true
       enableDeprecatedCRDRemoval: false
       enableSecondstar: false

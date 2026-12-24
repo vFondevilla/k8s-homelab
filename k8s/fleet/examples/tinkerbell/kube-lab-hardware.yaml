@@ -4,7 +4,9 @@ apiVersion: tinkerbell.org/v1alpha2
 kind: Hardware
 metadata:
   name: example-kube-lab
-  namespace: metal-01
+  namespace: tinkerbell-provisioning
+  annotations:
+    tinkerbell.org/disabled: "Awaiting commissioning approval"
   labels:
     approved: "false"
 spec:

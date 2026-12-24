@@ -1,33 +1,10 @@
+# Retain the former backend namespace during cutover. Removing it from the
+# auto-pruning platform Application would also delete everything inside it.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: metal-01
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     pod-security.kubernetes.io/enforce: restricted
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: tinkerbell-credentials
-  namespace: metal-01
-rules:
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: tinkerbell-credentials
-  namespace: metal-01
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: tinkerbell-credentials
-subjects:
-  - kind: ServiceAccount
-    name: tinkerbell-service-account
-    namespace: tinkerbell

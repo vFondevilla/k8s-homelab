@@ -2,8 +2,11 @@
 
 This directory owns Argo CD `AppProject` resources only.
 
-The `tenant` project permits the repository to deploy resources to registered tenant clusters.
+The active root includes [tinkerbell-provisioning.yaml](tinkerbell-provisioning.yaml)
+directly. It permits only Hardware and Task resources in the management
+cluster's `tinkerbell-provisioning` namespace.
 
-The active Argo root does not include this directory. Activate the project with the protected tenant ApplicationSets.
+The directory Kustomization stages the `tenant` project separately. Activate
+it with the protected tenant ApplicationSets when tenant rollout is ready.
 
 Component manifests and tenant claims belong elsewhere in `k8s/`.
