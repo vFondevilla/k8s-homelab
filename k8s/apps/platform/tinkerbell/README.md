@@ -37,9 +37,12 @@ Talos installations.
 
 ## Deployment and updates
 
-Keep the Argo CD Application `in-cluster-tinkerbell` on manual sync.
-Check the source revision before syncing. The retired `v0.22.1` chart targets
-a different interface and must not be synced onto this installation.
+Argo CD automatically syncs `in-cluster-tinkerbell` from `main` with
+server-side apply, pruning and self-healing. The management ApplicationSet
+preserves changes to the live application's sync policy. If you pause it for
+maintenance, re-enable auto-sync on the application afterward.
+The retired `v0.22.1` chart targets a different interface and must not be
+synced onto this installation.
 
 1. Confirm the Proxmox uplink and VM NIC pass tagged VLAN 5 and that UniFi
    can route to the Cilium load-balancer range. Verify the cluster supports
@@ -81,9 +84,10 @@ a different interface and must not be synced onto this installation.
    after the link exists. Restart only the Cilium agent on `worker01` to
    load the node configuration. Verify the replacement pod is Ready and its
    BGP session has recovered. This briefly interrupts local routing.
-5. Sync the reviewed revision manually with server-side apply. Check certificate
-   readiness, the DHCP conduit and the advertised route. The single replica
-   uses `Recreate`, so schedule upgrades outside active provisioning windows.
+5. Merge upgrades outside active provisioning windows. The single replica
+   uses `Recreate`. Verify that Argo CD reports the merged revision as
+   `Synced` and `Healthy`, then check certificate readiness, the DHCP conduit
+   and the advertised route.
 
 Tinkerbell installs and migrates its own CRDs. The conversion webhook serves
 legacy clients while Hardware, Workflow, Policy, Task and BMC Job use
