@@ -1,0 +1,25 @@
+# Fail the render if the chart changes the order of its CRD rules.
+- op: test
+  path: /rules/1/resources
+  value: ["customresourcedefinitions"]
+- op: test
+  path: /rules/2/resources
+  value: ["customresourcedefinitions/status"]
+- op: replace
+  path: /rules/1/verbs
+  value: ["create", "get", "list"]
+- op: replace
+  path: /rules/2/resources
+  value: ["customresourcedefinitions", "customresourcedefinitions/status"]
+- op: add
+  path: /rules/2/resourceNames
+  value:
+    - hardware.tinkerbell.org
+    - workflows.tinkerbell.org
+    - tasks.tinkerbell.org
+    - policies.tinkerbell.org
+    - templates.tinkerbell.org
+    - workflowrulesets.tinkerbell.org
+    - jobs.bmc.tinkerbell.org
+    - machines.bmc.tinkerbell.org
+    - tasks.bmc.tinkerbell.org

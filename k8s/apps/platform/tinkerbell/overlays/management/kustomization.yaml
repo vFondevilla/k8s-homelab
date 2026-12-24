@@ -3,10 +3,26 @@ kind: Kustomization
 resources:
   - ../../base
   - ip-pool.yaml
+  - kube-lab.yaml
+  - metal-01.yaml
+  - certificate.yaml
+  - ingress-policy.yaml
 helmCharts:
   - name: tinkerbell
-    repo: oci://ghcr.io/tinkerbell/charts
-    version: v0.22.1
+    repo: oci://ghcr.io/tinkerbell-community/charts
+    version: v0.29.0
     releaseName: tinkerbell
     namespace: tinkerbell
     valuesFile: values.yaml
+patches:
+  - path: service-patch.yaml
+  - path: deployment-patch.yaml
+  - target:
+      group: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: tinkerbell-role
+    path: crd-permissions.yaml
+# Pin after rendering. The chart also uses imageTag as a Kubernetes label.
+images:
+  - name: ghcr.io/tinkerbell-community/tinkerbell
+    digest: sha256:6f34ba59687a0703bad24deafb30e55420b708ac3e78ee6263cd2d3435f9836d

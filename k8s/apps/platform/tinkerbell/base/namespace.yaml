@@ -2,3 +2,7 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: tinkerbell
+  labels:
+    # Smee needs NET_ADMIN for the ipvlan conduit and NET_RAW for DHCP.
+    # Keep Hardware, credentials and workflows in the separate metal-01 namespace.
+    pod-security.kubernetes.io/enforce: privileged

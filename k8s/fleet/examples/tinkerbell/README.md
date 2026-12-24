@@ -1,23 +1,25 @@
 # Tinkerbell examples
 
-These examples define one Hardware resource, one Ubuntu template, and one workflow.
+Argo CD excludes this directory. The [management deployment](../../../apps/platform/tinkerbell/README.md)
+uses the `metal-01` namespace for its hardware inventory.
 
-Argo does not reconcile this directory. The examples are not part of the Tinkerbell platform overlay.
+## Staging a kube-lab machine
 
-## Files
+Copy only [kube-lab-hardware.yaml](kube-lab-hardware.yaml). It uses the
+`v1alpha2` API, documentation addresses and a locally administered MAC.
+Replace the name, hostname, both MACs and IPAM fields with the verified
+UniFi fixed lease and network settings. Leave netboot and workflows disabled.
+The `approved` label is informational. The two `disabled` fields control
+behavior. Keep credentials and user data out of this example.
 
-- `01-hardware.yaml` contains placeholder hardware, network, and disk values.
-- `02-template-ubuntu.yaml` contains the image-to-disk workflow template.
-- `03-workflow.yaml` connects the example hardware to the template.
+Check a prepared copy with `kubectl apply --dry-run=server -f <file>`.
+A dry run does not enroll the machine. Follow the deployment guide before
+allowing a boot.
 
-## Use
+## Historical Ubuntu example
 
-CAUTION: Do not apply these resources to a production machine. The workflow erases and replaces the selected disk contents.
-
-Before you apply `01-hardware.yaml`, replace every example hardware and network value.
-
-Before you apply `02-template-ubuntu.yaml`, replace `REPLACE_WITH_IMAGE_SERVER` with a valid image server.
-
-Before you apply `03-workflow.yaml`, make sure that the hardware name, template name, and MAC address are correct.
-
-The Tinkerbell component is paused. Make sure that the required CRDs exist before you use these examples.
+The numbered files use the legacy API, the old namespace and another subnet.
+`01-hardware.yaml` enables PXE, `02-template-ubuntu.yaml` defines a disk writer
+and `03-workflow.yaml` requests its execution. **The workflow overwrites a disk.**
+Keep these as reference only. Never apply this directory as a bundle or point
+the legacy workflow at a kube-lab machine.

@@ -21,6 +21,16 @@ routes:
     gateway: 10.1.0.1
     mtu: 1500
 ---
+# UniFi kube-lab. Only Smee's DHCP conduit needs this broadcast domain.
+# Keep addresses, DHCP clients and routes on the management link.
+apiVersion: v1alpha1
+kind: VLANConfig
+name: pxe0
+parent: mgmt0
+vlanID: 5
+up: true
+mtu: 1500
+---
 apiVersion: v1alpha1
 kind: ResolverConfig
 nameservers:
