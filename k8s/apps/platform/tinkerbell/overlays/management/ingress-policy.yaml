@@ -1,0 +1,36 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: tinkerbell-ingress
+  namespace: tinkerbell
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: tinkerbell
+  ingress:
+    - fromCIDR:
+        - 10.2.0.0/24
+      toPorts:
+        - ports:
+            - port: "69"
+              protocol: UDP
+            - port: "7080"
+              protocol: TCP
+            - port: "7443"
+              protocol: TCP
+            - port: "42113"
+              protocol: TCP
+    - fromEntities:
+        - kube-apiserver
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "9443"
+              protocol: TCP
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "7080"
+              protocol: TCP

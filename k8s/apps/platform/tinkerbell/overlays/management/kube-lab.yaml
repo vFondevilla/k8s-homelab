@@ -1,0 +1,13 @@
+apiVersion: cilium.io/v2
+kind: CiliumNodeConfig
+metadata:
+  name: tinkerbell-kube-lab
+  namespace: kube-system
+spec:
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/hostname: worker01
+  defaults:
+    # Cilium discovers VLAN devices at agent startup. The unnumbered
+    # pxe0 link is not selected for routing, so allow its tag explicitly.
+    vlan-bpf-bypass: "5"

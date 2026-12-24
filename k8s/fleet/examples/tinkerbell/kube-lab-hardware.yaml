@@ -1,0 +1,26 @@
+# Inert example only. Replace the documentation addresses with a UniFi
+# fixed lease, the PXE NIC's real MAC in both places and a unique name.
+apiVersion: tinkerbell.org/v1alpha2
+kind: Hardware
+metadata:
+  name: example-kube-lab
+  namespace: metal-01
+  labels:
+    approved: "false"
+spec:
+  agent:
+    id: "02:00:00:00:00:01"
+  workflows:
+    disabled: true
+  networkInterfaces:
+    "02:00:00:00:00:01":
+      ipam:
+        hostname: example-kube-lab
+        ipv4:
+          address: 192.0.2.20
+          gateway: 192.0.2.1
+          prefix: 24
+          nameservers:
+            - 192.0.2.53
+      netboot:
+        disabled: true

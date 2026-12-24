@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tinkerbell
+  namespace: tinkerbell
+  annotations:
+    secret.reloader.stakater.com/reload: tinkerbell-boot-tls
+spec:
+  template:
+    spec:
+      # Match the API server's defaults so Argo CD can adopt a manual
+      # bootstrap without conflicts on hostNetwork or the downward API.
+      hostNetwork: null
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tinkerbell
+          env:
+            - name: MY_POD_UID
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_ADMIN", "NET_RAW", "NET_BIND_SERVICE"]
