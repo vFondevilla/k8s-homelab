@@ -1,0 +1,52 @@
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: a failed job fires until a newer scheduled success
+    interval: 1m
+    input_series:
+      - series: 'kube_job_failed{namespace="opengym",job_name="opengym-backup-1",condition="true"}'
+        values: '1+0x5'
+      - series: 'kube_job_created{namespace="opengym",job_name="opengym-backup-1"}'
+        values: '10+0x5'
+      - series: 'kube_cronjob_status_last_successful_time{namespace="opengym",cronjob="opengym-backup"}'
+        values: '_ 5 5 180 180 180'
+      - series: 'kube_job_failed{namespace="opengym",job_name="unrelated",condition="true"}'
+        values: '1+0x5'
+      - series: 'kube_job_failed{namespace="other",job_name="opengym-backup-1",condition="true"}'
+        values: '1+0x5'
+    promql_expr_test:
+      - {expr: &firing 'count by(alertname) (ALERTS{alertstate="firing"})', eval_time: 1m, exp_samples: []}
+      - expr: *firing
+        eval_time: 2m
+        exp_samples:
+          - {labels: '{alertname="OpenGymBackupFailed"}', value: 1}
+      - {expr: *firing, eval_time: 3m, exp_samples: []}
+
+  - name: schedule or exporter disappeared
+    promql_expr_test:
+      - {expr: *firing, eval_time: 9m, exp_samples: []}
+      - expr: *firing
+        eval_time: 10m
+        exp_samples: &overdue
+          - {labels: '{alertname="OpenGymBackupOverdue"}', value: 1}
+
+  - name: schedule has never succeeded
+    interval: 1m
+    input_series:
+      - series: &created 'kube_cronjob_created{namespace="opengym",cronjob="opengym-backup"}'
+        values: '1+0x1580'
+    promql_expr_test:
+      - {expr: *firing, eval_time: 26h10m, exp_samples: []}
+      - {expr: *firing, eval_time: 26h11m, exp_samples: *overdue}
+
+  - name: successful schedule gets stale and recovers
+    interval: 1m
+    input_series:
+      - series: *created
+        values: '1+0x1610'
+      - series: 'kube_cronjob_status_last_successful_time{namespace="opengym",cronjob="opengym-backup"}'
+        values: '600+0x1581 94920'
+    promql_expr_test:
+      - {expr: *firing, eval_time: 26h20m, exp_samples: []}
+      - {expr: *firing, eval_time: 26h21m, exp_samples: *overdue}
+      - {expr: *firing, eval_time: 26h22m, exp_samples: []}
