@@ -1,0 +1,12 @@
+# Synthetic rollback only, after stopping the restored pair.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../verify
+images:
+  - name: ghcr.io/duartesantos8/opengym-api
+    newTag: 1.4.6
+    digest: sha256:1913df42d97a3187a02281359b4b8b4835c844ea0f6665cb17cca07e74ec7f00
+  - name: ghcr.io/duartesantos8/opengym-web
+    newTag: 1.4.6
+    digest: sha256:0090133859add25df7e53d707176071d10654bac4611ab57924430b76f6b0d53

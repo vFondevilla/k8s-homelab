@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: opengym-recovery
+resources:
+  - ../standby
+  - external-secret.yaml
+  - restore-job.yaml
+configMapGenerator:
+  - name: opengym-restore
+    files: [restore.sh]

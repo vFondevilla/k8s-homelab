@@ -1,0 +1,31 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: opengym-backup
+spec:
+  groups:
+    - name: opengym-recovery
+      rules:
+        - alert: OpenGymBackupFailed
+          expr: |
+            kube_job_failed{namespace="opengym",job_name=~"opengym-backup-.+",condition="true"} == 1
+            unless on(namespace, job_name) (
+              kube_job_created{namespace="opengym",job_name=~"opengym-backup-.+"}
+              < on(namespace) group_left()
+              max by(namespace) (kube_cronjob_status_last_successful_time{namespace="opengym",cronjob="opengym-backup"})
+            )
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: OpenGym backup failed. Check writer health and the last verified snapshot.
+        - alert: OpenGymBackupOverdue
+          expr: |
+            time() - (
+              max by(namespace, cronjob) (kube_cronjob_status_last_successful_time{namespace="opengym",cronjob="opengym-backup"} > 0)
+              or max by(namespace, cronjob) (kube_cronjob_created{namespace="opengym",cronjob="opengym-backup"})
+            ) > 26 * 3600
+            or absent(kube_cronjob_created{namespace="opengym",cronjob="opengym-backup"})
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: OpenGym backup schedule missing or no success in 26 hours

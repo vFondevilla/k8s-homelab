@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - external-secret.yaml
+  - cronjob.yaml
+  - alerts.yaml
+configMapGenerator:
+  - name: opengym-serve
+    files: [serve.sh]
+  - name: opengym-snapshot
+    files: [backup.sh]
+patches:
+  - path: writer.yaml

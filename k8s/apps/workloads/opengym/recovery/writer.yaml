@@ -1,0 +1,18 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opengym
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          command: [/bin/sh, /maintenance/serve.sh]
+          livenessProbe:
+            periodSeconds: 10
+            failureThreshold: 40
+          volumeMounts:
+            - {name: maintenance, mountPath: /maintenance, readOnly: true}
+      volumes:
+        - name: maintenance
+          configMap: {name: opengym-serve}
