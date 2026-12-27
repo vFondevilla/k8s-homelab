@@ -107,7 +107,10 @@ class CanaryManifestContract(unittest.TestCase):
         canary_image = self.canary_deploy["spec"]["template"]["spec"]["containers"][0]["image"]
         prod_image = self.prod_deploy["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertEqual(canary_image, prod_image)
-        self.assertEqual(canary_image, "ghcr.io/berriai/litellm-non_root:v1.96.2")
+        env = self.canary_deploy["spec"]["template"]["spec"]["containers"][0]["env"]
+        attrs, = [v["value"] for v in env if v["name"] == "OTEL_RESOURCE_ATTRIBUTES"]
+        self.assertIn("service.version=1.115.1", attrs.split(","))
+        self.assertEqual(canary_image, "ghcr.io/berriai/litellm:v1.115.1@sha256:77a5829661ef3bcf03ba661ce9e59668ceaab6e1d1dc6dc52b14811209c43110")
 
     def test_canary_security_context_matches_production_posture(self):
         canary_pod = self.canary_deploy["spec"]["template"]["spec"]

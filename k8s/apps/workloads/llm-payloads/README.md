@@ -49,9 +49,15 @@ No public exposure exists on any path. Bearer/session application
 authentication is unchanged on the reader; the writer path is authenticated
 by per-request SigV4 with a write-only Garage key.
 
-## LiteLLM v1.96.2 capability findings (checked against pinned upstream source)
+## LiteLLM callback compatibility
 
-The proxy is pinned to `ghcr.io/berriai/litellm-non_root:v1.96.2`.
+The [gateway and trace canary](../litellm/README.md) pin the unified
+`ghcr.io/berriai/litellm:v1.115.1` image. Only the canary enables this
+adapter. It sets `logs_every_failed_attempt = True` so retries still reach
+the failure hooks on this version. The adapter deduplicates paired sync
+and async notifications for the same attempt. The [upgrade rehearsal](../litellm/tests/rehearsal/README.md)
+exercises both image versions. The following table records the original
+VFO-73 source review of v1.96.2.
 
 | Capability | Native in v1.96.2 | Meets the VFO-73 contract? |
 | --- | --- | --- |
@@ -93,7 +99,7 @@ Hermes VM (off-cluster) ──(signed PUT, write-only key)──> llm-payload-wr
 
 ## Payload schema (version 1)
 
-One JSON object per logical request (success or failure), canonical
+One JSON object per success or distinct failed attempt, canonical
 serialization (sorted keys, compact separators):
 
 ```json
@@ -135,8 +141,8 @@ reader before any byte is returned.
   No payload bytes or credentials ever enter spans; Tempo's 2048 B attribute
   limit is never approached and nothing is truncated to fit.
 - The staged LiteLLM environment sets
-  `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false`, the pinned
-  1.96.2 OTel integration's supported no-content mode. This prevents a
+  `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false`. The canary
+  also explicitly selects `NO_CONTENT` in its callback. This prevents a
   separate LiteLLM OTel callback from recording prompt/response bodies in
   Tempo while the payload adapter stores the redacted full bodies in Garage.
 - Grafana 11.4.1 navigation (VFO-75/PR61): trace → correlated logs →
@@ -382,19 +388,19 @@ the Hermes writer allowlist proxy contract. The optional runtime proof below
 runs LiteLLM's actual callback hooks against a local provider; it does not
 start a Kubernetes proxy or contact a live cluster.
 
-Pinned LiteLLM 1.96.2 runtime proof (local disposable packages, mock provider,
+Pinned LiteLLM 1.115.1 runtime proof (local disposable packages, mock provider,
 in-memory OTel span exporter):
 
 ```sh
 python3 -m pip install --target /tmp/litellm-test \
-  'litellm==1.96.2' 'opentelemetry-sdk>=1.32,<2' 'prometheus-client>=0.21,<1'
+  'litellm==1.115.1' 'opentelemetry-sdk==1.45.2' 'prometheus-client>=0.21,<1'
 PYTHONPATH=/tmp/litellm-test KUSTOMIZE_BINARY=/path/to/kustomize \
   python3 -m unittest discover -s k8s/apps/workloads/llm-payloads/tests -v
 ```
 
 This exercises actual sync, async, assembled streaming, and failure callbacks,
 retains LiteLLM's Prometheus logger beside the payload logger, checks one
-payload per request, checks exported ref/status and W3C IDs, and proves
+payload per success or failed attempt, checks exported ref/status and W3C IDs, and proves
 no-context fallback traces remain searchable by LiteLLM trace ID. Large
 callback admission under a stalled uploader is tested without blocking the
 asyncio event loop.

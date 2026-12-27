@@ -3,7 +3,7 @@
 Install only the pinned runtime and OTel SDK, then run this file with
 ``PYTHONPATH`` containing the installed packages:
 
-    python3 -m pip install --target /tmp/litellm-test 'litellm==1.96.2' 'opentelemetry-sdk>=1.32,<2'
+    python3 -m pip install --target /tmp/litellm-test 'litellm==1.115.1' 'opentelemetry-sdk>=1.32,<2'
     PYTHONPATH=/tmp/litellm-test python3 -m unittest discover -s k8s/apps/workloads/llm-payloads/tests -p test_litellm_runtime.py -v
 
 No provider credentials, external services, or live cluster are used.
@@ -13,6 +13,7 @@ import asyncio
 import datetime
 import importlib.util
 import json
+import os
 import pathlib
 import secrets
 import sys
@@ -21,6 +22,9 @@ import time
 import traceback
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# Only the isolated upgrade runner overrides the deployed runtime pin.
+EXPECTED_VERSION = os.environ.get("LITELLM_REHEARSAL_VERSION", "1.115.1")
 
 try:
     import litellm
@@ -110,15 +114,15 @@ class MockProvider(BaseHTTPRequestHandler):
         return
 
 
-@unittest.skipIf(litellm is None, "install pinned litellm==1.96.2 and opentelemetry-sdk to run runtime proof: " + str(_IMPORT_ERROR))
+@unittest.skipIf(litellm is None, f"install litellm=={EXPECTED_VERSION} and opentelemetry-sdk: {_IMPORT_ERROR}")
 class LiteLLMRuntimeTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
         if litellm.__spec__.origin is None:
             raise AssertionError("LiteLLM package origin unavailable")
         from importlib.metadata import version
-        if version("litellm") != "1.96.2":
-            raise AssertionError("runtime test requires exactly LiteLLM 1.96.2")
+        if version("litellm") != EXPECTED_VERSION:
+            raise AssertionError(f"runtime test requires exactly LiteLLM {EXPECTED_VERSION}")
         cls.provider = ThreadingHTTPServer(("127.0.0.1", 0), MockProvider)
         cls.provider_thread = threading.Thread(target=cls.provider.serve_forever, daemon=True)
         cls.provider_thread.start()
@@ -386,13 +390,13 @@ class LiteLLMRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(span.attributes["llm.payload.ref"], self.captures[1][0])
 
     async def test_distinct_stream_attempts_reusing_call_id_each_capture(self):
-        # Streaming failure delivery carries no has_logged_* suppression, so
-        # every failed attempt is delivered. Attempts of one request share the
-        # Logging object, model_call_details dict and logical call id, but each
-        # raises a distinct exception; only the paired redelivery collapses.
+        # The same request can fail more than once. Call pre_call on each
+        # attempt as the provider does. Newer SDKs use its timestamp to
+        # distinguish a retry from duplicate notifications of one failure.
         from litellm import exceptions as litellm_exceptions
         litellm._async_failure_callback[:] = [self.callback]
         obj = self._proxy_failure_logging_obj(stream=True, call_id="vfo73-attempt-call-id")
+        obj.pre_call(input=[], api_key="")
         exc1, tb1 = self._raised_failure()
         await obj.async_failure_handler(exception=exc1, traceback_exception=tb1)
         await self._wait_captures(1)
@@ -403,6 +407,7 @@ class LiteLLMRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.captures), 1)
 
         # The next attempt reuses the same call id and dict: must capture.
+        obj.pre_call(input=[], api_key="")
         exc2, tb2 = self._raised_failure(litellm_exceptions.NotFoundError)
         await obj.async_failure_handler(exception=exc2, traceback_exception=tb2)
         await self._wait_captures(2)

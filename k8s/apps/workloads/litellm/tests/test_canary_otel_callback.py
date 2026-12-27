@@ -1,8 +1,8 @@
 """VFO-15 canary OTel callback contract tests (pinned image runtime).
 
-Runs the actual ``litellm_canary_otel`` module against litellm 1.96.2 with
-the production image's OTel pins (opentelemetry-api/sdk/exporter 1.28.0,
-semantic-conventions 0.49b0 - the litellm ``proxy-runtime`` extra pins), a
+Runs the actual ``litellm_canary_otel`` module against litellm 1.115.1 with
+the production image's OTel pins (opentelemetry-api/sdk/exporter 1.45.2,
+semantic-conventions 0.66b2 - the unified image pins), a
 loopback mock OpenAI provider and a loopback OTLP/HTTP receiver. No provider
 credentials, no cluster, no live telemetry.
 
@@ -22,10 +22,10 @@ Proves:
   and an unavailable export destination never breaks inference.
 
     python3 -m venv /tmp/vfo15-test && \
-      /tmp/vfo15-test/bin/pip install 'litellm==1.96.2' \
-        'opentelemetry-api==1.28.0' 'opentelemetry-sdk==1.28.0' \
-        'opentelemetry-exporter-otlp==1.28.0' \
-        'opentelemetry-semantic-conventions==0.49b0'
+      /tmp/vfo15-test/bin/pip install 'litellm==1.115.1' \
+        'opentelemetry-api==1.45.2' 'opentelemetry-sdk==1.45.2' \
+        'opentelemetry-exporter-otlp==1.45.2' \
+        'opentelemetry-semantic-conventions==0.66b2'
     PYTHONPATH=/tmp/vfo15-test/lib/python3.12/site-packages \
       python3 -m unittest discover \
       -s k8s/apps/workloads/litellm/tests -p 'test_canary_otel_callback.py' -v
@@ -34,6 +34,7 @@ Proves:
 import datetime
 import importlib.util
 import json
+import os
 import pathlib
 import secrets
 import sys
@@ -45,17 +46,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 COMPONENT = pathlib.Path(__file__).resolve().parents[1]
 MODULE_PATH = COMPONENT / "canary" / "litellm_canary_otel.py"
 
+# Only the isolated upgrade runner overrides the deployed runtime pin.
+EXPECTED_VERSION = os.environ.get("LITELLM_REHEARSAL_VERSION", "1.115.1")
+
 try:
     import litellm
     from importlib.metadata import version as _version
-    if _version("litellm") != "1.96.2":
+    if _version("litellm") != EXPECTED_VERSION:
         litellm = None
-        _REASON = "requires exactly litellm==1.96.2"
+        _REASON = f"requires exactly litellm=={EXPECTED_VERSION}"
     else:
         _REASON = ""
 except ImportError:
     litellm = None
-    _REASON = "install litellm==1.96.2"
+    _REASON = f"install litellm=={EXPECTED_VERSION}"
 
 
 def _load_module(name, path):
@@ -151,7 +155,7 @@ def _sdk_attributes(span):
 def _trace_state_pairs(state):
     """W3C trace state as key -> value pairs across SDK/API forms.
 
-    API 1.28.0 (the image pin) exposes a TraceState mapping whose iteration
+    API 1.28.0 (the previous image) exposes a TraceState mapping whose iteration
     yields keys; newer/other forms expose "key=value" strings or key/value
     objects. Handle all three.
     """
@@ -178,7 +182,6 @@ class CanaryOtelCallbackContract(unittest.TestCase):
         threading.Thread(target=cls.receiver.serve_forever, daemon=True).start()
 
     def setUp(self):
-        import os
         os.environ.update({
             "OTEL_SERVICE_NAME": "litellm-trace-canary",
             "OTEL_ENVIRONMENT_NAME": "homelab",
@@ -490,7 +493,7 @@ class CanaryOtelCallbackContract(unittest.TestCase):
                 pass
 
     def test_console_grpc_and_missing_endpoint_are_rejected(self):
-        # SDK 1.28.0 exposes the in-memory exporter from its submodule.
+        # SDK 1.45.2 exposes the in-memory exporter from its submodule.
         from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
             InMemorySpanExporter,
         )
