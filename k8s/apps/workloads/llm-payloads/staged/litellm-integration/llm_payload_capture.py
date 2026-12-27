@@ -13,9 +13,9 @@ Design contract (see ../../README.md):
 - Capture is asynchronous with a bounded in-memory queue. Capture failures,
   queue saturation and oversize admission rejections are explicit and
   observable in safe log lines; they never fail or block inference.
-- One capture per failure event: LiteLLM 1.96.2 delivers a single proxy or
-  router failure to both failure hooks of one Logging object; the paired
-  delivery collapses to a single reference before any ref is allocated.
+- One capture per failed attempt. LiteLLM 1.115.1 requires the logger to
+  opt in to subsequent attempts. Paired sync and async notifications of a
+  single failure still share a reference.
 - No silent truncation: content is stored whole or explicitly rejected.
 - Credential headers/fields are redacted before upload. Ordinary content is
   preserved verbatim.
@@ -798,6 +798,9 @@ try:  # pragma: no cover - exercised inside the LiteLLM image
         from litellm.integrations.custom_logger import CustomLogger
 
     class LiteLLMPayloadCapture(CustomLogger):
+        # LiteLLM 1.115.1 suppresses repeated failure hooks unless the logger opts in.
+        logs_every_failed_attempt = True
+
         def __init__(self, config: CaptureConfig | None = None):
             super().__init__()
             self.core = _build_core(config or CaptureConfig())

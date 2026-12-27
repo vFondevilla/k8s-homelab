@@ -1,14 +1,16 @@
 # VFO-112 · LiteLLM upgrade rehearsal
 
-**Do not roll out stock v1.115.1 in [VFO-113](https://linear.app/vfondevilla/issue/VFO-113).**
+**The v1.115.1 gateway upgrade proceeds with a known privacy failure.**
 The [VFO-112](https://linear.app/vfondevilla/issue/VFO-112) rehearsal on 2026-12-27
 found investigation content in free-text provider errors on both routes.
 The gateway stored the echoed content in PostgreSQL and its container log.
-Changing the image and issuing an opted-out key alone would expose incident data.
+The risk was accepted for the image upgrade. The restricted key and real
+investigation traffic remain outside this change. An opted-out key alone
+would expose incident data. Keep the payload-capturing canary out of this test.
 
 ## Reproduce locally
 
-Use Linux Docker on `/var/run/docker.sock`, Python 3.10+, PyYAML and GNU patch.
+Use Linux Docker on `/var/run/docker.sock`, Python 3.10+ and PyYAML.
 Run from the repository root. Add `--sudo` to each Python command if Docker needs
 passwordless `sudo -n`. The two commands are independent.
 
@@ -20,10 +22,10 @@ python3 "$lab/run.py"
 
 The second command exits **2** after a verified rollback if the stock build leaks.
 An assertion or process failure means the run is incomplete or a check failed.
-The experimental guard runs separately so a failure in the stock image still
-blocks promotion.
+The experimental guard runs separately. Its result cannot turn a stock
+privacy failure into a pass.
 
-[run.py](run.py) pins the old image, candidate and PostgreSQL 16 Alpine by OCI
+[run.py](run.py) pins the old image, candidate and PostgreSQL 18.4 Alpine by OCI
 index digest. The tested unified image was
 `ghcr.io/berriai/litellm:v1.115.1@sha256:77a5829661ef3bcf03ba661ce9e59668ceaab6e1d1dc6dc52b14811209c43110`
 on linux/amd64. Docker needs registry access for uncached images. PostgreSQL
@@ -69,7 +71,7 @@ The trigger depends on LiteLLM internals and the key still existing at flush
 time. SQL parameters can already have reached the database. The higher log
 threshold hides diagnostics for every client. Prefer a verified fix that
 removes untrusted error text before persistence and bounds process output.
-Retest both error shapes and disconnects before promoting any build.
+Retest both error shapes and disconnects before enabling real investigations.
 
 ## Routing, permissions and accounting
 
@@ -117,9 +119,10 @@ The process could read and atomically replace it.
    Keep the old image away from the upgraded schema.
 
 The management overlay's single replica uses `Recreate` to release the RWO
-OAuth volume first. Expect an outage. The final local run measured 18.1 s from
-stop through backup, migration and readiness, and 19.7 s through restore and
-old-image readiness. Cached images and eight initial rows make these timings
+OAuth volume first. Expect an outage. The PostgreSQL 18.4 run measured 17.0 s
+from stop through backup, migration and readiness, and 18.8 s through restore
+and old-image readiness. An earlier PostgreSQL 16 run measured 18.1 s and
+19.7 s respectively. Cached images and eight initial rows make these timings
 illustrative. Allow for draining, image pulls, scheduling, PVC reattachment,
 database size, locks, storage latency and probe intervals. Verify a fresh
 backup, available space, database version and recovery target before rollout.
@@ -127,27 +130,29 @@ backup, available space, database version and recovery target before rollout.
 ## Callback compatibility and coverage
 
 The deployed trace canary has no key database and writes payloads to Garage.
-Keep investigations off it. Neither deployed callback changed. The
-`--contracts` command applies two candidate patches to temporary copies and
-runs the existing tests in separate network-disabled containers. The default
-test pin remains 1.96.2 outside the rehearsal.
+Keep investigations off it. The `--contracts` command mounts the repository
+callbacks read-only and tests them in separate network-disabled containers.
+The gateway suites default to 1.115.1. Application instrumentation retains
+its own 1.96.2 pin outside this runner.
 
 - The original callback failed all 15 tests against the candidate. OpenTelemetry
-  1.45.2 makes `BatchSpanProcessor.span_exporter` read-only. [canary.patch](canary.patch)
+  1.45.2 makes `BatchSpanProcessor.span_exporter` read-only. The updated
+  [callback](../../canary/litellm_canary_otel.py)
   wraps the HTTP exporter before constructing the processor. This preserves the
   allowlist, fixed destination and W3C propagation in the loopback tests.
-- The original adapter missed a second failed stream attempt. [payload.patch](payload.patch)
+- The original adapter missed a second failed stream attempt. The updated
+  [adapter](../../../llm-payloads/staged/litellm-integration/llm_payload_capture.py)
   opts into `logs_every_failed_attempt`. The fixture now calls `pre_call` on each
   attempt so the SDK can distinguish retries from paired callbacks.
-- Coordinate these fixes with the canary image, `service.version`, version
-  assertions and documentation before changing the canary. Preserve its
-  log filter, separate identity and isolation.
+- A separate offline boot check used the rendered canary command, log filter
+  and callback mounts with dummy credentials, capture disabled and loopback
+  destinations. Readiness returned 200. No inference was sent to the canary.
 
 ### Observed test results
 
 | Scope | Passed | Skipped |
 | --- | ---: | ---: |
-| Patched callback and payload runtime tests on v1.96.2 | 23 | 0 |
+| Updated callback and payload runtime tests on v1.96.2 | 23 | 0 |
 | Same two suites on v1.115.1 | 23 | 0 |
 | Candidate payload contract tests | 47 | 0 |
 | Candidate LiteLLM application instrumentation, telemetry and trace delivery | 25 | 0 |

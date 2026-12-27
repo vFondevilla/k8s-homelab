@@ -3,7 +3,7 @@
 Install only the pinned runtime and OTel SDK, then run this file with
 ``PYTHONPATH`` containing the installed packages:
 
-    python3 -m pip install --target /tmp/litellm-test 'litellm==1.96.2' 'opentelemetry-sdk>=1.32,<2'
+    python3 -m pip install --target /tmp/litellm-test 'litellm==1.115.1' 'opentelemetry-sdk>=1.32,<2'
     PYTHONPATH=/tmp/litellm-test python3 -m unittest discover -s k8s/apps/workloads/llm-payloads/tests -p test_litellm_runtime.py -v
 
 No provider credentials, external services, or live cluster are used.
@@ -24,7 +24,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Only the isolated upgrade runner overrides the deployed runtime pin.
-EXPECTED_VERSION = os.environ.get("LITELLM_REHEARSAL_VERSION", "1.96.2")
+EXPECTED_VERSION = os.environ.get("LITELLM_REHEARSAL_VERSION", "1.115.1")
 
 try:
     import litellm

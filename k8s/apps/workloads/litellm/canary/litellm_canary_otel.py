@@ -1,8 +1,7 @@
 """VFO-15 LiteLLM OTel trace canary callback.
 
-The pinned proxy image (ghcr.io/berriai/litellm-non_root:v1.96.2, the
-litellm 1.96.2 ``proxy-runtime`` pin: opentelemetry-api/sdk/exporter 1.28.0,
-semantic-conventions 0.49b0) ships the native legacy OpenTelemetry callback at
+The unified LiteLLM 1.115.1 image (OpenTelemetry SDK/exporter 1.45.2,
+semantic conventions 0.66b2) ships the native OpenTelemetry callback at
 ``litellm/integrations/opentelemetry.py``. This module subclasses that native
 logger and pins the VFO-15 canary contract on top of it. It is mounted at
 ``/app/litellm_canary_otel.py`` and registered from the canary config as
@@ -212,10 +211,18 @@ class CanaryOpenTelemetry(OpenTelemetry):
         )
 
     def _get_span_processor(self, dynamic_headers=None, config_override=None):
-        processor = super()._get_span_processor()
-        # The pinned 1.28 SDK exposes the delegate on both batch and simple processors.
-        processor.span_exporter = CanarySpanExporter(processor.span_exporter)
-        return processor
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
+
+        # SDK 1.45 exposes a read-only batch exporter. Wrap before construction,
+        # keeping request-supplied destinations and credentials out of this path.
+        if hasattr(self.OTEL_EXPORTER, "export"):
+            return SimpleSpanProcessor(CanarySpanExporter(self.OTEL_EXPORTER))
+        exporter = OTLPSpanExporter(
+            endpoint=self._normalize_otel_endpoint(self.OTEL_ENDPOINT, "traces"),
+            headers=self._get_headers_dictionary(self.OTEL_HEADERS),
+        )
+        return BatchSpanProcessor(CanarySpanExporter(exporter))
 
     def get_traceparent_from_header(self, headers):
         """Parent context for the proxy SERVER span.

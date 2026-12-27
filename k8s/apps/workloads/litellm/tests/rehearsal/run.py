@@ -5,7 +5,6 @@ import contextlib
 import hashlib
 import json
 import secrets
-import shutil
 import subprocess
 import tempfile
 import time
@@ -19,7 +18,7 @@ WORKLOADS = HERE.parents[2]
 BASE = WORKLOADS / "litellm/base"
 OLD = "ghcr.io/berriai/litellm-non_root:v1.96.2@sha256:f106967e9b4d8f43c97c1cc8b4d5ad31cd95f7d37ab5b20a48ff4a609e82da73"
 NEW = "ghcr.io/berriai/litellm:v1.115.1@sha256:77a5829661ef3bcf03ba661ce9e59668ceaab6e1d1dc6dc52b14811209c43110"
-POSTGRES = "postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
+POSTGRES = "postgres:18.4-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15"
 DOCKER = ["docker", "--host=unix:///var/run/docker.sock"]
 USER = ["--user", "1000:1000", "--cap-drop=ALL", "--security-opt=no-new-privileges"]
 OAUTH = "/var/lib/litellm/chatgpt"
@@ -81,7 +80,7 @@ def lab():
         docker("run", "--rm", "--network=none", "-v", f"{volume}:{OAUTH}",
                "--entrypoint=sh", POSTGRES, "-c", f"chown 0:1000 {OAUTH} && chmod 2770 {OAUTH}")
         db = stack.enter_context(container(
-            "--network=none", "--tmpfs=/var/lib/postgresql/data", "--tmpfs=/backup",
+            "--network=none", "--tmpfs=/var/lib/postgresql", "--tmpfs=/backup",
             "-e", "POSTGRES_PASSWORD=temporary-admin", POSTGRES))
         docker("exec", db, "sh", "-ec",
                "for i in $(seq 1 60); do pg_isready -qh 127.0.0.1 && exit 0; sleep 1; done; exit 1")
@@ -281,7 +280,7 @@ def rehearse():
             assert migrations(db, "restored") == history and rows(db, "restored") == original
             phase(db, args, OLD, "rollback", previous, "restored")
         if stock_leaks:
-            print("BLOCKED. The unmodified candidate leaked investigation content. Rollback verified.")
+            print("PRIVACY FAILURE. The unmodified candidate leaked investigation content. Rollback verified.")
             raise SystemExit(2)
 
 
@@ -293,24 +292,20 @@ def contracts():
                           ("app-instrumentation", "app_telemetry"),
                           ("app-instrumentation", "trace_delivery")]
     adapter = "llm-payloads/staged/litellm-integration/llm_payload_capture.py"
-    with tempfile.TemporaryDirectory() as work:
-        for component in {name for name, _ in suites}:
-            shutil.copytree(WORKLOADS / component, Path(work) / component)
-        Path(work).chmod(0o755)
-        for patch, path in [("canary", "litellm/canary/litellm_canary_otel.py"), ("payload", adapter)]:
-            subprocess.run(["patch", "--batch", "--fuzz=0", str(Path(work) / path),
-                            "-i", str(HERE / f"{patch}.patch")], check=True)
-        for image, tests in [(OLD, callbacks), (NEW, suites)]:
-            for component, test in tests:
-                print(f"{image_version(image)} {component} {test}", flush=True)
-                output = docker("run", "--rm", "--network=none", "--log-driver=none", *USER,
-                                "-v", f"{work}:/suite:ro", "-e", "LITELLM_LOCAL_MODEL_COST_MAP=true",
-                                "-e", f"LLM_PAYLOAD_ADAPTER_PATH=/suite/{adapter}",
-                                "-e", f"LITELLM_REHEARSAL_VERSION={image_version(image)}",
-                                "--entrypoint=python", image, "-m", "unittest", "discover",
-                                "-s", f"/suite/{component}/tests", "-p", f"test_{test}.py")
-                print(output.split("-" * 70)[-1].strip())
-                assert "Ran 0 tests" not in output and "skipped=" not in output
+    mounts = []
+    for component in sorted({name for name, _ in suites}):
+        mounts.extend(["-v", f"{WORKLOADS / component}:/suite/{component}:ro"])
+    for image, tests in [(OLD, callbacks), (NEW, suites)]:
+        for component, test in tests:
+            print(f"{image_version(image)} {component} {test}", flush=True)
+            output = docker("run", "--rm", "--network=none", "--log-driver=none", *USER,
+                            *mounts, "-e", "LITELLM_LOCAL_MODEL_COST_MAP=true",
+                            "-e", f"LLM_PAYLOAD_ADAPTER_PATH=/suite/{adapter}",
+                            "-e", f"LITELLM_REHEARSAL_VERSION={image_version(image)}",
+                            "--entrypoint=python", image, "-m", "unittest", "discover",
+                            "-s", f"/suite/{component}/tests", "-p", f"test_{test}.py")
+            print(output.split("-" * 70)[-1].strip())
+            assert "Ran 0 tests" not in output and "skipped=" not in output
 
 
 if __name__ == "__main__":

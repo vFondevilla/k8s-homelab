@@ -3,9 +3,13 @@
 LiteLLM provides an OpenAI-compatible AI gateway and stores its runtime state in
 a CloudNativePG PostgreSQL database.
 
-The [isolated upgrade rehearsal](tests/rehearsal/README.md) records the VFO-112
-privacy blocker, rollback timings and candidate callback changes. Keep
-investigation traffic off both deployed gateways pending verification.
+The gateway and trace canary use the same digest of the unified
+`ghcr.io/berriai/litellm:v1.115.1` image. The gateway still stores prompts
+and responses by default. **Keep real investigations off both services.**
+The [isolated upgrade rehearsal](tests/rehearsal/README.md) found that even
+with a per-key opt-out, provider errors can put tool results into spend
+metadata and process logs. The canary also captures payloads in Garage.
+The image upgrade leaves key provisioning and investigation access separate.
 
 ## Structure
 
@@ -38,6 +42,32 @@ attach the disk and stays in `ContainerCreating` while the old pod keeps
 running. Recreate releases the volume first. Each config or image rollout is
 a short outage.
 
+## Database upgrade and recovery
+
+The v1.96.2 to v1.115.1 upgrade runs Prisma migrations at startup. The
+[rehearsal](tests/rehearsal/README.md#migration-and-rollback) went from 141
+to 286 completed migrations on PostgreSQL 18.4. Allow time for concurrent
+index builds after the gateway becomes ready. Both deployments override
+the image's UID 65532 with UID/GID 1000. Check that the OAuth mount and
+`auth.json` remain accessible without printing their contents.
+
+Before syncing, verify database health, free space and a fresh, private
+custom-format `pg_dump`. Verify its checksum and process the full archive
+with `pg_restore --exit-on-error --file=/dev/null`. A copy on the database
+volume protects only against logical upgrade failures. Keep it private
+because it includes credentials and historical spend data. Account for
+any writes after the dump snapshot when deciding whether to restore.
+
+If recovery is necessary, stop gateway writes and keep the gateway at
+zero replicas through GitOps. Preserve the upgraded database for recovery.
+Restore the pre-upgrade dump into a clean database owned by `litellm` with
+`pg_restore --exit-on-error`. Verify the original migration history and
+the database connection target before bringing back the
+[previous image digest](tests/rehearsal/run.py) and matching configuration.
+Keep the original master and salt keys and the OAuth PVC. Never start the
+old gateway against the upgraded schema. Check readiness, authenticated
+metrics and both local routes with synthetic requests after recovery.
+
 ## 1Password prerequisites
 
 Create these items before the first Argo CD sync:
@@ -60,8 +90,7 @@ creates `litellm/litellm-metrics`; a missing item cannot prevent
 
 ## Prometheus metrics
 
-The base ConfigMap enables these settings on the pinned
-`ghcr.io/berriai/litellm-non_root:v1.96.2` image:
+The base ConfigMap enables the following metrics settings on v1.115.1.
 
 ```yaml
 litellm_settings:
@@ -93,7 +122,7 @@ ServiceMonitor and its referenced Secret in `litellm`.
 LiteLLM mounts its config using `subPath`. The existing Stakater reloader
 annotation triggers a rollout on ConfigMap changes. Because the strategy is
 `Recreate`, the serving pod stops before the replacement starts; check that
-the new pod becomes Ready. Keep one replica for the OAuth PVC/account. v1.96.2 defaults
+the new pod becomes Ready. Keep one replica for the OAuth PVC/account. v1.115.1 defaults
 to one worker and this Deployment does not override `--num_workers`,
 `NUM_WORKERS`, or `DEFAULT_NUM_WORKERS_LITELLM_PROXY`. No multiprocess directory
 or volume is needed. Before changing worker count, recheck upstream
@@ -128,7 +157,9 @@ Metrics can contain key hashes, aliases, user identifiers and model/provider
 labels. Treat endpoint access and Prometheus access accordingly; inspect
 family names/counts instead of copying raw exposition into tickets or logs.
 
-The settings and behaviors above were checked against v1.96.2 source:
+The [upgrade rehearsal](tests/rehearsal/README.md#routing-permissions-and-accounting)
+checks authentication and core metric families against both images. The
+original source review used v1.96.2, including its
 [defaults](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/__init__.py),
 [metrics and budget initialization](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/integrations/prometheus.py),
 [service callbacks](https://github.com/BerriAI/litellm/blob/v1.96.2/litellm/_service_logger.py),
@@ -146,7 +177,8 @@ key using the existing proxy before rollout, or after a fresh deployment is
 ready. If the item is absent, metrics discovery/scraping will fail until it is
 provisioned. Never disable metrics authentication to work around that failure.
 
-v1.96.2 accepts `allowed_routes: ["/metrics"]` from a proxy admin. Its matcher
+The rehearsal generated a key with `allowed_routes: ["/metrics"]` as a proxy
+admin on v1.96.2 and verified it after migration to v1.115.1. The matcher
 allows that exact path and paths below it, including `/metrics/` after the
 ASGI redirect; there is no need for `/*`, an info/management route group, or a
 second slash entry. The restriction applies to all virtual-key roles. Omit
@@ -407,6 +439,7 @@ Exact container mounts (all read-only):
 | Mount path | Source |
 | --- | --- |
 | `/app/config.yaml` | ConfigMap `litellm-trace-canary-config` (`config.yaml` subPath) |
+| `/app/canary_log_filter.py` | generated ConfigMap `litellm-trace-canary-otel-callback` |
 | `/app/litellm_canary_otel.py` | generated ConfigMap `litellm-trace-canary-otel-callback` |
 | `/app/llm_payload_capture.py` | ConfigMap `litellm-payload-callback` (VFO-73, owned elsewhere) |
 
@@ -430,10 +463,11 @@ Environment:
 The canary config registers `prometheus`,
 `litellm_canary_otel.proxy_handler_instance` and
 `llm_payload_capture.proxy_handler_instance` (dotted paths resolved against
-`/app`, the config directory). The OTel callback subclasses the native
-legacy LiteLLM 1.96.2 OpenTelemetry logger (the image's
-`proxy-runtime` pins: opentelemetry SDK/exporter 1.28.0, semantic
-conventions 0.49b0) and pins the VFO-15 contract:
+`/app`, the config directory). The OTel callback subclasses LiteLLM
+1.115.1's native OpenTelemetry logger. The image ships OpenTelemetry
+SDK/exporter 1.45.2 and semantic conventions 0.66b2. The callback wraps
+the HTTP exporter before creating the batch processor because the SDK's
+exporter property is read-only. The canary maintains the VFO-15 contract.
 
 - the traced parent follows the real incoming `traceparent` **and**
   `tracestate` (the native path extracts `traceparent` only; both native
@@ -517,7 +551,7 @@ authenticated `/metrics`). It does not enable databases, teams, virtual
 keys, guardrails, caching, queues, MCP or passthrough endpoints; those
 surfaces are untested here and their tracing behavior is unknown. The
 callback pins the documented native logging-callback contract of
-LiteLLM 1.96.2 (standard logging payload, service hooks, proxy request
+LiteLLM 1.115.1 (standard logging payload, service hooks, proxy request
 span); any future LiteLLM upgrade must re-verify the override anchors —
 the module fails fast at import if the native base moves them. Before export, the canary copies only approved operational fields into a new SDK span
 and removes events, links, status text and arbitrary span names. The stdout/stderr
