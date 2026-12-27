@@ -34,6 +34,7 @@ Proves:
 import datetime
 import importlib.util
 import json
+import os
 import pathlib
 import secrets
 import sys
@@ -45,17 +46,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 COMPONENT = pathlib.Path(__file__).resolve().parents[1]
 MODULE_PATH = COMPONENT / "canary" / "litellm_canary_otel.py"
 
+# Only the isolated upgrade runner overrides the deployed runtime pin.
+EXPECTED_VERSION = os.environ.get("LITELLM_REHEARSAL_VERSION", "1.96.2")
+
 try:
     import litellm
     from importlib.metadata import version as _version
-    if _version("litellm") != "1.96.2":
+    if _version("litellm") != EXPECTED_VERSION:
         litellm = None
-        _REASON = "requires exactly litellm==1.96.2"
+        _REASON = f"requires exactly litellm=={EXPECTED_VERSION}"
     else:
         _REASON = ""
 except ImportError:
     litellm = None
-    _REASON = "install litellm==1.96.2"
+    _REASON = f"install litellm=={EXPECTED_VERSION}"
 
 
 def _load_module(name, path):
@@ -178,7 +182,6 @@ class CanaryOtelCallbackContract(unittest.TestCase):
         threading.Thread(target=cls.receiver.serve_forever, daemon=True).start()
 
     def setUp(self):
-        import os
         os.environ.update({
             "OTEL_SERVICE_NAME": "litellm-trace-canary",
             "OTEL_ENVIRONMENT_NAME": "homelab",

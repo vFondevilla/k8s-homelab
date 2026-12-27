@@ -3,6 +3,10 @@
 LiteLLM provides an OpenAI-compatible AI gateway and stores its runtime state in
 a CloudNativePG PostgreSQL database.
 
+The [isolated upgrade rehearsal](tests/rehearsal/README.md) records the VFO-112
+privacy blocker, rollback timings and candidate callback changes. Keep
+investigation traffic off both deployed gateways pending verification.
+
 ## Structure
 
 The `base/` directory contains the namespace, LiteLLM configuration with

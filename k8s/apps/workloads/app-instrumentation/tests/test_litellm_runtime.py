@@ -15,6 +15,7 @@ provider errors. No provider credentials or live services.
 import asyncio
 import importlib.util
 import json
+import os
 import pathlib
 import secrets
 import sys
@@ -28,19 +29,22 @@ if str(COMPONENT) not in sys.path:
     sys.path.insert(0, str(COMPONENT))
 if str(COMPONENT / "tests") not in sys.path:
     sys.path.insert(0, str(COMPONENT / "tests"))
-ADAPTER_PATH = __import__("os").environ.get("LLM_PAYLOAD_ADAPTER_PATH", "")
+ADAPTER_PATH = os.environ.get("LLM_PAYLOAD_ADAPTER_PATH", "")
+
+# Only the isolated upgrade runner overrides the deployed runtime pin.
+EXPECTED_VERSION = os.environ.get("LITELLM_REHEARSAL_VERSION", "1.96.2")
 
 try:
     import litellm
     from importlib.metadata import version as _version
-    if _version("litellm") != "1.96.2":
+    if _version("litellm") != EXPECTED_VERSION:
         litellm = None
-        _REASON = "requires exactly litellm==1.96.2"
+        _REASON = f"requires exactly litellm=={EXPECTED_VERSION}"
     else:
         _REASON = ""
 except ImportError:
     litellm = None
-    _REASON = "install litellm==1.96.2"
+    _REASON = f"install litellm=={EXPECTED_VERSION}"
 
 
 def _load(name, path):
@@ -129,7 +133,6 @@ class LiteLLMRuntimeContractTests(unittest.TestCase):
         cls.exporter = _shared.EXPORTER
 
     def setUp(self):
-        import os
         os.environ.update({
             "LAB_OTEL_ENABLED": "true",
             "LLM_PAYLOAD_CAPTURE_ENABLED": "true",

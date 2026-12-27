@@ -1,0 +1,12 @@
+--- a/k8s/apps/workloads/llm-payloads/staged/litellm-integration/llm_payload_capture.py
++++ b/k8s/apps/workloads/llm-payloads/staged/litellm-integration/llm_payload_capture.py
+@@ -798,6 +798,9 @@
+         from litellm.integrations.custom_logger import CustomLogger
+
+     class LiteLLMPayloadCapture(CustomLogger):
++        # LiteLLM 1.115.1 suppresses repeated failure hooks unless the logger opts in.
++        logs_every_failed_attempt = True
++
+         def __init__(self, config: CaptureConfig | None = None):
+             super().__init__()
+             self.core = _build_core(config or CaptureConfig())
