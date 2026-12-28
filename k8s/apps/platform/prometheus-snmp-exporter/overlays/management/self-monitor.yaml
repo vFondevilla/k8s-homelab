@@ -1,0 +1,20 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: snmp-exporter-self
+  namespace: prom
+  labels:
+    prometheus: kube-prometheus
+spec:
+  namespaceSelector:
+    matchNames: [prom]
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: prometheus-snmp-exporter
+      app.kubernetes.io/name: prometheus-snmp-exporter
+  jobLabel: app.kubernetes.io/name
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

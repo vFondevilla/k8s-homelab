@@ -1,16 +1,81 @@
+# The snmp.yml (modules + auth) is rendered into the snmp-exporter-config
+# Secret by external-secret.yaml. The chart must not create its own config
+# ConfigMap, so `config` stays unset and the exporter is pointed at the
+# secret-backed file instead.
+extraArgs:
+  - --config.file=/etc/snmp_exporter/snmp.yml
+
+extraSecretMounts:
+  - name: snmp-config
+    mountPath: /etc/snmp_exporter
+    subPath: ""
+    secretName: snmp-exporter-config
+    readOnly: true
+    defaultMode: 420
+
+podAnnotations:
+  secret.reloader.stakater.com/reload: snmp-exporter-config
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
 serviceMonitor:
   enabled: true
   namespace: prom
+  # Bounded scrape budget. Measured full-module walks finish in ~0.25 s on
+  # the current fleet; 15 s is a generous timeout inside a 60 s interval.
+  interval: 60s
+  scrapeTimeout: 15s
+  module:
+    - if_mib
+  auth:
+    # Explicit v2c fallback, inert until credentials are rotated and the
+    # per-device authPriv support gate is resolved.
+    - lab-v2c
+  selector:
+    prometheus: kube-prometheus
   params:
-    - name: microtik-storage
+    # One owner per device/poll: the SNMP exporter owns every SNMP poll.
+    # Unpoller keeps the UniFi controller API polls (different protocol).
+    - name: mikrotik-storage-switch
       target: 10.1.0.254
-      interval: 10s
-      scrapeTimeout: 10s
-    - name: unifi-core
+      # Combined module: the chart renders one module list per scrape and
+      # cannot pass two modules through /snmp params.
+      module:
+        - mikrotik-switch
+      interval: 60s
+      scrapeTimeout: 15s
+      # Target relabels also apply to Prometheus-generated up/scrape_* series.
+      relabelings:
+        - targetLabel: job
+          replacement: snmp-devices
+        - targetLabel: device
+          replacement: mikrotik-storage-switch
+        - targetLabel: instance
+          replacement: 10.1.0.254
+    - name: unifi-core-switch
       target: 10.1.0.147
-      interval: 10s
-      scrapeTimeout: 10s
-    - name: unifi-router
+      interval: 60s
+      scrapeTimeout: 15s
+      relabelings:
+        - targetLabel: job
+          replacement: snmp-devices
+        - targetLabel: device
+          replacement: unifi-core-switch
+        - targetLabel: instance
+          replacement: 10.1.0.147
+    - name: unifi-gateway
       target: 10.1.0.1
-      interval: 10s
-      scrapeTimeout: 10s
+      interval: 60s
+      scrapeTimeout: 15s
+      relabelings:
+        - targetLabel: job
+          replacement: snmp-devices
+        - targetLabel: device
+          replacement: unifi-gateway
+        - targetLabel: instance
+          replacement: 10.1.0.1
