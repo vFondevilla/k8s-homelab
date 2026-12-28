@@ -97,3 +97,13 @@ patches:
       - op: add
         path: /spec/volumeName
         value: grafana-pv
+  # The kube-etcd ServiceMonitor scrapes plain HTTP on the static cp2
+  # endpoint. The chart always embeds the service-account bearer token;
+  # it is an API credential that does not apply to this unauthenticated
+  # scrape, so strip it. No other monitor is touched.
+  - target:
+      kind: ServiceMonitor
+      name: kube-prometheus-stack-kube-etcd
+    patch: |-
+      - op: remove
+        path: /spec/endpoints/0/bearerTokenFile
