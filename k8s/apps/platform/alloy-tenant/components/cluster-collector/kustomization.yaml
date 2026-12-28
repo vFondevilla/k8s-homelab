@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alloy
+helmCharts:
+  - name: alloy
+    repo: https://grafana.github.io/helm-charts
+    version: 1.16.0
+    releaseName: alloy-tenant-cluster
+    namespace: alloy
+    valuesFile: values.yaml
+patches:
+  # The chart's default values carry broad discovery rules; replace the
+  # rendered ClusterRole rules with exactly the minimal set so chart
+  # defaults can never leak in.
+  - target:
+      kind: ClusterRole
+      name: alloy-tenant-cluster
+    patch: |-
+      - op: replace
+        path: /rules
+        value:
+          - apiGroups: [""]
+            resources: ["events"]
+            verbs: ["get", "list", "watch"]
+          - apiGroups: [""]
+            resources: ["nodes"]
+            verbs: ["get", "list", "watch"]
+          - apiGroups: [""]
+            resources: ["nodes/metrics"]
+            verbs: ["get"]
+          - apiGroups: [""]
+            resources: ["services"]
+            verbs: ["get", "list", "watch"]

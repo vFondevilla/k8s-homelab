@@ -1,0 +1,10 @@
+# Staged, additive NetworkPolicies for the tenant/VPS collectors.
+# NOT registered with Argo. Apply only together with a reviewed
+# default-deny decision for the tenant `alloy` namespace; on their own
+# these policies are permissive no-ops unless the CNI enforces default
+# deny. Tenant clusters may run different CNIs (the fleet `cni` label
+# contract); verify enforcement per actual CNI before relying on them.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - networkpolicy-collectors.yaml
