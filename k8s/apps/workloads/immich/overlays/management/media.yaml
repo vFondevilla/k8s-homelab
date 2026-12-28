@@ -1,0 +1,42 @@
+# The ZFS quota on the entire filesystem also counts snapshots.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: immich-media
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  capacity:
+    storage: 2Ti
+  volumeMode: Filesystem
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    name: immich-media
+    namespace: immich
+  mountOptions:
+    - nfsvers=4.1
+    - hard
+    - rw
+  nfs:
+    server: 10.1.0.3
+    path: /mnt/main_pool/immich
+    readOnly: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: immich-media
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  volumeMode: Filesystem
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: immich-media
+  resources:
+    requests:
+      storage: 2Ti
