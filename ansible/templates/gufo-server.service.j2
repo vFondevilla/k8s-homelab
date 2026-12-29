@@ -19,7 +19,10 @@ ExecStart=/usr/bin/podman run --rm --replace --name gufo-server \
     --network=host --ulimit=memlock=-1:-1 --stop-timeout=60 \
     --env=GUFO_MODELS_DIR=/models --volume={{ llm01_gufo_models_dir }}:/models:ro \
     {{ llm01_gufo_image }} gufo serve --host 0.0.0.0 --port {{ llm01_gufo_port }} llm \
-    --model {{ llm01_gufo_model }} --served-model-name {{ llm01_gufo_served_model }} \
+{% if llm01_gufo_use_q8 %}
+    --mmproj /models/{{ llm01_gufo_q8_dir }}/{{ llm01_gufo_q8_files.mmproj.name }} \
+{% endif %}
+    --model {{ llm01_gufo_q8_path if llm01_gufo_use_q8 else llm01_gufo_model }} --served-model-name {{ llm01_gufo_model }} \
     --served-model-name halogen-qwen3.8-flash-next \
     --speculative mtp --sessions {{ llm01_gufo_sessions }} --context {{ llm01_gufo_context }} --stall-timeout-ms 120000
 ExecStop=/usr/bin/podman stop --ignore --time=60 gufo-server
