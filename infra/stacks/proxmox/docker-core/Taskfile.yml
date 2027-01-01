@@ -1,0 +1,13 @@
+version: "3"
+
+includes:
+  stack:
+    taskfile: ../../../taskfiles/stack.yml
+    dir: '{{.TASKFILE_DIR}}'
+    flatten: true
+
+tasks:
+  provision:
+    desc: Configure Docker and bootstrap Portainer and Connect on the running VM
+    cmds:
+      - bash provision.sh

@@ -4,6 +4,8 @@ Use these read-only checks in the Proxmox **Shell** or an administrative SSH
 session. Keep the output private. It can include management addresses, client
 identities, and storage paths.
 
+For the Portainer VM, see [docker-core access, provisioning and recovery](docker-core/README.md).
+
 ## Find a quorum witness
 
 A QDevice client runs on each participating cluster member. Its external
