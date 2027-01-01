@@ -79,7 +79,7 @@
       when: not linger.stat.exists
       changed_when: true
 
-- name: Serve Qwen4 with Gufo on llm01
+- name: Serve the selected Qwen model with Gufo on llm01
   hosts: llm_servers
   become: false
   gather_facts: false
@@ -88,7 +88,8 @@
     XDG_RUNTIME_DIR: /run/user/1000
   vars:
     llm01_gufo_use_q8: "{{ llm01_gufo_model == 'qwen4-35b-a3b-uncensored-q8_0' }}"
-    llm01_gufo_image: '{{ llm01_gufo_q8_image if llm01_gufo_use_q8 else llm01_gufo_q4_image }}'
+    llm01_gufo_image: "{{ llm01_gufo_q4_image if llm01_gufo_model == 'qwen4-35b-a3b-q4' else llm01_gufo_runtime_image }}"
+    llm01_gufo_name: "{{ 'qwen3.8-flash-next' if llm01_gufo_flash_next else llm01_gufo_model }}"
     llm01_gufo_q8_dir: 'atomicchat-{{ llm01_gufo_model }}/{{ llm01_gufo_q8_revision }}'
     llm01_gufo_q8_path: '/models/{{ llm01_gufo_q8_dir }}/{{ llm01_gufo_q8_files.weights.name }}'
     llm01_gufo_model_command:
@@ -104,9 +105,12 @@
       - model
     llm01_gufo_url: 'http://127.0.0.1:{{ llm01_gufo_port }}'
   tasks:
-    - name: Require a supported Gufo model
+    - name: Require a supported Gufo model and context
       ansible.builtin.assert:
-        that: llm01_gufo_use_q8 or llm01_gufo_model == 'qwen4-35b-a3b-q4'
+        that:
+          - llm01_gufo_flash_next or llm01_gufo_use_q8 or llm01_gufo_model == 'qwen4-35b-a3b-q4'
+          - llm01_gufo_context | int >= 2
+          - not llm01_gufo_flash_next or llm01_gufo_context | int <= 1000000
 
     - name: Create the Gufo model store
       ansible.builtin.file:
@@ -193,17 +197,21 @@
           changed_when: false
           when: not llm01_gufo_use_q8
 
-        - name: Install the catalog-pinned Q4 weights and image projector
+        - name: Install catalog weights, image projector and default draft components
+          vars:
+            catalog_model: >-
+              {{ (llm01_gufo_catalog.stdout | from_json).models
+                 | selectattr('id', 'equalto', llm01_gufo_model) | first }}
           ansible.builtin.command:
             argv: '{{ llm01_gufo_model_command + ["install", llm01_gufo_model] }}'
           register: llm01_gufo_install
           when:
             - not llm01_gufo_use_q8
+            # Gufo can report "installed" for weights alone. The server mount is read-only.
             - >-
-              (llm01_gufo_catalog.stdout | from_json).models
-              | selectattr('id', 'equalto', llm01_gufo_model)
-              | selectattr('status', 'equalto', 'installed')
-              | list | length == 0
+              catalog_model.status != 'installed' or
+              catalog_model.components | rejectattr('install', 'equalto', 'optional')
+              | rejectattr('installed') | list | length > 0
           changed_when: true
 
         - name: Record whether Gufo was serving before the switch
@@ -288,7 +296,7 @@
             state: '{{ "restarted" if llm01_gufo_restart else "started" }}'
           register: llm01_gufo_service
 
-        - name: Wait for the Qwen4 model to be advertised
+        - name: Wait for the selected model to be advertised
           ansible.builtin.uri:
             url: '{{ llm01_gufo_url }}/v1/models'
             timeout: 10
@@ -296,7 +304,7 @@
           register: llm01_gufo_ready
           until: >-
             llm01_gufo_ready.status == 200
-            and llm01_gufo_model in (llm01_gufo_ready.json.data | map(attribute='id') | list)
+            and llm01_gufo_name in (llm01_gufo_ready.json.data | map(attribute='id') | list)
           retries: 120
           delay: 2
 
@@ -315,19 +323,27 @@
                  | map(attribute='id') | list }}
           ansible.builtin.assert:
             that:
+              - llm01_gufo_props.json.model == llm01_gufo_name
               - llm01_gufo_props.json.total_slots == llm01_gufo_sessions | int
-              - not llm01_gufo_use_q8 or llm01_gufo_props.json.model_path == llm01_gufo_q8_path
+              - llm01_gufo_props.json.default_generation_settings.n_ctx == llm01_gufo_context | int
+              # With shared session state Gufo can report a lower admission limit.
+              - >-
+                llm01_gufo_props.json.max_prompt_tokens is not defined
+                or llm01_gufo_props.json.max_prompt_tokens >= (llm01_gufo_context | int) - 1
+              - >-
+                llm01_gufo_props.json.model_path == llm01_gufo_q8_path if llm01_gufo_use_q8
+                else llm01_gufo_props.json.model_path.startswith('/models/' ~ llm01_gufo_model ~ '/')
               - llm01_gufo_props.json.modalities.vision
-              - llm01_gufo_model in configured_models
+              - llm01_gufo_name in configured_models
               - "'halogen-qwen3.8-flash-next' in configured_models"
 
-        - name: Verify that Qwen4 generates a completion after startup
+        - name: Verify that the selected model generates a completion after startup
           ansible.builtin.uri:
             url: '{{ llm01_gufo_url }}/v1/chat/completions'
             method: POST
             body_format: json
             body:
-              model: '{{ llm01_gufo_model }}'
+              model: '{{ llm01_gufo_name }}'
               messages:
                 - role: user
                   content: Reply with the word ready.

@@ -19,11 +19,11 @@ llm01_kernel_args:
   - amdgpu.gttsize=126976
   - ttm.pages_limit=32505856
 llm01_gufo_models_dir: /home/victor/gufo-models
-# Select qwen4-35b-a3b-q4 to return to the Gufo catalog model.
-llm01_gufo_model: qwen4-35b-a3b-uncensored-q8_0
-# Gufo 0.40.0 predates support for the ggml-org chat template in AtomicChat's GGUF.
+# Both Qwen4 rollback options keep their original runtime and context.
+llm01_gufo_model: flash-next-q4
+llm01_gufo_flash_next: "{{ llm01_gufo_model == 'flash-next-q4' }}"
+llm01_gufo_runtime_image: ghcr.io/gufo-org/toolboxes/gufo-runtime:0.45.0@sha256:1a01863b63d4342e5c0f2ca0fc2be33e152421cee1f3f1ffc2b1a37603d25946
 llm01_gufo_q4_image: ghcr.io/gufo-org/toolboxes/gufo-runtime:0.40.0@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec
-llm01_gufo_q8_image: ghcr.io/gufo-org/toolboxes/gufo-runtime:0.45.0@sha256:1a01863b63d4342e5c0f2ca0fc2be33e152421cee1f3f1ffc2b1a37603d25946
 llm01_gufo_q8_revision: 15a106ab34b68be0f4198355b9292c4d92fa9a3b
 llm01_gufo_q8_files:
   weights:
@@ -36,6 +36,7 @@ llm01_gufo_q8_files:
     name: mmproj-Qwen4-35B-A3B-BF16.gguf
     sha256: 50f12922161be273b5c369663863f9e6f9d64023eaabc367905154fa5a8a7ae1
 llm01_gufo_port: 8731
+# Four full native windows. See llm01.md for the load test and single-slot override.
 llm01_gufo_sessions: 4
 llm01_gufo_context: 262144
 # node_exporter scrape endpoint for the management Prometheus external-hosts

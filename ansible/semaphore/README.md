@@ -142,9 +142,10 @@ The `homelab-llm01` project provides two manually launched templates. Both
 run `ansible/llm01.yml` from `main` with the `llm01` host limit.
 
 - `llm01-check` runs with `--check --diff` to preview host and Gufo configuration.
-- `llm01-apply` downloads the pinned image and Qwen4 weights on llm01, then
-  switches the inference service to Gufo. Allow time for the first download
-  and a service interruption while Gufo loads the model. [llm01 runbook](../llm01.md)
+- `llm01-apply` stages the pinned Gufo image and selected model on llm01.
+  The default Qwen3.8 Flash-Next download is 112.6 GB. Ansible waits for
+  Gufo to go idle before restarting it. Loading the model interrupts service.
+  [llm01 runbook](../llm01.md)
 
 After Argo CD syncs the Semaphore runner's SSH host key and network policy
 from `main`, provision the project with the Semaphore administrator

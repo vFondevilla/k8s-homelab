@@ -2,7 +2,7 @@
 
 `llm-hosts.yml` runs the GX10 inference playbook, the llm01 Fedora and Gufo
 plays, and the shared node_exporter playbook. Inventory selects Qwen4 on GX10.
-Gufo serves Qwen4 on llm01 after the playbook is applied. The exporter uses the same
+Gufo serves [Qwen3.8 Flash-Next on llm01](llm01.md). The exporter uses the same
 release on both architectures, with an NVIDIA sampler on GX10 and the DRM
 collector on llm01.
 
