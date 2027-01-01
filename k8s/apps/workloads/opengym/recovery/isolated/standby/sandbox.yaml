@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opengym
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - name: ORIGIN
+              value: https://opengym.test
+            - name: RP_ID
+              value: opengym.test
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: opengym-restored
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opengym
+$patch: delete

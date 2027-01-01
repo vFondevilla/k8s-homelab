@@ -12,6 +12,11 @@ API tokens**. For importing saved routines, give **Plans & routines** the
 **Change directly** permission and leave the other categories off. The
 pilot uses Flex for workout order and completion. MCP is disabled.
 
+The [backup and recovery runbook](recovery/README.md) covers the optional
+schedule, alert tests, fresh-claim restore and application rollback. For
+an enrolled instance, keep signup closed throughout recovery. The isolated
+exercise uses disposable profiles and leaves the live training data alone.
+
 ## Before merging
 
 The management ApplicationSet tracks `main` with automatic sync, pruning and
@@ -154,8 +159,8 @@ from an unapproved network, including the direct VIP with the hostname/SNI;
 NXDOMAIN alone is not proof. Check alternate ingress routes and direct pod
 ports from an untrusted workload. Stop on unexpected access.
 
-Issue one single-use invite, verify the pilot is not an admin, pair the phone
-and browser and complete initial sync.
+On the isolated synthetic instance, issue one single-use invite, verify the
+pilot is not an admin, pair the phone and browser and complete initial sync.
 Create a synthetic routine and finished workout. After an approved GitOps
 pod replacement, verify a new pod UID, unchanged PVC/PV UIDs, fresh login,
 pairing and both records on both devices. Record only revisions and sanitized

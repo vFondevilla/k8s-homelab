@@ -1,0 +1,52 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: opengym-restore
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  suspend: true
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: restore
+          image: restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+          command: [/bin/sh, /maintenance/restore.sh]
+          env:
+            - name: RESTIC_REPOSITORY
+              value: /archive
+          envFrom:
+            - secretRef: {name: opengym-drill}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: target, mountPath: /restore}
+            - {name: archive, mountPath: /archive, readOnly: true}
+            - {name: maintenance, mountPath: /maintenance, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: target
+          persistentVolumeClaim: {claimName: opengym-restored}
+        - name: archive
+          persistentVolumeClaim: {claimName: opengym-archive, readOnly: true}
+        - name: maintenance
+          configMap: {name: opengym-restore}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 128Mi}
