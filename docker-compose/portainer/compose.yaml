@@ -1,7 +1,7 @@
 name: portainer
 services:
   portainer:
-    image: portainer/portainer-ce:2.45.6@sha256:5f54937b7cd8db38d917f529153ad77bdd79752fc6beef9b34b45c6ef305ab9f
+    image: portainer/portainer-ee:2.45.6@sha256:c4cc8751a345ed60c9f3ffefae508dbd25d694acff06e923e49c90899dcb9331
     restart: unless-stopped
     command:
       - --host=unix:///var/run/docker.sock

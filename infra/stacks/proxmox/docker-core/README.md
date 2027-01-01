@@ -9,7 +9,7 @@ additional ports.
 
 | Service | LAN endpoint | Managed by |
 | --- | --- | --- |
-| Portainer CE | [Admin UI](https://10.1.0.83:9443) | [Host Compose project](../../../../docker-compose/portainer/compose.yaml) |
+| Portainer Business Edition | [Admin UI](https://10.1.0.83:9443) | [Host Compose project](../../../../docker-compose/portainer/compose.yaml) |
 | 1Password Connect | [API health](https://10.1.0.83:8443/health) | [Compose stack](../../../../docker-compose/1password-connect/compose.yaml) tracked by Portainer GitOps |
 
 The VM shares the [Kubernetes Connect](../../../../k8s/apps/platform/1password-connect/README.md)
@@ -19,7 +19,7 @@ until you explicitly switch them. There is no automatic failover.
 
 ## Manage Compose services through Git
 
-Portainer CE polls the public [k8s-homelab](https://github.com/vFondevilla/k8s-homelab)
+Portainer polls the public [k8s-homelab](https://github.com/vFondevilla/k8s-homelab)
 repository every five minutes. Its administrator-only Git source uses verified
 HTTPS without a GitHub token. Each stack selects a branch and Compose path.
 The `1password-connect` stack uses `refs/heads/main`,
@@ -61,6 +61,8 @@ Sign in as `admin`. Retrieve the initial password in a private terminal.
 ssh debian@10.1.0.83 sudo cat /root/portainer-bootstrap-password
 ```
 
+On a new installation, [activate the license](#activate-portainer-business-edition)
+and finish provisioning before rotating the password.
 Save a new password in 1Password, change it in Portainer and verify a fresh
 login. Then remove the bootstrap file with
 `ssh debian@10.1.0.83 sudo rm /root/portainer-bootstrap-password`.
@@ -108,7 +110,16 @@ installs Docker and starts Portainer. It streams the Lab document
 `kubernetes Credentials File` into a protected guest file on first install.
 The credentials stay out of Git, OpenTofu state and Portainer stack variables.
 
-Bootstrap creates or reuses the Git source and deploys Connect from `main`.
+## Activate Portainer Business Edition
+
+On an empty `portainer_data` volume, `task provision` creates the administrator
+and stops with an activation message. [Sign in](#sign-in), enter the license
+at the prompt and rerun `task provision`. Use **Licenses** to check the node
+limit and expiry or [add a replacement license](https://docs.portainer.io/admin/licenses).
+Portainer stores the license in `portainer_data`. Keep the key out of Git,
+Compose and OpenTofu state.
+
+With a valid license, bootstrap creates or reuses the Git source and deploys Connect from `main`.
 It leaves existing stacks in place and reports a different source, path or
 branch. After you remove the bootstrap password, the provisioner skips
 Portainer administration. Git polling continues independently.
@@ -134,6 +145,11 @@ stack. Keep the Kubernetes instance running throughout.
    saved file under the original name and environment.
 
 ## Certificates and backups
+
+Before [switching editions](https://docs.portainer.io/start/upgrade/tobe/docker),
+stop only Portainer and back up `/opt/portainer` and the complete
+`portainer_data` volume. To roll back, restore the matching Compose project
+and volume together while Portainer is stopped. Leave Connect running.
 
 The two self-signed certificates last one year. Before expiry, replace the
 `server.crt` and `server.key` pairs under each service's `/opt/<service>/tls`,
