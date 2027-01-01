@@ -23,7 +23,7 @@ Managed state:
   runs as `victor` and sets an unlimited locked-memory limit. SELinux labeling
   is disabled for this container so ROCm can access the passed-through GPU devices.
 - [Qwen3.8 Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/tree/812d96e10a0dd82b69d749e68693698cf6c36daa)
-  with DFlash2, vision and one active slot on the Ryzen AI Max+ 395.
+  with DFlash2, vision and four active slots on the Ryzen AI Max+ 395.
 
 On first use, Ansible runs `gufo model install flash-next-q4` in the pinned
 image. [Gufo's catalog](https://github.com/gufo-org/gufo/blob/v0.45.0/src/models/qwen38_flash_next/models.lock.json)
@@ -40,30 +40,79 @@ metrics need Gufo queries to show the new server's inference metrics.
 
 ## Context and concurrency
 
-The [inventory](host_vars/llm01.yml) sets **1,000,000 tokens per request**,
-the maximum in [Qwen's model card](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/812d96e10a0dd82b69d749e68693698cf6c36daa/README.md).
-The [native limit](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/812d96e10a0dd82b69d749e68693698cf6c36daa/config.json)
-is 262,144. With `--enable-yarn`, [Gufo 0.45.0](https://github.com/gufo-org/gufo/blob/v0.45.0/docs/models/qwen3.8-flash-next.md#long-context)
-keeps short conversations at native scaling and adjusts the rotation as a
-conversation grows, up to 1,000,000 / 262,144 ≈ 3.815×. Quality at long
-distances can vary. To use only native context, set `llm01_gufo_context`
-to 262144. The service template omits YaRN automatically.
-
-Only one request runs at a time. On 2027-01-01, llm01 reported 124.9 GiB
-of usable RAM and a 124 GiB AMD GTT limit on the same shared memory.
-Gufo rejected a four-slot launch at 1,000,000 tokens. Its
-[admission check](https://github.com/gufo-org/gufo/blob/v0.45.0/src/serving/text/text_model_runner.cpp#L269-L301)
-reported 38,206,443,528 bytes (35.6 GiB) per session and 42,638,843,904
-bytes (39.7 GiB) available for session state. Only one full window fit.
-Gufo queues additional requests.
+The [inventory](host_vars/llm01.yml) sets **four concurrent sessions of
+262,144 tokens each** (1,048,576 combined). Each session uses Qwen's
+[native context](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/812d96e10a0dd82b69d749e68693698cf6c36daa/config.json)
+without YaRN. Gufo queues additional requests.
 
 The window includes the rendered prompt, tool definitions, reasoning and
 answer. Count a chat request with `POST /v1/chat/completions/input_tokens`
 on the LAN API. The shared OpenCode config reserves 16,384 tokens for
-output, leaving 983,616 for input. Use streaming and allow time for cold
-prompt processing. Reusing the same conversation prefix reduces that cost.
+output per session, leaving 245,760 for input. Use streaming and allow time
+for cold prompt processing. Reusing the same conversation prefix reduces
+that cost.
 
-### Flash-Next checks on 2027-01-01
+On 2027-01-01, llm01 reported 124.9 GiB of usable RAM and a 124 GiB AMD
+GTT limit on the same shared memory. Gufo rejected four million-token
+sessions. Its [admission check](https://github.com/gufo-org/gufo/blob/v0.45.0/src/serving/text/text_model_runner.cpp#L269-L301)
+reported 38,206,443,528 bytes (35.6 GiB) per session and 42,638,843,904
+bytes (39.7 GiB) available for session state.
+
+At 262,144 tokens [Gufo's cache layout](https://github.com/gufo-org/gufo/blob/v0.45.0/src/families/qwen/qwen4exp_engine/rocm/executor.cpp#L1991-L2069)
+uses 6,656 MiB for keys and values and 234 MiB for pooled keys per slot.
+Adding the [vision allowance](https://github.com/gufo-org/gufo/blob/v0.45.0/src/families/qwen/qwen4exp_engine/engine.cpp#L538-L552)
+and fixed state from the 1M admission check gives an estimated 38.59 GiB
+for four slots, leaving 1.12 GiB of the session budget. At 270,000 tokens
+per slot the estimated margin would fall to 10.6 MiB.
+
+### Four-slot Flash-Next checks on 2027-01-01
+
+Gufo loaded in 42.4 s and logged `sessions=4 context_tokens=262144`,
+`speculative=dflash2` and `state_reserved_mib=27560`. That reservation
+matches four sets of key, value and pooled-key pages. Both model IDs and
+LiteLLM's `/model/info` advertised 262,144 tokens.
+
+The [context check](../scripts/check-llm01-context.py) submitted four
+independent synthetic logs to Gufo together. Each included a different
+reference about 10% into the prompt. With greedy decoding and thinking
+off, all four returned the exact reference in 10 output tokens. Each
+request had 262,016 input tokens and zero cache hits. Gufo admitted all
+four within 12 ms of receiving each request, then processed the long
+prompts one at a time. Times below include the wait for earlier prompts.
+
+| Gufo slot | Time to first token | Time to completion |
+| ---: | ---: | ---: |
+| 0 | 151.40 s | 152.63 s |
+| 1 | 313.35 s | 314.58 s |
+| 2 | 475.91 s | 477.16 s |
+| 3 | 639.43 s | 639.65 s |
+
+The four follow-ups filled **1,048,576 tokens combined**. Each reused
+262,026 cached tokens, processed 54 new input tokens and generated 64
+tokens to reach 262,144. Gufo logged `batch_width=4 plan=batched-w4` for
+all four, and `/slots` showed all four output counts advancing together.
+The batch finished in 2.13 s (about 120 output tokens/s combined). Gufo
+rejected a 262,144-token input with HTTP 400 `context_length_exceeded`.
+
+Across 322 node_exporter samples at two-second intervals, GTT usage peaked
+at 108.97 GiB and `MemAvailable` reached a minimum of 12.25 GiB. Gufo
+limited cache growth once (`backing_limited reason=own_share`). There
+were no preemptions, swap transfers, OOM kills, GPU losses or restarts.
+
+Four additional requests through LiteLLM each counted from a different
+starting number with 45 input and 128 output tokens. All four returned the
+expected sequence up to the output limit in 2.92 s total (175 output
+tokens/s combined). The full-window test ran directly against Gufo.
+Counting is easy to predict, so other tasks can have lower throughput.
+
+### Previous single-slot Flash-Next checks on 2027-01-01
+
+For one long session, pass `-e llm01_gufo_sessions=1 -e llm01_gufo_context=1000000`
+to the inference playbook and adjust the client context to match. This is
+the maximum in [Qwen's model card](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/812d96e10a0dd82b69d749e68693698cf6c36daa/README.md).
+The template enables [dynamic YaRN](https://github.com/gufo-org/gufo/blob/v0.45.0/docs/models/qwen3.8-flash-next.md#long-context)
+above 262,144 tokens. Quality at long distances can vary. Applying the
+default inventory restores the four native windows.
 
 `gufo model verify flash-next-q4` passed. With one slot the server loaded
 in 42.5 s and logged `context_tokens=1000000`, `speculative=dflash2` and
@@ -203,13 +252,14 @@ curl -fsS http://127.0.0.1:8731/v1/chat/completions \
 ```
 
 Run [the context check](../scripts/check-llm01-context.py) from the
-repository root on an idle server. It submits synthetic logs, checks an
-exact reference near the beginning, continues to the last output position
-and verifies rejection of a prompt that leaves no room for generation.
-It occupies the only slot for the duration of a cold prefill.
+repository root on an idle server. The four-session test occupies all slots.
+It counts the rendered input, checks a distinct reference near the beginning
+of each synthetic log, continues each conversation to its final output
+position and verifies rejection of a prompt that leaves no room for
+generation. Omit `--sessions 4` to test one window.
 
 ```bash
-python3 scripts/check-llm01-context.py
+python3 scripts/check-llm01-context.py --sessions 4
 ```
 
 Both Qwen4 models stay on disk. To restore the previous
@@ -225,7 +275,7 @@ ansible-playbook -i ansible/inventory.yml ansible/llm01.yml \
 Use `llm01_gufo_model=qwen4-35b-a3b-q4` for the older Gufo 0.40.0 catalog
 model. Both rollbacks restore MTP and a 262,144-token context. Check
 `/ready` for the selected ID. The LiteLLM route stays the same, so update
-the shared OpenCode name and context to match. For a permanent rollback,
+the shared OpenCode display name to match. For a permanent rollback,
 change `llm01_gufo_model` in inventory. Applying the default inventory
 without an override returns to Flash-Next.
 
