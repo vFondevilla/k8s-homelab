@@ -104,6 +104,19 @@ class DockerCore(unittest.TestCase):
 
     @patch.object(core.ssl, "create_default_context")
     @patch.object(core, "urlopen")
+    def test_wait_for_business_license_before_configuring_gitops(self, urlopen, tls):
+        core.BOOTSTRAP_FILE.write_text(secrets.token_urlsafe(32))
+        urlopen.side_effect = [
+            io.BytesIO(), io.BytesIO(b'{"jwt":""}'), io.BytesIO(b'{"valid":false}'),
+        ]
+        with self.assertRaisesRegex(SystemExit, "Activate Portainer Business Edition"):
+            core.bootstrap("192.0.2.1")
+        self.assertEqual([call.args[0].selector for call in urlopen.call_args_list], [
+            "/api/users/admin/check", "/api/auth", "/api/licenses/info",
+        ])
+
+    @patch.object(core.ssl, "create_default_context")
+    @patch.object(core, "urlopen")
     def test_no_login_after_removing_the_bootstrap_password(self, urlopen, tls):
         urlopen.side_effect = [io.BytesIO()]
         core.bootstrap("192.0.2.1")

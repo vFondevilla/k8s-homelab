@@ -154,6 +154,9 @@ def bootstrap(ip):
         return
     login = api("auth", login_details())
     headers["Authorization"] = "Bearer " + login["jwt"]
+    if not api("licenses/info")["valid"]:
+        sys.exit(f"Activate Portainer Business Edition at https://{ip}:9443 as admin, then rerun task provision.")
+
     for _ in range(30):
         local = [e for e in api("endpoints") if e["URL"] == "unix:///var/run/docker.sock"]
         if local:
