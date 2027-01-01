@@ -1,0 +1,21 @@
+name: portainer
+services:
+  portainer:
+    image: portainer/portainer-ce:2.45.6@sha256:5f54937b7cd8db38d917f529153ad77bdd79752fc6beef9b34b45c6ef305ab9f
+    restart: unless-stopped
+    command:
+      - --host=unix:///var/run/docker.sock
+      - --http-disabled
+      - --sslcert=/certs/server.crt
+      - --sslkey=/certs/server.key
+    ports:
+      - "${GUEST_IP:?Set GUEST_IP}:9443:9443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./tls:/certs:ro
+      - data:/data
+    logging:
+      driver: local
+
+volumes:
+  data:
