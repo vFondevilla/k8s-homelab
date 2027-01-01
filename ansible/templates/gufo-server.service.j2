@@ -1,5 +1,5 @@
 [Unit]
-Description=Gufo Qwen4 model server (rootless Podman)
+Description=Gufo {{ llm01_gufo_name }} model server (rootless Podman)
 Wants=network-online.target
 After=network-online.target user@1000.service
 Requires=user@1000.service
@@ -22,9 +22,13 @@ ExecStart=/usr/bin/podman run --rm --replace --name gufo-server \
 {% if llm01_gufo_use_q8 %}
     --mmproj /models/{{ llm01_gufo_q8_dir }}/{{ llm01_gufo_q8_files.mmproj.name }} \
 {% endif %}
-    --model {{ llm01_gufo_q8_path if llm01_gufo_use_q8 else llm01_gufo_model }} --served-model-name {{ llm01_gufo_model }} \
+{% if llm01_gufo_flash_next and llm01_gufo_context | int > 262144 %}
+    --enable-yarn \
+{% endif %}
+    --model {{ llm01_gufo_q8_path if llm01_gufo_use_q8 else llm01_gufo_model }} --served-model-name {{ llm01_gufo_name }} \
     --served-model-name halogen-qwen3.8-flash-next \
-    --speculative mtp --sessions {{ llm01_gufo_sessions }} --context {{ llm01_gufo_context }} --stall-timeout-ms 120000
+    --speculative {{ 'dflash2' if llm01_gufo_flash_next else 'mtp' }} \
+    --sessions {{ llm01_gufo_sessions }} --context {{ llm01_gufo_context }} --stall-timeout-ms 120000
 ExecStop=/usr/bin/podman stop --ignore --time=60 gufo-server
 Restart=on-failure
 RestartSec=15s
